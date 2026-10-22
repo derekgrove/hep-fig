@@ -5,12 +5,18 @@
 //!   cardfit's `diagnostics.json` ([`input::cardfit`]);
 //! - [`groups`]: which channels make one figure and which processes are drawn together (FDpattern YAML or TOML);
 //! - [`stack`]: the histograms of one stack figure;
+//! - [`significance`]: expected significances per signal (CascadesCombine, cardfit or cascades_yields files);
+//! - [`cutflow`]: per-bin, per-process yields (`flattened.json` layout) and the 2D yield tables made from them;
+//! - [`stats`]: the special functions behind Z_bi;
 //! - [`styles`]: the look (`ku`: CascadesCombine's PlotFitDiagnostics stack plots);
 //! - [`render`]: the drawing engine (SVG saved as PDF, PNG or SVG; embedded fonts; ROOT-style text).
 
+pub mod cutflow;
 pub mod groups;
 pub mod input;
 pub mod render;
 pub mod shapes;
+pub mod significance;
 pub mod stack;
+pub mod stats;
 pub mod styles;

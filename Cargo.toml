@@ -2,7 +2,7 @@
 name = "hepfig"
 version = "0.1.0"
 edition = "2021"
-description = "Publication figures for HEP fits without ROOT: CascadesCombine-style stack plots from a Combine fitDiagnostics file or cardfit's diagnostics.json"
+description = "Publication figures for HEP fits without ROOT: CascadesCombine-style stack plots, significance plots and 2D yield tables, from CascadesCombine runs, Combine files, cardfit or cascades_yields outputs"
 license = "MIT AND OFL-1.1 AND LPPL-1.3c"
 readme = "README.md"
 

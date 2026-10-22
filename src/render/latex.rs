@@ -69,7 +69,11 @@ struct Spec {
 #[derive(Debug, Clone)]
 enum Item {
     Text { x: f64, y: f64, text: String, font: u16, size: f64, turn: f64 },
-    Line { x1: f64, y1: f64, x2: f64, y2: f64 },
+    /// A line `w` ROOT line widths wide.
+    Line { x1: f64, y1: f64, x2: f64, y2: f64, w: f64 },
+    /// A mark ROOT's PDF output places itself (TPDF::Text): anchored at the whole pixel of (x, y), then moved by
+    /// (dx, dy) in the text's own frame without rounding.
+    Mark { x: f64, y: f64, dx: f64, dy: f64, text: String, font: u16, size: f64 },
 }
 
 struct Layout<'a> {
@@ -172,7 +176,7 @@ impl<'a> Layout<'a> {
         let (mut op_power, mut op_under, mut op_frac) = (-1i64, -1i64, -1i64);
         let (mut op_curly_curly, mut op_close_curly) = (-1i64, -2i64);
         let (mut op_bf, mut op_it, mut op_greek, mut op_spec, mut op_above) = (-1i64, -1i64, -1i64, -1i64, -1i64);
-        let (mut op_mp, mut op_perp) = (false, false);
+        let (mut op_mp, mut op_perp, mut op_minus, mut op_sqrt) = (false, false, false, false);
         let mut op_other: Option<(usize, usize)> = None; // #color[..]{..}, #font, #scale, #kern, #lower, #mbox: show the argument
         let mut found = false;
         let mut braces = 0i32;
@@ -223,6 +227,12 @@ impl<'a> Layout<'a> {
                 };
                 if rest.starts_with("frac{") {
                     op_frac = i as i64;
+                    split(&mut found, &mut op_close_curly);
+                } else if rest.starts_with("sqrt{") {
+                    op_sqrt = true;
+                    split(&mut found, &mut op_close_curly);
+                } else if rest.starts_with("minus") {
+                    op_minus = true;
                     split(&mut found, &mut op_close_curly);
                 } else if ["color", "font", "scale", "kern", "lower", "mbox"]
                     .iter()
@@ -325,6 +335,33 @@ impl<'a> Layout<'a> {
             }
             return FormSize::new(fs1.width + fs2.width, fs1.over, fs1.under + fs2.under + fs2.over * FACTOR_POS);
         }
+        if op_minus {
+            // TLatex: a Symbol "-" (minus), the rest half the text size to the right
+            let square = self.pad.height * spec.size / 2.0;
+            let fs1 = self.analyse(x + square, y, spec, &text[6..], show);
+            if show {
+                self.items.push(Item::Text { x, y, text: "\u{2212}".into(), font: 122, size: spec.size, turn: 0.0 });
+            }
+            return fs1.plus(FormSize::new(square, square, 0.0));
+        }
+        if op_sqrt {
+            // TLatex `#sqrt{arg}`: the argument half the text size to the right, under a radical of three lines
+            let unit = self.pad.height * spec.size;
+            let arg = &text[6..length - 1];
+            let fs1 = self.analyse(x + unit / 2.0, y, spec, arg, show);
+            if show {
+                let (x1, x2) = (x + unit * 2.0 / 5.0, x + unit / 2.0 + fs1.width);
+                let (y1, y2) = (y - fs1.over, y + fs1.under);
+                let y3 = y1 - unit / 4.0;
+                let dx = (y2 - y3) / 8.0;
+                let ascent = fonts::extent(text, Face::of_root(spec.font), self.pad.px(spec.size)).ascent;
+                let (w1, w2) = if ascent > 12.0 { (2f64.max((dx / 2.0).trunc()), 1f64.max((dx / 4.0).trunc())) } else { (1.0, 1.0) };
+                self.items.push(Item::Line { x1: x1 - 2.0 * dx, y1, x2: x1 - dx, y2, w: w1 });
+                self.items.push(Item::Line { x1: x1 - dx, y1: y2, x2: x1, y2: y3, w: w2 });
+                self.items.push(Item::Line { x1, y1: y3, x2, y2: y3, w: w2 });
+            }
+            return FormSize::new(fs1.width + unit / 2.0, fs1.over + unit / 4.0, fs1.under);
+        }
         if op_mp {
             let square = self.pad.height * spec.size / 2.0;
             let fs1 = self.analyse(x + square, y, spec, &text[3..], show);
@@ -349,8 +386,8 @@ impl<'a> Layout<'a> {
                 let (x1, x2) = (x0 - 0.48 * square, x0 + 0.48 * square);
                 let y1 = y + 0.6 * square;
                 let y2 = y1 - 1.3 * square;
-                self.items.push(Item::Line { x1, y1, x2, y2: y1 });
-                self.items.push(Item::Line { x1: x0, y1, x2: x0, y2 });
+                self.items.push(Item::Line { x1, y1, x2, y2: y1, w: 2.0 });
+                self.items.push(Item::Line { x1: x0, y1, x2: x0, y2, w: 2.0 });
             }
             return fs1;
         }
@@ -389,16 +426,36 @@ impl<'a> Layout<'a> {
                 match ABOVE[k] {
                     "bar" => {
                         let yp = y - fs1.over - sub;
-                        self.items.push(Item::Line { x1: x, y1: yp, x2: x + fs1.width, y2: yp });
+                        self.items.push(Item::Line { x1: x, y1: yp, x2: x + fs1.width, y2: yp, w: 2.0 });
                     }
-                    "tilde" | "hat" => {
-                        let mark = if ABOVE[k] == "tilde" { "~" } else { "^" };
+                    "tilde" => {
+                        // TLatex hands the tilde to the PDF writer at (centre, top - 4 sub) with alignment 22, in the
+                        // font and size of the last text it wrote (the accented one); TPDF::Text then centres it with
+                        // FreeType's width and lowers it by 0.4 of the whole-pixel text size
+                        let (font, size) = match self.items.last() {
+                            Some(Item::Text { font, size, .. }) => (*font, *size),
+                            _ => (spec.font, spec.size),
+                        };
+                        let face = Face::of_root(font);
+                        let w = fonts::extent("~", face, self.pad.px(size)).width;
+                        self.items.push(Item::Mark {
+                            x: x + fs1.width / 2.0,
+                            y: y - fs1.over - 4.0 * sub,
+                            dx: -w / 2.0,
+                            dy: 0.4 * (size * self.pad.height).trunc(),
+                            // Symbol's "similar" (code 126) is drawn with TeX Gyre Termes' "~", the same shape and place
+                            text: "~".into(),
+                            font,
+                            size,
+                        });
+                    }
+                    "hat" => {
                         let px = self.pad.px(0.9 * spec.size);
-                        let w = fonts::advance(mark.chars().next().unwrap_or('~'), Face::of_root(spec.font)) * px;
+                        let w = fonts::advance('^', Face::of_root(spec.font)) * px;
                         self.items.push(Item::Text {
                             x: x + fs1.width / 2.0 - w / 2.0,
                             y: y - fs1.over + 0.3 * px,
-                            text: mark.into(),
+                            text: "^".into(),
                             font: spec.font,
                             size: 0.9 * spec.size,
                             turn: 0.0,
@@ -407,7 +464,8 @@ impl<'a> Layout<'a> {
                     _ => {}
                 }
             }
-            let extra = if ABOVE[k] == "bar" { self.pad.height * spec.size / 14.0 } else { self.pad.height * spec.size / 4.0 };
+            // TLatex: the accent adds 1/3 of the text size above (1/4 for #vec)
+            let extra = self.pad.height * spec.size / if ABOVE[k] == "vec" { 4.0 } else { 3.0 };
             return FormSize::new(fs1.width, fs1.over + extra, fs1.under);
         }
         if op_frac > -1 && op_curly_curly > -1 {
@@ -427,7 +485,7 @@ impl<'a> Layout<'a> {
                 self.analyse(x + w2, y + fs2.over - height, spec, den, true);
                 self.analyse(x + w1, y - fs1.under - 3.0 * height, spec, num, true);
                 let yb = y - 2.0 * height;
-                self.items.push(Item::Line { x1: x, y1: yb, x2: x + fs1.width.max(fs2.width), y2: yb });
+                self.items.push(Item::Line { x1: x, y1: yb, x2: x + fs1.width.max(fs2.width), y2: yb, w: 2.0 });
             }
             return FormSize::new(fs1.width.max(fs2.width), fs1.height() + 3.0 * height, fs2.height() - height);
         }
@@ -518,7 +576,9 @@ impl<'a> Latex<'a> {
             _ => {}
         }
         l.analyse(x, y, spec, self.text, true);
-        let (s, c) = (self.angle.to_radians().sin(), self.angle.to_radians().cos());
+        // TLatex: angle = kPI*fAngle/180, in that order
+        let rad = std::f64::consts::PI * self.angle / 180.0;
+        let (s, c) = (rad.sin(), rad.cos());
         let place = |px: f64, py: f64| -> (f64, f64) {
             (
                 l.trunc((px - x0) * c + (py - y0) * s + x0),
@@ -535,14 +595,23 @@ impl<'a> Latex<'a> {
                         (Some(ch), None) => fonts::symbol_shift(ch, face) * pad.px(*size),
                         _ => 0.0,
                     };
-                    let (tx, ty) = place(*x + if *turn == 180.0 { -shift } else { shift }, *y);
+                    // ROOT anchors the glyph at a whole pixel; the shift (centring a Termes glyph in the Symbol
+                    // glyph's width) is added after that, along the text's direction
+                    let (tx, ty) = place(*x, *y);
+                    let shift = if *turn == 180.0 { -shift } else { shift };
+                    let (tx, ty) = (tx + shift * c, ty - shift * s);
                     let px = pad.px(*size) * pad.draw_scale();
                     canvas.text(tx, ty, text, face, px, self.color, self.angle + turn);
                 }
-                Item::Line { x1, y1, x2, y2 } => {
+                Item::Mark { x, y, dx, dy, text, font, size } => {
+                    let (tx, ty) = place(*x, *y);
+                    let px = pad.px(*size) * pad.draw_scale();
+                    canvas.text(tx + dx * c + dy * s, ty - dx * s + dy * c, text, Face::of_root(*font), px, self.color, self.angle);
+                }
+                Item::Line { x1, y1, x2, y2, w } => {
                     let (a, b) = place(*x1, *y1);
                     let (cx, d) = place(*x2, *y2);
-                    canvas.line(a, b, cx, d, &line);
+                    canvas.line(a, b, cx, d, &Stroke { width: w * LINE_UNIT, ..line.clone() });
                 }
             }
         }

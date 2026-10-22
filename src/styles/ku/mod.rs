@@ -1,7 +1,8 @@
-//! The KU look: the stack plots CascadesCombine's `PlotFitDiagnostics.x` draws with ROOT 6.30
-//! (PlottingTools.h `Plot_Stack`, PlottingHelpers.h; CascadesCombine 60032a6).
+//! The KU look: the figures CascadesCombine (60032a6) draws with ROOT 6.30. This file holds the stack plots of
+//! `PlotFitDiagnostics.x` (PlottingTools.h `Plot_Stack`, PlottingHelpers.h) and the shared pieces (process titles,
+//! colours, canvas size); `significance.rs` is `PlotSignificances.x`, `cutflow2d.rs` is `PlotYields.x`.
 //!
-//! Everything below reproduces what that code does, including its quirks, so the figures match the framework's:
+//! The stack plots reproduce what that code does, including its quirks, so the figures match the framework's:
 //! - a 1200x700 TCanvas (1196x672 pixels drawn, a 20 cm wide PDF page); top pad 0.5-1, ratio pad 0.05-0.5;
 //! - backgrounds sorted by yield, largest on top; every bin floored to the smallest positive content of the
 //!   figure (`hmin`); the red "SM total" is the sum of the floored processes;
@@ -10,14 +11,18 @@
 //! - ratio = data / SM total with ROOT's `TH1::Divide` errors, its range from the points and errors, never
 //!   inside [0.6, 1.4];
 //! - tick labels, bracketed tiers and the header from the channel names (`bins.rs`);
-//! - text sizes in whole pixels, Helvetica (TeX Gyre Heros) except the legend in Times (TeX Gyre Termes).
+//! - text sizes in whole pixels, Helvetica (TeX Gyre Heros) except the legend in Times (TeX Gyre Termes), anchored
+//!   on the whole pixel ROOT truncates to.
 
 mod bins;
+mod cutflow2d;
+mod significance;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::render::axis::optimize;
 use crate::render::latex::LINE_UNIT;
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 use crate::stack::Series;
@@ -44,11 +49,9 @@ const RATIO_LABEL_RIGHT: f64 = 77.0;
 const TOP_TITLE_X: f64 = 21.0;
 const EXPONENT_X: f64 = 83.0;
 const RATIO_TITLE_X: f64 = 23.0;
-/// Whole-pixel corrections for ROOT's hinted glyph boxes (measured over the 44 reference figures): x-axis tick
-/// labels sit one pixel lower, bracket labels and the ratio title one pixel higher than the plain rules give.
+/// Whole-pixel correction measured over the 44 reference figures: x-axis tick labels sit one pixel lower than the
+/// plain rules give.
 const TICK_LABEL_DY: f64 = 1.0;
-const BRACKET_DY: f64 = -1.0;
-const RATIO_TITLE_DY: f64 = -1.0;
 
 /// The process labels and colours.
 struct Table {
@@ -84,13 +87,15 @@ pub struct Ku {
     /// Colours handed out to processes the table does not know, in order of appearance (the framework keeps
     /// these for the rest of the run).
     assigned: RefCell<(usize, HashMap<String, Color>)>,
+    /// Labels from `--processes` files: these win over every built-in rule.
+    user_labels: HashMap<String, String>,
 }
 
 impl Ku {
     pub fn new() -> Ku {
         let mut table = Table { labels: HashMap::new(), colors: HashMap::new(), fallback: Vec::new() };
         Table::parse(include_str!("processes.toml"), &mut table).expect("the built-in process table");
-        Ku { table, assigned: RefCell::new((0, HashMap::new())) }
+        Ku { table, assigned: RefCell::new((0, HashMap::new())), user_labels: HashMap::new() }
     }
 
     fn color(&self, process: &str) -> Color {
@@ -109,6 +114,36 @@ impl Ku {
 
     fn label(&self, process: &str) -> String {
         self.table.labels.get(process).cloned().unwrap_or_default()
+    }
+
+    /// The framework's title of a process (`m_Title`), if it has a non-empty one.
+    fn title(&self, process: &str) -> Option<String> {
+        self.table.labels.get(process).filter(|l| !l.is_empty()).cloned()
+    }
+
+    /// A signal's axis label in PlotSignificances: a `--processes` label, else the framework's title, else the
+    /// TChiWZ masses, else the name.
+    fn significance_label(&self, signal: &str) -> String {
+        if let Some(l) = self.user_labels.get(signal) {
+            return l.clone();
+        }
+        match self.table.labels.get(signal) {
+            Some(l) => l.clone(),
+            None if signal.contains("TChiWZ") => sms_title(signal),
+            None => signal.to_string(),
+        }
+    }
+
+    /// A row label in PlotYields' tables: a `--processes` label, else the TChiWZ masses, else the framework's
+    /// title, else the name.
+    fn cutflow_label(&self, process: &str) -> String {
+        if let Some(l) = self.user_labels.get(process) {
+            return l.clone();
+        }
+        if process.contains("TChiWZ") {
+            return sms_title(process);
+        }
+        self.title(process).unwrap_or_else(|| process.to_string())
     }
 }
 
@@ -147,6 +182,8 @@ impl PadBox {
         Frame { x0: LEFT * W, x1: (1.0 - RIGHT) * W, top: self.y(1.0 - top_margin), bottom: self.y(bottom_margin) }
     }
 }
+
+use crate::render::axis::pixel as pix;
 
 fn thin(color: Color) -> Stroke {
     Stroke::solid(color, LINE_UNIT)
@@ -200,66 +237,49 @@ fn point(c: &mut Canvas, f: &Frame, xl: f64, xh: f64, y: f64, ylo: f64, yhi: f64
     }
 }
 
-/// ROOT's `THLimitsFinder::Optimize` (decimal case): a round bin width and the bins covering [a1, a2].
-fn optimize(a1: f64, a2: f64, nold: i32) -> (f64, f64, i32, f64) {
-    let (al, mut ah) = (a1.min(a2), a1.max(a2));
-    if al == ah {
-        ah = al + 1.0;
+/// A set name as a file name: letters, digits, `-` and `.` kept, everything else `_`.
+fn file_name(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect()
+}
+
+/// PlottingHelpers.h `makeSMSChiTitle`: "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1} m1, m2, m3" from a name
+/// ending in `_<m1>_<m3>` (m2 = m1, or the mean for "Sandwich" models). The framework divides the masses by 100
+/// (its signal names carry masses x100, `UnquantizeMass`); names with plain GeV masses (a parent below 10000, as in
+/// cascades_yields and older CascadesCombine runs) are shown as they are.
+fn sms_title(key: &str) -> String {
+    let model = if key.contains("TChiWZ") {
+        "TChiWZ"
+    } else if key.contains("TChiHZ") {
+        "TChiHZ"
+    } else if key.contains("TChipmWW") || key.contains("TChiWW") {
+        "TChipmWW"
+    } else {
+        "Unknown"
+    };
+    let particles = match model {
+        "TChiWZ" | "TChiHZ" => "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1}",
+        "TChipmWW" => "#tilde{#chi}^{#pm}_{1} #tilde{#chi}^{#mp}_{1}",
+        _ => "#tilde{#chi} #tilde{#chi}",
+    };
+    let mut parts = key.rsplit('_');
+    let (Some(m3), Some(m1)) = (parts.next(), parts.next()) else { return "Invalid".into() };
+    // std::stoi: leading digits
+    let stoi = |s: &str| -> Option<i64> {
+        let t = s.trim_start();
+        let n: String = t.chars().enumerate().take_while(|(i, c)| c.is_ascii_digit() || (*i == 0 && (*c == '-' || *c == '+'))).map(|(_, c)| c).collect();
+        n.parse().ok()
+    };
+    let (Some(m1), Some(m3)) = (stoi(m1), stoi(m3)) else { return "Invalid".into() };
+    let m2 = if key.contains("Sandwich") && model != "TChipmWW" { (m1 + m3) / 2 } else { m1 };
+    let unquantize = |m: i64| if m1 >= 10000 { ((m as f32) / 100.0) as i64 } else { m };
+    let mut extra = String::new();
+    if key.contains("preUL") {
+        extra += "preUL ";
     }
-    let mut ntemp = nold.max(2);
-    loop {
-        let awidth = (ah - al) / ntemp as f64;
-        if awidth <= 0.0 || !awidth.is_finite() {
-            return (al, ah, nold, ah - al);
-        }
-        let mut jlog = awidth.log10() as i32;
-        if awidth <= 1.0 {
-            jlog -= 1;
-        }
-        let sigfig = awidth * 10f64.powi(-jlog) - 1e-10;
-        let siground = if sigfig <= 1.0 {
-            1.0
-        } else if sigfig <= 2.0 {
-            2.0
-        } else if sigfig <= 5.0 {
-            5.0
-        } else {
-            jlog += 1;
-            1.0
-        };
-        let bw = siground * 10f64.powi(jlog);
-        let alb = al / bw;
-        let mut lwid = alb as i64;
-        if alb < 0.0 {
-            lwid -= 1;
-        }
-        let mut low = bw * lwid as f64;
-        let ahb = ah / bw + 1.00001;
-        let mut kwid = ahb as i64;
-        if ahb < 0.0 {
-            kwid -= 1;
-        }
-        let mut high = bw * kwid as f64;
-        let mut nbins = (kwid - lwid) as i32;
-        if nold > 5 && 2 * nbins == nold {
-            ntemp += 1;
-            continue;
-        }
-        let (ol, oh, on) = (low, high, nbins);
-        let atest = bw * 0.0001;
-        if al - low >= atest {
-            low += bw;
-            nbins -= 1;
-        }
-        if high - ah >= atest {
-            high -= bw;
-            nbins -= 1;
-        }
-        if low >= high {
-            return (ol, oh, on, bw);
-        }
-        return (low, high, nbins, bw);
+    if key.contains("TEST") {
+        extra += "TEST ";
     }
+    format!("{extra}{particles} {}, {}, {}", unquantize(m1), unquantize(m2), unquantize(m3))
 }
 
 /// Major and minor tick values of a linear axis over [lo, hi] with ROOT divisions `n1` (primary) and `n2`.
@@ -312,7 +332,32 @@ impl Style for Ku {
 
     fn add_processes(&mut self, path: &Path) -> Result<(), String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut mine = Table { labels: HashMap::new(), colors: HashMap::new(), fallback: Vec::new() };
+        Table::parse(&text, &mut mine).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.user_labels.extend(mine.labels.clone());
         Table::parse(&text, &mut self.table).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn significance(&self, set: &crate::significance::Set) -> Result<Canvas, String> {
+        significance::draw(self, set)
+    }
+
+    fn significance_path(&self, set: &str, ext: &str) -> PathBuf {
+        // PlotSignificances: pdfs/Significance.pdf; one per combination and run for cascades_yields' tables
+        if set.is_empty() {
+            PathBuf::from(format!("Significance.{ext}"))
+        } else {
+            PathBuf::from(format!("Significance_{}.{ext}", file_name(set)))
+        }
+    }
+
+    fn cutflow2d(&self, table: &crate::cutflow::Table, lumi: i64) -> Result<Canvas, String> {
+        cutflow2d::draw(self, table, lumi)
+    }
+
+    fn cutflow2d_path(&self, group: &str, mode: &str, ext: &str) -> PathBuf {
+        // PlotYields: pdfs/<group>_Cutflow2D_<mode>.pdf, spaces and slashes in the group made '_'
+        PathBuf::from(format!("{}_Cutflow2D_{mode}.{ext}", group.replace([' ', '/'], "_")))
     }
 
     fn stack(&self, fig: &StackFigure) -> Result<Canvas, String> {
@@ -447,10 +492,10 @@ impl Style for Ku {
                     1 => "10".to_string(),
                     _ => format!("10^{{{d}}}"),
                 };
-                Latex::new(&label, TOP_LABEL_RIGHT, y, 0.05, 42, 32).draw(&mut c, &top.text);
+                Latex::new(&label, pix(TOP_LABEL_RIGHT), pix(y), 0.05, 42, 32).draw(&mut c, &top.text);
             }
         }
-        Latex::new("N_{events}", TOP_TITLE_X, 0.5 * (ft.top + ft.bottom), 0.072, 42, 22)
+        Latex::new("N_{events}", pix(TOP_TITLE_X), pix(0.5 * (ft.top + ft.bottom)), 0.072, 42, 22)
             .angle(90.0)
             .draw(&mut c, &top.text);
 
@@ -521,7 +566,7 @@ impl Style for Ku {
             }
             if !label.is_empty() {
                 let y = top.y(ytext - 0.9 * yspace / 4.0);
-                Latex::new(label, (lx1 + margin) * W, y, 0.05, 132, 11).draw(&mut c, &top.text);
+                Latex::new(label, pix((lx1 + margin) * W), pix(y), 0.05, 132, 11).draw(&mut c, &top.text);
             }
         }
 
@@ -530,8 +575,8 @@ impl Style for Ku {
         let neighbours = bins::risr_neighbours(fig.all_groups);
         let tiers = bins::tiers(&order, fig.group, &neighbours);
         let title = bins::title(fig.group, fig.all_groups, &tiers, &order);
-        Latex::new("#bf{CMS} Preliminary", LEFT * W, top.y(0.94), 0.06, 42, 11).draw(&mut c, &top.text);
-        Latex::new(&title, (1.0 - RIGHT) * W, top.y(0.94), 0.06, 42, 31).draw(&mut c, &top.text);
+        Latex::new("#bf{CMS} Preliminary", pix(LEFT * W), pix(top.y(0.94)), 0.06, 42, 11).draw(&mut c, &top.text);
+        Latex::new(&title, pix((1.0 - RIGHT) * W), pix(top.y(0.94)), 0.06, 42, 31).draw(&mut c, &top.text);
 
         // ---- ratio pad
         let mut ratio = vec![0.0; n];
@@ -601,7 +646,7 @@ impl Style for Ku {
             for (i, l) in labels.iter().enumerate() {
                 let x = 0.5 * (xe(i) + xe(i + 1));
                 let y = fr.bottom + 0.005 * ratio_pad.height() + TICK_LABEL_DY;
-                let t = Latex::new(l, x, y, label_size * 2.0 / 3.0, 42, if vertical { 32 } else { 23 });
+                let t = Latex::new(l, pix(x), pix(y), label_size * 2.0 / 3.0, 42, if vertical { 32 } else { 23 });
                 if vertical { t.angle(90.0) } else { t }.draw(&mut c, &ratio_pad.text);
             }
         }
@@ -623,15 +668,15 @@ impl Style for Ku {
         let exponent = if biggest >= 1e5 { 3 * (biggest.log10() / 3.0).floor() as i32 } else { 0 };
         for &v in &majors {
             let label = number(v / 10f64.powi(exponent));
-            Latex::new(&label, RATIO_LABEL_RIGHT, yr(v), 0.055, 42, 32).draw(&mut c, &ratio_pad.text);
+            Latex::new(&label, pix(RATIO_LABEL_RIGHT), pix(yr(v)), 0.055, 42, 32).draw(&mut c, &ratio_pad.text);
         }
         if exponent != 0 {
             c.begin_clip(0.0, ratio_pad.top, W, ratio_pad.height());
             let times = format!("#times10^{{{exponent}}}");
-            Latex::new(&times, EXPONENT_X, ratio_pad.top + 1.0, 0.055, 42, 11).draw(&mut c, &ratio_pad.text);
+            Latex::new(&times, pix(EXPONENT_X), pix(ratio_pad.top + 1.0), 0.055, 42, 11).draw(&mut c, &ratio_pad.text);
             c.end_clip();
         }
-        Latex::new("#frac{data}{bkg model}", RATIO_TITLE_X, 0.5 * (fr.top + fr.bottom) + RATIO_TITLE_DY, 0.07, 42, 22)
+        Latex::new("#frac{data}{bkg model}", pix(RATIO_TITLE_X), pix(0.5 * (fr.top + fr.bottom)), 0.07, 42, 22)
             .angle(90.0)
             .draw(&mut c, &ratio_pad.text);
 
@@ -681,9 +726,9 @@ impl Style for Ku {
                         s.min(0.1)
                     };
                     let y_text = if suppress { 0.5 * (y_top + y_bot) } else { 0.5 * (y_line + y_bot) - 0.001 };
-                    Latex::new(&sp.label, xm * W, ratio_pad.y(y_text) + BRACKET_DY, size, 42, 22).draw(&mut c, &ratio_pad.text);
+                    Latex::new(&sp.label, pix(xm * W), pix(ratio_pad.y(y_text)), size, 42, 22).draw(&mut c, &ratio_pad.text);
                     if !sp.side.is_empty() {
-                        Latex::new(&sp.side, (LEFT - 0.01) * W, ratio_pad.y(y_text) + BRACKET_DY, size, 42, 32)
+                        Latex::new(&sp.side, pix((LEFT - 0.01) * W), pix(ratio_pad.y(y_text)), size, 42, 32)
                             .draw(&mut c, &ratio_pad.text);
                     }
                 }

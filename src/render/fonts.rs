@@ -2,9 +2,10 @@
 //!
 //! ROOT's PDFs name the PostScript base fonts (Helvetica, Times, Symbol) without embedding them. hepfig draws with
 //! TeX Gyre Heros and TeX Gyre Termes (GUST Font License, `assets/fonts/GUST-FONT-LICENSE.txt`), free clones of
-//! Helvetica and Times with the same shapes and widths, and lays text out with Adobe's metrics of the real fonts
-//! (`assets/metrics`, the core-14 AFM files, free to use with their readme), so widths, ink boxes and therefore
-//! alignments are ROOT's. Symbol (Greek, `±`) is drawn with TeX Gyre Termes, whose Greek is the same upright design.
+//! Helvetica and Times with the same shapes and widths. Text is laid out (widths, ink boxes, so alignments) with the
+//! metrics of the font files ROOT itself lays text out with (`assets/metrics/rootfonts.txt`: ROOT's FreeSans,
+//! FreeSerif and symbol.ttf advances, control boxes and kerning pairs); Adobe's core-14 AFM files
+//! (`assets/metrics`, free to use with their readme) fill in glyphs those files lack. Symbol (Greek, `±`) is drawn with TeX Gyre Termes, whose Greek is the same upright design.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -104,6 +105,7 @@ fn symbol_code(c: char) -> Option<u8> {
     }
     Some(match c {
         '±' => 177,
+        '−' => 45,
         '×' => 180,
         '≤' => 163,
         '≥' => 179,
@@ -150,6 +152,61 @@ fn symbol_code(c: char) -> Option<u8> {
 /// Advance and ink box (x min, y min, x max, y max) in ems, `None` box for blank glyphs.
 type Metric = (f64, Option<(f64, f64, f64, f64)>);
 
+const ROOT_FONTS: &str = include_str!("../../assets/metrics/rootfonts.txt");
+
+/// A glyph's advance and control box (x min, y min, x max, y max) in font units.
+type Glyph = (i64, Option<(i64, i64, i64, i64)>);
+
+/// One of ROOT's font files' layout metrics, in font units.
+#[derive(Default)]
+struct Layout {
+    upm: i64,
+    glyphs: HashMap<char, Glyph>,
+    kern: HashMap<(char, char), i64>,
+    glyph3: i64,
+}
+
+/// The layout metrics of ROOT's fonts for the five faces (FreeSans, FreeSansBold, FreeSansOblique, FreeSerif,
+/// symbol.ttf).
+fn root_fonts() -> &'static [Layout; 5] {
+    static T: OnceLock<[Layout; 5]> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut t: [Layout; 5] = Default::default();
+        for line in ROOT_FONTS.lines().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let i = match f.first() {
+                Some(&"sans") => 0,
+                Some(&"sansbold") => 1,
+                Some(&"sansitalic") => 2,
+                Some(&"serif") => 3,
+                Some(&"symbol") => 4,
+                _ => continue,
+            };
+            let n = |k: usize| f.get(k).and_then(|v| v.parse::<i64>().ok());
+            let ch = |k: usize| f.get(k).and_then(|v| v.parse::<u32>().ok()).and_then(char::from_u32);
+            match f.get(1) {
+                Some(&"upm") => t[i].upm = n(2).unwrap_or(1000),
+                Some(&"glyph3") => t[i].glyph3 = n(2).unwrap_or(0),
+                Some(&"kern") => {
+                    if let (Some(a), Some(b), Some(k)) = (ch(2), ch(3), n(4)) {
+                        t[i].kern.insert((a, b), k);
+                    }
+                }
+                _ => {
+                    if let (Some(c), Some(adv)) = (ch(1), n(2)) {
+                        let bbox = match (n(3), n(4), n(5), n(6)) {
+                            (Some(a), Some(b), Some(cc), Some(d)) => Some((a, b, cc, d)),
+                            _ => None,
+                        };
+                        t[i].glyphs.insert(c, (adv, bbox));
+                    }
+                }
+            }
+        }
+        t
+    })
+}
+
 fn afm_tables() -> &'static [HashMap<char, Metric>; 5] {
     static T: OnceLock<[HashMap<char, Metric>; 5]> = OnceLock::new();
     T.get_or_init(|| {
@@ -181,7 +238,7 @@ fn afm_tables() -> &'static [HashMap<char, Metric>; 5] {
             }
             let mut out = HashMap::new();
             if symbol {
-                for c in (32u8..=126).map(char::from).chain("αβχδεφγηιϕκλμνοπθρστυϖωξψζΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ±×≤≥∞↔←↑→↓°∝∂•÷≠≡≈…ℵ⊗⊕∩∪⊃⊂∈∉∇∏√·∧∨∑∫∀∃".chars()) {
+                for c in (32u8..=126).map(char::from).chain("αβχδεφγηιϕκλμνοπθρστυϖωξψζΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ±×≤≥∞↔←↑→↓°∝∂•÷≠≡≈…ℵ⊗⊕∩∪⊃⊂∈∉∇∏√·∧∨∑∫∀∃−".chars()) {
                     if let Some(m) = symbol_code(c).and_then(|k| by_code.get(&(k as i32))) {
                         out.insert(c, *m);
                     }
@@ -220,6 +277,11 @@ fn ttf_faces() -> &'static [ttf_parser::Face<'static>; 4] {
 
 /// The metrics of `c`: Adobe's for the PostScript font, else the drawing font's.
 fn metric(c: char, face: Face) -> Metric {
+    let l = &root_fonts()[face.index()];
+    if let Some((adv, bbox)) = l.glyphs.get(&c) {
+        let u = l.upm as f64;
+        return (*adv as f64 / u, bbox.map(|(a, b, c2, d)| (a as f64 / u, b as f64 / u, c2 as f64 / u, d as f64 / u)));
+    }
     if let Some(m) = afm_tables()[face.index()].get(&c) {
         return *m;
     }
@@ -266,20 +328,55 @@ pub fn extent(text: &str, face: Face, px: f64) -> Extent {
     if text.is_empty() {
         return Extent::default();
     }
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    let mut pen = 0.0;
+    // FreeType's fixed-point arithmetic (26.6 pixels, 16.16 scale) on ROOT's font files, as ROOT's TTF class gets
+    // its boxes; glyphs those files lack fall back to the other metrics, scaled to the file's units
+    let l = &root_fonts()[face.index()];
+    let upm = if l.upm > 0 { l.upm } else { 1000 };
+    let mulfix = |a: i64, b: i64| -> i64 {
+        let r = (a.abs() * b.abs() + 0x8000) >> 16;
+        if (a < 0) != (b < 0) {
+            -r
+        } else {
+            r
+        }
+    };
+    let scale = ((px.round() as i64 * 64) * 65536 + upm / 2) / upm;
+    let units = |em: f64| (em * upm as f64).round() as i64;
+    let glyph = |c: char| -> Glyph {
+        l.glyphs.get(&c).copied().unwrap_or_else(|| {
+            let (adv, bbox) = metric(c, face);
+            (units(adv), bbox.map(|(a, b, c2, d)| (units(a), units(b), units(c2), units(d))))
+        })
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    let mut pen = 0i64;
+    let mut prev: Option<char> = None;
     for c in text.chars() {
-        let (adv, bbox) = metric(c, face);
-        let (a, b, cx, d) = bbox.map_or((0.0, 0.0, 0.0, 0.0), |(a, b, c2, d)| (pen + a * px, b * px, pen + c2 * px, d * px));
+        // TTF::LayoutGlyphs: kerning between neighbours ('kern' table, unfitted)
+        if let Some(p) = prev {
+            pen += mulfix(l.kern.get(&(p, c)).copied().unwrap_or(0), scale);
+        }
+        prev = Some(c);
+        let (adv, bbox) = glyph(c);
+        // an empty glyph (a blank) has the control box (0, 0, 0, 0), wherever it is
+        let (a, b, cx, d) = bbox.map_or((0, 0, 0, 0), |(a, b, c2, d)| {
+            (pen + mulfix(a, scale), mulfix(b, scale), pen + mulfix(c2, scale), mulfix(d, scale))
+        });
         x0 = x0.min(a);
         y0 = y0.min(b);
         x1 = x1.max(cx);
         y1 = y1.max(d);
-        pen += adv * px;
+        pen += mulfix(adv, scale);
     }
-    let trailing: f64 = text.chars().rev().take_while(|&c| c == ' ').map(|c| advance(c, face) * px).sum();
-    let (x0, y0, x1, y1) = (x0.floor(), y0.floor(), x1.ceil(), y1.ceil());
-    Extent { width: x1 + (-x0).max(0.0) + trailing, ascent: y1, descent: y0.abs() }
+    // TTF::PrepareString: trailing blanks count the whole-pixel advance of glyph 3 of the font file (quotedbl in
+    // FreeSans and FreeSerif, space in symbol.ttf), not the blank's
+    let blanks = text.chars().rev().take_while(|&c| c == ' ').count() as i64;
+    let glyph3 = if l.glyph3 > 0 { l.glyph3 } else { units(advance(' ', face)) };
+    let trailing = blanks * (mulfix(glyph3, scale) >> 6);
+    // ft_glyph_bbox_pixels: the box grown to whole pixels
+    let (x0, y0) = (x0.div_euclid(64), y0.div_euclid(64));
+    let (x1, y1) = ((x1 + 63).div_euclid(64), (y1 + 63).div_euclid(64));
+    Extent { width: (x1 + (-x0).max(0) + trailing) as f64, ascent: y1 as f64, descent: y0.abs() as f64 }
 }
 
 /// The fonts as the SVG renderers look them up.
@@ -303,17 +400,22 @@ mod tests {
 
     #[test]
     fn metrics() {
-        // Helvetica: '0' is 556/1000 wide, 'M' 833/1000; Times 'M' 889; Symbol mu 576
-        assert!((advance('0', Face::Sans) - 0.556).abs() < 1e-9);
-        assert!((advance('M', Face::Sans) - 0.833).abs() < 1e-9);
-        assert!((advance('M', Face::Serif) - 0.889).abs() < 1e-9);
-        assert!((advance('μ', Face::Symbol) - 0.576).abs() < 1e-9);
-        assert!((advance('±', Face::Symbol) - 0.549).abs() < 1e-9);
+        // layout (ROOT's FreeSans, FreeSerif, symbol.ttf; 2048 units): Helvetica's widths, '0' 1139, 'M' 1706,
+        // ' ' 569; Times 'M' 1821; Symbol mu 1180, plus-minus 1124
+        assert!((advance('0', Face::Sans) - 1139.0 / 2048.0).abs() < 1e-9);
+        assert!((advance('M', Face::Sans) - 1706.0 / 2048.0).abs() < 1e-9);
+        assert!((advance(' ', Face::Sans) - 569.0 / 2048.0).abs() < 1e-9);
+        assert!((advance('M', Face::Serif) - 0.889).abs() < 1e-3);
+        assert!((advance('μ', Face::Symbol) - 0.576).abs() < 1e-3);
+        assert!((advance('±', Face::Symbol) - 0.549).abs() < 1e-3);
         // the drawing fonts have the same widths
         let f = &ttf_faces()[0];
         let g = f.glyph_index('M').unwrap();
         assert!((f.glyph_hor_advance(g).unwrap() as f64 / f.units_per_em() as f64 - 0.833).abs() < 0.001);
         let e = extent("10", Face::Sans, 16.0);
         assert!(e.width > 16.0 && e.width < 19.0 && e.ascent == 12.0, "{e:?}");
+        // a trailing blank counts glyph 3 (quotedbl, 333/1000) in whole pixels: 15 px -> 5
+        assert_eq!(extent(" ", Face::Sans, 15.0).width, 5.0);
+
     }
 }
