@@ -99,12 +99,14 @@ It reproduces PlotFitDiagnostics (CascadesCombine 60032a6, ROOT 6.30), including
 - 1200x700 canvas (a 20 cm wide PDF page), stack pad on top, ratio pad below;
 - backgrounds ordered by yield (largest on top), every bin floored to the smallest positive content; the red
   "SM total" is the sum of the floored processes;
-- "Bkg unc." is the per-process errors in quadrature (no correlations), hatched in both pads and drawn over the data;
+- "Bkg unc." is the per-process errors in quadrature (no correlations), hatched in both pads and drawn over the data,
+  each hatch line where ROOT's `TPad::PaintHatches` puts it (anchored at the pad corner, whole-pixel pad heights);
 - log y from max(0.9 x smallest content, 0.5) to 1.8 x largest single process or data bin;
 - ratio = data / SM total with ROOT's division errors, its range set by the points and never inside [0.6, 1.4];
 - tick labels (e⁺e⁻, e±μ∓, ...), bracketed tiers (M⊥, R_ISR, p_T^ISR, jets, quality, leptons) and the header
   ("Run-2, 2L, Bronze, 0J, p_T^ISR > 350") built from the channel and group names;
-- ROOT's text layout (TLatex rules, whole-pixel sizes) in Helvetica, the legend in Times.
+- ROOT's text layout (TLatex rules, whole-pixel sizes) in Helvetica, the legend in Times;
+- ROOT's page: the 566.9 x 318.5 pt drawing on a 567 x 319 pt page, in its lower-left corner (PDF, PNG and SVG alike).
 
 Legend labels and colours are the framework's (`src/styles/ku/processes.toml`). To change or add some, write a TOML
 with the same layout and pass it with `--processes`:
@@ -122,8 +124,10 @@ The style is one directory, `src/styles/ku/`. Removing it means deleting that di
 
 ## What differs from the framework's PDFs
 
-- Fonts are embedded (ROOT's PDFs name Helvetica/Times/Symbol and leave them to the viewer). The page is the drawing
-  itself, 566.9 x 318.5 pt; ROOT's is a rotated A4 page cropped to 319 x 567 pt.
+- Fonts are embedded (ROOT's PDFs name Helvetica/Times/Symbol and leave them to the viewer, so a viewer that
+  substitutes fonts, e.g. poppler, shows ROOT's "CMS" regular and its l upright; hepfig always shows them as ROOT
+  asks, bold and italic). ROOT's page is a rotated A4 page cropped to 567 x 319 pt; hepfig's is an unrotated
+  567 x 319 pt page with the drawing in the same place, so both display and rasterise alike.
 - Glyph positions can differ by a pixel (0.5 pt): ROOT lays text out with hinted FreeSans metrics; hepfig uses Adobe's
   Helvetica metrics.
 - From cardfit's `diagnostics.json` the pre-fit yields equal Combine's (to 6e-8), but the uncertainties are cardfit's

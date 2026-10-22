@@ -34,8 +34,9 @@ const LEFT: f64 = 0.07;
 const RIGHT: f64 = 0.12;
 /// Error bars stop this far from the marker centre (3 pixels).
 const GAP: f64 = 3.0;
-/// ROOT hatch 3354: 45-degree lines this far apart horizontally, anchored at the pad's lower-left corner.
-const HATCH_PITCH: f64 = 7.216 / PT;
+/// ROOT hatch 3354 (`TPad::PaintHatches`): 45-degree lines 0.003 x 3 apart in "true NDC" (units of the
+/// pad's width here), i.e. this far apart horizontally, anchored at the pad's lower-left corner.
+const HATCH_PITCH: f64 = 0.009 * std::f64::consts::SQRT_2 * W;
 const GRAY2: Color = Color(0.4, 0.4, 0.4);
 /// Where the y-axis labels end (right edge, pixels) and where the y titles sit, measured on ROOT's output.
 const TOP_LABEL_RIGHT: f64 = 72.0;
@@ -155,20 +156,25 @@ fn dotted() -> Stroke {
     Stroke { color: Color::BLACK, width: LINE_UNIT, dash: Some(vec![1.0 / PT, 2.0 / PT]) }
 }
 
-/// Hatch the rectangle [x0, x1] x [y0, y1] with ROOT's style 3354, lines anchored at the pad's bottom row.
-fn hatch(c: &mut Canvas, x0: f64, y0: f64, x1: f64, y1: f64, pad_bottom: f64) {
+/// Hatch the rectangle [x0, x1] x [y0, y1] with ROOT's style 3354, as `TPad::PaintHatches` does:
+/// lines anchored at the pad's lower-left corner, with the pad height ROOT uses for "true NDC" being
+/// its integer pixel height, so in a pad whose edges are not whole pixels the lines are a hair off 45 degrees.
+fn hatch(c: &mut Canvas, pad: &PadBox, x0: f64, y0: f64, x1: f64, y1: f64) {
     if x1 <= x0 || y1 <= y0 {
         return;
     }
     let s = thin(GRAY2);
-    let k0 = ((x0 + y0 - pad_bottom) / HATCH_PITCH).ceil() as i64;
-    let k1 = ((x1 + y1 - pad_bottom) / HATCH_PITCH).floor() as i64;
+    // lines: x + sy * y = cst, cst = sy * pad.bottom + k * pitch
+    let sy = ((H - pad.top).floor() - (H - pad.bottom).floor()) / pad.height();
+    let base = sy * pad.bottom;
+    let k0 = ((x0 + sy * y0 - base) / HATCH_PITCH).ceil() as i64;
+    let k1 = ((x1 + sy * y1 - base) / HATCH_PITCH).floor() as i64;
     for k in k0..=k1 {
-        let cst = pad_bottom + k as f64 * HATCH_PITCH;
-        let lo = x0.max(cst - y1);
-        let hi = x1.min(cst - y0);
+        let cst = base + k as f64 * HATCH_PITCH;
+        let lo = x0.max(cst - sy * y1);
+        let hi = x1.min(cst - sy * y0);
         if hi > lo {
-            c.line(hi, cst - hi, lo, cst - lo, &s);
+            c.line(hi, (cst - hi) / sy, lo, (cst - lo) / sy, &s);
         }
     }
 }
@@ -383,6 +389,8 @@ impl Style for Ku {
         };
 
         let mut c = Canvas::new(W, H, PT);
+        // ROOT's PDF page is the canvas rounded up to whole points (567 x 319), the canvas in its lower-left corner
+        c.set_page((W * PT).ceil(), (H * PT).ceil());
         let black = thin(Color::BLACK);
 
         // ---- top pad: frame, axis lines, grid at every log tick
@@ -463,7 +471,7 @@ impl Style for Ku {
         // ---- background uncertainty band (drawn over the data, as in the framework)
         for i in 0..n {
             let (lo, hi) = (yt(total[i] - total_err[i]), yt(total[i] + total_err[i]));
-            hatch(&mut c, xe(i), hi, xe(i + 1), lo, top.bottom);
+            hatch(&mut c, &top, xe(i), hi, xe(i + 1), lo);
             let y = yt_raw(total[i]);
             if y >= ft.top && y <= ft.bottom {
                 let xc = 0.5 * (xe(i) + xe(i + 1));
@@ -509,7 +517,7 @@ impl Style for Ku {
                     c.line(xsym, ysym + GAP, xsym, ysym + bar, &black);
                     c.circle(xsym, ysym, 0.8 * 4.0, Color::BLACK);
                 }
-                _ => hatch(&mut c, xsym - boxw, ysym - dy, xsym + boxw, ysym + dy, top.bottom),
+                _ => hatch(&mut c, &top, xsym - boxw, ysym - dy, xsym + boxw, ysym + dy),
             }
             if !label.is_empty() {
                 let y = top.y(ytext - 0.9 * yspace / 4.0);
@@ -569,13 +577,12 @@ impl Style for Ku {
             }
             point(&mut c, &fr, xe(i), xe(i + 1), yr_raw(ratio[i]), yr_raw(ratio[i] - ratio_err[i]), yr_raw(ratio[i] + ratio_err[i]), 0.85 * 4.0);
         }
-        let ratio_bottom = ratio_pad.bottom.floor();
         for i in 0..n {
             if total[i] <= 0.0 {
                 continue;
             }
             let e = total_err[i] / total[i];
-            hatch(&mut c, xe(i), yr(1.0 + e), xe(i + 1), yr(1.0 - e), ratio_bottom);
+            hatch(&mut c, &ratio_pad, xe(i), yr(1.0 + e), xe(i + 1), yr(1.0 - e));
             let y = yr_raw(1.0);
             if y >= fr.top && y <= fr.bottom {
                 let xc = 0.5 * (xe(i) + xe(i + 1));
@@ -698,5 +705,23 @@ mod tests {
         assert!(min.len() == 12, "{min:?}");
         let (maj, _) = linear_ticks(0.55, 1.48, 5, 5);
         assert_eq!(maj.iter().map(|v| number(*v)).collect::<Vec<_>>(), ["0.6", "0.8", "1", "1.2", "1.4"]);
+    }
+
+    #[test]
+    fn hatch_lines_where_root_puts_them() {
+        // Run2_3L_Silver fit_b, ROOT's PDF (points, y up): in the ratio pad (rows 336..638.4, 303 whole pixels)
+        // the band of the bin 345.827..371.339 has a hatch line from (371.339, 84.0656) to (357.914, 70.6681).
+        let ratio = PadBox { top: 0.5 * H, bottom: 0.95 * H, text: Pad { height: 0.45 * H, ttf_height: 302.0 } };
+        let px = |x: f64, y: f64| (x / PT, (H * PT - y) / PT);
+        let (lo, hi) = (px(345.827, 70.6681), px(371.339, 120.0));
+        let mut c = Canvas::new(W, H, PT);
+        hatch(&mut c, &ratio, lo.0, hi.1, hi.0, lo.1);
+        let near = |a: f64, b: f64| (a - b).abs() * PT < 2e-3;
+        let (p, q) = (px(371.339, 84.0656), px(357.914, 70.6681));
+        let found = c.svg().lines().any(|l| {
+            let v: Vec<f64> = l.split('"').skip(1).step_by(2).take(4).filter_map(|t| t.parse().ok()).collect();
+            v.len() == 4 && near(v[0], p.0) && near(v[1], p.1) && near(v[2], q.0) && near(v[3], q.1)
+        });
+        assert!(found, "{}", c.svg());
     }
 }

@@ -72,6 +72,8 @@ pub struct Canvas {
     width: f64,
     height: f64,
     pt_per_px: f64,
+    /// Page size in points (at least the drawing's); the drawing sits in its lower-left corner.
+    page: (f64, f64),
     body: String,
     clips: String,
     next_id: usize,
@@ -92,7 +94,19 @@ fn points(pts: &[(f64, f64)]) -> String {
 impl Canvas {
     /// A white figure `width` x `height` pixels, each pixel `pt_per_px` points on the page.
     pub fn new(width: f64, height: f64, pt_per_px: f64) -> Canvas {
-        Canvas { width, height, pt_per_px, body: String::new(), clips: String::new(), next_id: 0 }
+        let page = (width * pt_per_px, height * pt_per_px);
+        Canvas { width, height, pt_per_px, page, body: String::new(), clips: String::new(), next_id: 0 }
+    }
+
+    /// Put the drawing on a larger page (`w` x `h` points), in its lower-left corner, the rest white.
+    /// ROOT's PDFs do this: a 566.9x318.5-point canvas on a 567x319-point page.
+    pub fn set_page(&mut self, w: f64, h: f64) {
+        self.page = (w.max(self.width * self.pt_per_px), h.max(self.height * self.pt_per_px));
+    }
+
+    /// The page in pixels.
+    fn page_px(&self) -> (f64, f64) {
+        (self.page.0 / self.pt_per_px, self.page.1 / self.pt_per_px)
     }
 
     pub fn width(&self) -> f64 {
@@ -192,14 +206,16 @@ impl Canvas {
         self.body.push_str("</g>\n");
     }
 
-    /// The figure as an SVG document (text as text).
+    /// The figure as an SVG document (text as text), sized to the page in pixels.
     pub fn svg(&self) -> String {
+        let (pw, ph) = self.page_px();
+        let dy = ph - self.height;
         format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.3}\" height=\"{h:.3}\" viewBox=\"0 0 {w:.3} {h:.3}\" xml:space=\"preserve\">\n<defs>{}</defs>\n<rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n{}</svg>\n",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{pw:.4}\" height=\"{ph:.4}\" viewBox=\"0 {:.4} {pw:.4} {ph:.4}\" xml:space=\"preserve\">\n<defs>{}</defs>\n<rect x=\"0\" y=\"{:.4}\" width=\"{pw:.4}\" height=\"{ph:.4}\" fill=\"white\"/>\n{}</svg>\n",
+            -dy,
             self.clips,
+            -dy,
             self.body,
-            w = self.width,
-            h = self.height,
         )
     }
 
@@ -234,15 +250,19 @@ impl Canvas {
                     coordinates_precision: 3,
                     ..usvg::WriteOptions::default()
                 };
-                // the page size in points, so viewers show it at the PDF's size
+                // The page size in points (so viewers show it at the PDF's size), with a viewBox
+                // mapping the pixel coordinates onto that page.
                 let s = tree.to_string(&options);
-                let (w, h) = (self.width * self.pt_per_px, self.height * self.pt_per_px);
-                s.replacen(
-                    &format!("width=\"{}\" height=\"{}\"", fmt_num(self.width), fmt_num(self.height)),
-                    &format!("width=\"{w:.3}pt\" height=\"{h:.3}pt\""),
-                    1,
-                )
-                .into_bytes()
+                let size = tree.size();
+                let header = svg_header(size.width() as f64, size.height() as f64, self.page);
+                let end = s.find('>').ok_or("usvg wrote no SVG element")?;
+                let keep: String = s[..end]
+                    .split(' ')
+                    .skip(1)
+                    .filter(|a| !a.starts_with("width=") && !a.starts_with("height=") && !a.starts_with("viewBox="))
+                    .map(|a| format!(" {a}"))
+                    .collect();
+                format!("{header}{keep}{}", &s[end..]).into_bytes()
             }
             other => {
                 return Err(format!(
@@ -258,9 +278,26 @@ impl Canvas {
     }
 }
 
-/// A number as usvg writes it.
-fn fmt_num(v: f64) -> String {
-    let s = format!("{v:.3}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    s.to_string()
+/// The opening of an SVG element `w` x `h` user units shown at `page` points.
+fn svg_header(w: f64, h: f64, page: (f64, f64)) -> String {
+    format!("<svg width=\"{:.3}pt\" height=\"{:.3}pt\" viewBox=\"0 0 {w} {h}\"", page.0, page.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svg_shows_the_whole_page() {
+        // the drawing is 100 x 50 px at 0.5 pt/px on a 51 x 26 pt page: every viewer must see all of it
+        let mut c = Canvas::new(100.0, 50.0, 0.5);
+        c.set_page(51.0, 26.0);
+        c.line(0.0, 0.0, 100.0, 50.0, &Stroke::solid(Color::BLACK, 1.0));
+        let path = std::env::temp_dir().join(format!("hepfig_test_{}.svg", std::process::id()));
+        c.save(&path, 72.0).unwrap();
+        let s = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(s.starts_with("<svg width=\"51.000pt\" height=\"26.000pt\" viewBox=\"0 0 102 52\""), "{}", &s[..200]);
+        assert!(s.contains("xmlns=\"http://www.w3.org/2000/svg\""));
+    }
 }
