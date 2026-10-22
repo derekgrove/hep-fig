@@ -98,10 +98,11 @@ impl Canvas {
         Canvas { width, height, pt_per_px, page, body: String::new(), clips: String::new(), next_id: 0 }
     }
 
-    /// Put the drawing on a larger page (`w` x `h` points), in its lower-left corner, the rest white.
-    /// ROOT's PDFs do this: a 566.9x318.5-point canvas on a 567x319-point page.
+    /// Put the drawing on a page of `w` x `h` points, in its lower-left corner (the rest white, or the drawing's
+    /// top and right edges cut off when the page is smaller). ROOT's PDFs do this: a 566.9x318.5-point canvas on a
+    /// 567x319-point page, a 566.9x406.25-point one on a 567x406-point page (whole points, rounded).
     pub fn set_page(&mut self, w: f64, h: f64) {
-        self.page = (w.max(self.width * self.pt_per_px), h.max(self.height * self.pt_per_px));
+        self.page = (w, h);
     }
 
     /// The page in pixels.

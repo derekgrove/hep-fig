@@ -104,7 +104,7 @@ fn draw_page(
     let n = pdata.len();
     let nf = n as f64;
     let mut c = Canvas::new(W, H, PT);
-    c.set_page((W * PT).ceil(), (H * PT).ceil());
+    c.set_page((W * PT).round(), (H * PT).round());
     let canvas = PadRect::canvas(W, H);
     let text: Pad = canvas.text();
     let black = Stroke::solid(Color::BLACK, c.line_unit());

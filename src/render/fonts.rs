@@ -15,17 +15,20 @@ use resvg::usvg;
 const SANS: &[u8] = include_bytes!("../../assets/fonts/texgyreheros-regular.otf");
 const SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/texgyreheros-bold.otf");
 const SANS_ITALIC: &[u8] = include_bytes!("../../assets/fonts/texgyreheros-italic.otf");
+const SANS_BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/texgyreheros-bolditalic.otf");
 const SERIF: &[u8] = include_bytes!("../../assets/fonts/texgyretermes-regular.otf");
 /// TeX Gyre Heros draws `<` and `>` as narrow chevrons; Helvetica's are wide. Those two come from Liberation Sans
 /// (SIL Open Font License 1.1, `assets/fonts/LICENSE_LIBERATION`), whose `<` and `>` have Helvetica's shape.
 const ANGLES: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf");
 
-const AFM: [&str; 5] = [
+/// By face index; Helvetica-BoldOblique has Helvetica-Bold's widths.
+const AFM: [&str; 6] = [
     include_str!("../../assets/metrics/Helvetica.afm"),
     include_str!("../../assets/metrics/Helvetica-Bold.afm"),
     include_str!("../../assets/metrics/Helvetica-Oblique.afm"),
     include_str!("../../assets/metrics/Times-Roman.afm"),
     include_str!("../../assets/metrics/Symbol.afm"),
+    include_str!("../../assets/metrics/Helvetica-Bold.afm"),
 ];
 
 /// One face.
@@ -33,7 +36,7 @@ const AFM: [&str; 5] = [
 pub enum Face {
     /// Helvetica (ROOT font 4x).
     Sans,
-    /// Helvetica-Bold (6x, 7x).
+    /// Helvetica-Bold (6x).
     SansBold,
     /// Helvetica-Oblique (5x).
     SansItalic,
@@ -41,6 +44,8 @@ pub enum Face {
     Serif,
     /// Symbol (12x, 15x).
     Symbol,
+    /// Helvetica-BoldOblique (7x).
+    SansBoldItalic,
 }
 
 impl Face {
@@ -48,7 +53,8 @@ impl Face {
     pub fn of_root(font: u16) -> Face {
         match font / 10 {
             5 => Face::SansItalic,
-            6 | 7 => Face::SansBold,
+            6 => Face::SansBold,
+            7 => Face::SansBoldItalic,
             12 | 15 => Face::Symbol,
             1 | 2 | 3 | 13 => Face::Serif,
             _ => Face::Sans,
@@ -61,13 +67,14 @@ impl Face {
             Face::Sans => "font-family=\"TeX Gyre Heros\"",
             Face::SansBold => "font-family=\"TeX Gyre Heros\" font-weight=\"bold\"",
             Face::SansItalic => "font-family=\"TeX Gyre Heros\" font-style=\"italic\"",
+            Face::SansBoldItalic => "font-family=\"TeX Gyre Heros\" font-weight=\"bold\" font-style=\"italic\"",
             Face::Serif | Face::Symbol => "font-family=\"TeX Gyre Termes\"",
         }
     }
 
     /// Whether this is a Helvetica face (whose `<` and `>` are drawn from Liberation Sans).
     pub fn is_sans(self) -> bool {
-        matches!(self, Face::Sans | Face::SansBold | Face::SansItalic)
+        matches!(self, Face::Sans | Face::SansBold | Face::SansItalic | Face::SansBoldItalic)
     }
 
     fn index(self) -> usize {
@@ -166,12 +173,12 @@ struct Layout {
     glyph3: i64,
 }
 
-/// The layout metrics of ROOT's fonts for the five faces (FreeSans, FreeSansBold, FreeSansOblique, FreeSerif,
-/// symbol.ttf).
-fn root_fonts() -> &'static [Layout; 5] {
-    static T: OnceLock<[Layout; 5]> = OnceLock::new();
+/// The layout metrics of ROOT's fonts for the six faces (FreeSans, FreeSansBold, FreeSansOblique, FreeSerif,
+/// symbol.ttf, FreeSansBoldOblique).
+fn root_fonts() -> &'static [Layout; 6] {
+    static T: OnceLock<[Layout; 6]> = OnceLock::new();
     T.get_or_init(|| {
-        let mut t: [Layout; 5] = Default::default();
+        let mut t: [Layout; 6] = Default::default();
         for line in ROOT_FONTS.lines().filter(|l| !l.starts_with('#')) {
             let f: Vec<&str> = line.split_whitespace().collect();
             let i = match f.first() {
@@ -180,6 +187,7 @@ fn root_fonts() -> &'static [Layout; 5] {
                 Some(&"sansitalic") => 2,
                 Some(&"serif") => 3,
                 Some(&"symbol") => 4,
+                Some(&"sansbolditalic") => 5,
                 _ => continue,
             };
             let n = |k: usize| f.get(k).and_then(|v| v.parse::<i64>().ok());
@@ -207,8 +215,8 @@ fn root_fonts() -> &'static [Layout; 5] {
     })
 }
 
-fn afm_tables() -> &'static [HashMap<char, Metric>; 5] {
-    static T: OnceLock<[HashMap<char, Metric>; 5]> = OnceLock::new();
+fn afm_tables() -> &'static [HashMap<char, Metric>; 6] {
+    static T: OnceLock<[HashMap<char, Metric>; 6]> = OnceLock::new();
     T.get_or_init(|| {
         let parse = |afm: &str, symbol: bool| -> HashMap<char, Metric> {
             let mut by_code: HashMap<i32, Metric> = HashMap::new();
@@ -263,16 +271,36 @@ fn afm_tables() -> &'static [HashMap<char, Metric>; 5] {
             }
             out
         };
-        [parse(AFM[0], false), parse(AFM[1], false), parse(AFM[2], false), parse(AFM[3], false), parse(AFM[4], true)]
+        [
+            parse(AFM[0], false),
+            parse(AFM[1], false),
+            parse(AFM[2], false),
+            parse(AFM[3], false),
+            parse(AFM[4], true),
+            parse(AFM[5], false),
+        ]
     })
 }
 
-fn ttf_faces() -> &'static [ttf_parser::Face<'static>; 4] {
-    static FACES: OnceLock<[ttf_parser::Face<'static>; 4]> = OnceLock::new();
+/// The drawing fonts: TeX Gyre Heros regular, bold, italic, TeX Gyre Termes, Heros bold-italic.
+fn ttf_faces() -> &'static [ttf_parser::Face<'static>; 5] {
+    static FACES: OnceLock<[ttf_parser::Face<'static>; 5]> = OnceLock::new();
     FACES.get_or_init(|| {
         let face = |data: &'static [u8]| ttf_parser::Face::parse(data, 0).expect("an embedded font");
-        [face(SANS), face(SANS_BOLD), face(SANS_ITALIC), face(SERIF)]
+        [face(SANS), face(SANS_BOLD), face(SANS_ITALIC), face(SERIF), face(SANS_BOLD_ITALIC)]
     })
+}
+
+/// The drawing font of a face (Symbol is drawn with TeX Gyre Termes).
+fn ttf_face(face: Face) -> &'static ttf_parser::Face<'static> {
+    let f = ttf_faces();
+    match face {
+        Face::Sans => &f[0],
+        Face::SansBold => &f[1],
+        Face::SansItalic => &f[2],
+        Face::Serif | Face::Symbol => &f[3],
+        Face::SansBoldItalic => &f[4],
+    }
 }
 
 /// The metrics of `c`: Adobe's for the PostScript font, else the drawing font's.
@@ -285,7 +313,7 @@ fn metric(c: char, face: Face) -> Metric {
     if let Some(m) = afm_tables()[face.index()].get(&c) {
         return *m;
     }
-    let f = &ttf_faces()[face.index().min(3)];
+    let f = ttf_face(face);
     let u = f.units_per_em() as f64;
     match f.glyph_index(c) {
         Some(g) => (
@@ -384,7 +412,7 @@ pub fn database() -> Arc<usvg::fontdb::Database> {
     static DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     DB.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
-        for data in [SANS, SANS_BOLD, SANS_ITALIC, SERIF, ANGLES] {
+        for data in [SANS, SANS_BOLD, SANS_ITALIC, SERIF, ANGLES, SANS_BOLD_ITALIC] {
             db.load_font_data(data.to_vec());
         }
         db.set_sans_serif_family("TeX Gyre Heros");
