@@ -87,6 +87,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 let card = dir.join(format!("{}.txt", dir.file_name()?.to_str()?));
                 card.is_file().then_some(card)
             });
+            if opts.datacard.is_none() && !opts.pulls {
+                eprintln!("hepfig: no datacard for {} (--datacard FILE): every point is a pull, as run_plotImpacts.py falls back to --no-absolute", file.display());
+            }
         }
         let figures = style.impacts(&data, &opts)?;
         let target = if files.len() > 1 {
