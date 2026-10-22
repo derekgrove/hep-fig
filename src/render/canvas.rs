@@ -162,12 +162,18 @@ impl Canvas {
         } else {
             String::new()
         };
+        let mut body = escape(text);
+        if face.is_sans() {
+            // Helvetica-shaped angle brackets (see fonts::ANGLES)
+            body = body
+                .replace("&lt;", "<tspan font-family=\"Liberation Sans\">&lt;</tspan>")
+                .replace("&gt;", "<tspan font-family=\"Liberation Sans\">&gt;</tspan>");
+        }
         let _ = writeln!(
             self.body,
-            "<text x=\"{x:.4}\" y=\"{y:.4}\" {} font-size=\"{size:.4}\" font-kerning=\"none\" fill=\"{}\"{rotate}>{}</text>",
+            "<text x=\"{x:.4}\" y=\"{y:.4}\" {} font-size=\"{size:.4}\" font-kerning=\"none\" fill=\"{}\"{rotate}>{body}</text>",
             face.svg_attributes(),
             color.svg(),
-            escape(text)
         );
     }
 
@@ -202,7 +208,7 @@ impl Canvas {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let options = usvg::Options {
             fontdb: fonts::database(),
-            font_family: "Liberation Sans".into(),
+            font_family: "TeX Gyre Heros".into(),
             ..usvg::Options::default()
         };
         let tree = usvg::Tree::from_str(&self.svg(), &options).map_err(|e| e.to_string())?;

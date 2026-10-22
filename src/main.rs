@@ -181,20 +181,21 @@ fn run(args: &[String]) -> Result<(), String> {
         style.add_processes(p)?;
     }
     let shapes = shapes::load(&source, &a.fits)?;
-    let assigned = groups.assign(&shapes.channels);
-    let selected: Vec<_> = assigned
+    let selected: Vec<_> = groups
+        .assign(&shapes.channels)
         .into_iter()
         .filter(|(g, _)| a.only.is_empty() || a.only.iter().any(|o| hepfig::groups::wildcard(o, &g.name)))
         .collect();
     if selected.is_empty() {
-        let names: Vec<&str> = groups.groups.iter().map(|g| g.name.as_str()).collect();
-        return Err(format!(
-            "no group matches any channel of {}{}\n  groups in {}: {}",
-            source.display(),
-            if a.only.is_empty() { String::new() } else { format!(" (with --group {})", a.only.join(", ")) },
-            groups_path.display(),
-            names.join(", ")
-        ));
+        return Err(if a.only.is_empty() {
+            format!("no group of {} matches any channel of {}", groups_path.display(), source.display())
+        } else {
+            format!(
+                "--group {} matches no group with channels; `hepfig stack {} --list` shows them",
+                a.only.join(", "),
+                a.input.display()
+            )
+        });
     }
     if a.list {
         for (g, ch) in &selected {

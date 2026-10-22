@@ -10,7 +10,7 @@
 //! - ratio = data / SM total with ROOT's `TH1::Divide` errors, its range from the points and errors, never
 //!   inside [0.6, 1.4];
 //! - tick labels, bracketed tiers and the header from the channel names (`bins.rs`);
-//! - text sizes in whole pixels, Helvetica (Liberation Sans) except the legend in Times (Liberation Serif).
+//! - text sizes in whole pixels, Helvetica (TeX Gyre Heros) except the legend in Times (TeX Gyre Termes).
 
 mod bins;
 

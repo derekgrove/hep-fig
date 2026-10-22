@@ -1,20 +1,23 @@
 //! The embedded fonts and their metrics.
 //!
 //! ROOT's PDFs name the PostScript base fonts (Helvetica, Times, Symbol) without embedding them. hepfig draws with
-//! the Liberation fonts (SIL Open Font License 1.1, `assets/fonts/LICENSE_LIBERATION`), whose advance widths equal
-//! Helvetica's and Times', and lays text out with Adobe's metrics of the real fonts (`assets/metrics`, the core-14
-//! AFM files, free to use with their readme), so widths, ink boxes and therefore alignments are ROOT's.
-//! Symbol (Greek, `±`) is drawn with Liberation Serif, whose Greek is the same upright Times-like design.
+//! TeX Gyre Heros and TeX Gyre Termes (GUST Font License, `assets/fonts/GUST-FONT-LICENSE.txt`), free clones of
+//! Helvetica and Times with the same shapes and widths, and lays text out with Adobe's metrics of the real fonts
+//! (`assets/metrics`, the core-14 AFM files, free to use with their readme), so widths, ink boxes and therefore
+//! alignments are ROOT's. Symbol (Greek, `±`) is drawn with TeX Gyre Termes, whose Greek is the same upright design.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use resvg::usvg;
 
-const SANS: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf");
-const SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Bold.ttf");
-const SANS_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Italic.ttf");
-const SERIF: &[u8] = include_bytes!("../../assets/fonts/LiberationSerif-Regular.ttf");
+const SANS: &[u8] = include_bytes!("../../assets/fonts/texgyreheros-regular.otf");
+const SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/texgyreheros-bold.otf");
+const SANS_ITALIC: &[u8] = include_bytes!("../../assets/fonts/texgyreheros-italic.otf");
+const SERIF: &[u8] = include_bytes!("../../assets/fonts/texgyretermes-regular.otf");
+/// TeX Gyre Heros draws `<` and `>` as narrow chevrons; Helvetica's are wide. Those two come from Liberation Sans
+/// (SIL Open Font License 1.1, `assets/fonts/LICENSE_LIBERATION`), whose `<` and `>` have Helvetica's shape.
+const ANGLES: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf");
 
 const AFM: [&str; 5] = [
     include_str!("../../assets/metrics/Helvetica.afm"),
@@ -54,11 +57,16 @@ impl Face {
     /// The SVG font attributes of the face.
     pub fn svg_attributes(self) -> &'static str {
         match self {
-            Face::Sans => "font-family=\"Liberation Sans\"",
-            Face::SansBold => "font-family=\"Liberation Sans\" font-weight=\"bold\"",
-            Face::SansItalic => "font-family=\"Liberation Sans\" font-style=\"italic\"",
-            Face::Serif | Face::Symbol => "font-family=\"Liberation Serif\"",
+            Face::Sans => "font-family=\"TeX Gyre Heros\"",
+            Face::SansBold => "font-family=\"TeX Gyre Heros\" font-weight=\"bold\"",
+            Face::SansItalic => "font-family=\"TeX Gyre Heros\" font-style=\"italic\"",
+            Face::Serif | Face::Symbol => "font-family=\"TeX Gyre Termes\"",
         }
+    }
+
+    /// Whether this is a Helvetica face (whose `<` and `>` are drawn from Liberation Sans).
+    pub fn is_sans(self) -> bool {
+        matches!(self, Face::Sans | Face::SansBold | Face::SansItalic)
     }
 
     fn index(self) -> usize {
@@ -231,7 +239,7 @@ pub fn advance(c: char, face: Face) -> f64 {
     metric(c, face).0
 }
 
-/// How far (in ems) to move a Symbol character drawn with Liberation Serif so it sits in the middle of the
+/// How far (in ems) to move a Symbol character drawn with TeX Gyre Termes so it sits in the middle of the
 /// Symbol glyph's width (Symbol's Greek is wider than Times'); zero for the other faces.
 pub fn symbol_shift(c: char, face: Face) -> f64 {
     if face != Face::Symbol {
@@ -279,11 +287,11 @@ pub fn database() -> Arc<usvg::fontdb::Database> {
     static DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     DB.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
-        for data in [SANS, SANS_BOLD, SANS_ITALIC, SERIF] {
+        for data in [SANS, SANS_BOLD, SANS_ITALIC, SERIF, ANGLES] {
             db.load_font_data(data.to_vec());
         }
-        db.set_sans_serif_family("Liberation Sans");
-        db.set_serif_family("Liberation Serif");
+        db.set_sans_serif_family("TeX Gyre Heros");
+        db.set_serif_family("TeX Gyre Termes");
         Arc::new(db)
     })
     .clone()
@@ -301,10 +309,10 @@ mod tests {
         assert!((advance('M', Face::Serif) - 0.889).abs() < 1e-9);
         assert!((advance('μ', Face::Symbol) - 0.576).abs() < 1e-9);
         assert!((advance('±', Face::Symbol) - 0.549).abs() < 1e-9);
-        // the Liberation fonts draw with the same widths
+        // the drawing fonts have the same widths
         let f = &ttf_faces()[0];
         let g = f.glyph_index('M').unwrap();
-        assert!((f.glyph_hor_advance(g).unwrap() as f64 / 2048.0 - 0.833).abs() < 0.001);
+        assert!((f.glyph_hor_advance(g).unwrap() as f64 / f.units_per_em() as f64 - 0.833).abs() < 0.001);
         let e = extent("10", Face::Sans, 16.0);
         assert!(e.width > 16.0 && e.width < 19.0 && e.ascent == 12.0, "{e:?}");
     }
