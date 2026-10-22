@@ -104,6 +104,12 @@ impl Canvas {
         self.page = (w.max(self.width * self.pt_per_px), h.max(self.height * self.pt_per_px));
     }
 
+    /// Put the drawing on a page of exactly `w` x `h` points, in its lower-left corner: a page smaller than the
+    /// drawing cuts its top or right edge, as ROOT's crop box does when it rounds a 488.47-point canvas to 488.
+    pub fn crop_page(&mut self, w: f64, h: f64) {
+        self.page = (w, h);
+    }
+
     /// The page in pixels.
     fn page_px(&self) -> (f64, f64) {
         (self.page.0 / self.pt_per_px, self.page.1 / self.pt_per_px)

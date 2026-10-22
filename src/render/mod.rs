@@ -6,6 +6,7 @@ pub mod canvas;
 pub mod colors;
 pub mod fonts;
 pub mod graph;
+pub mod hist;
 pub mod latex;
 pub mod legend;
 pub mod marker;
