@@ -1,8 +1,285 @@
-//! CascadesCombine's `macro/PlotZscore.C`.
+//! CascadesCombine's `macro/PlotZscore.C` (60032a6, ROOT 6.30): one figure per z-score histogram of
+//! `Analysis.root`, written `<histogram>.pdf`.
+//!
+//! - a 900x800 TCanvas (896x772 pixels drawn, a 20 cm wide page), ROOT's default style;
+//! - upper pad (canvas 0.3-1, bottom margin 0.02, grid): the histogram as `E1` points (marker 20), x zoomed to
+//!   ±0.5·ceil(2·max |centre of a filled bin|) (whole bins, as `SetRangeUser` keeps them), y from 0 to 1.25 x the
+//!   largest bin in that range; the Gaussian N/(σ√2π)·exp(-½((x-μ)/σ)²) in blue (width 3), μ and σ the histogram's
+//!   mean and standard deviation (`GetMean`, `GetStdDev`), N its integral x the bin width, drawn over the
+//!   histogram's whole x range with 100 points;
+//! - the legend (0.133-0.42 x 0.65-0.87, size 0.033) with μ ± its error and σ ± its error as `%.3f`;
+//!   "#bf{CMS} #it{Preliminary}" above the frame;
+//! - lower pad (canvas 0-0.3, top margin 0.04, bottom 0.30, grid): (data - model)/error at each bin with an error,
+//!   error bar 1, y from -5 to 5, title and label sizes 0.09 and 0.085.
+//!
+//! Empty histograms come out as ROOT draws them: no x zoom (the range reset), y from 0 to 1, the bins as a flat
+//! outline, the Gaussian (0/0) on the frame's lower edge, and a lower pad with no width.
+
+use std::f64::consts::PI;
 
 use super::Ku;
+use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
+use crate::render::graph::{self, Look, Point};
+use crate::render::hist::{self, Bin, ErrorLook};
+use crate::render::legend::{Entry, Legend};
+use crate::render::pad::{Frame, PadRect};
+use crate::render::{Canvas, Color, Latex, Stroke};
 use crate::styles::Figure;
+use crate::zscore::Histogram;
 
-pub(super) fn draw(_ku: &Ku, _histogram: &crate::zscore::Histogram) -> Result<Vec<Figure>, String> {
-    Err("zscore: not written yet".into())
+/// The drawn canvas of `TCanvas(900, 800)`.
+const W: f64 = 896.0;
+const H: f64 = 772.0;
+/// Points per pixel: ROOT's PDF page is 20 cm wide.
+const PT: f64 = 566.929_133_858_267_7 / W;
+const TITLE: f64 = 0.045;
+const LABEL: f64 = 0.040;
+const LOWER: f64 = 0.045;
+/// ROOT's default histogram line colour (602) of the lower pad's frame histogram.
+const HIST_LINE: Color = Color(0.0, 0.0, 0.6);
+
+fn f32v(v: f64) -> f64 {
+    v as f32 as f64
+}
+
+/// `TAxis::FindFixBin` for fixed bins.
+fn find_bin(h: &Histogram, x: f64) -> usize {
+    let (lo, hi, n) = (h.xaxis.min, h.xaxis.max, h.bins());
+    if x < lo {
+        0
+    } else if x >= hi {
+        n + 1
+    } else {
+        1 + (n as f64 * (x - lo) / (hi - lo)) as usize
+    }
+}
+
+/// The bins `TAxis::SetRangeUser(lo, hi)` keeps, as `TAxis::SetRange` stores them: a range reaching past the axis
+/// keeps the underflow (0) or overflow (bins + 1) bin; an empty one is reset to all bins.
+fn range_user(h: &Histogram, lo: f64, hi: f64) -> (usize, usize) {
+    let mut first = find_bin(h, lo) as i64;
+    let mut last = find_bin(h, hi) as i64;
+    if h.low_edge(first as usize) + h.width(first.max(1) as usize) <= lo {
+        first += 1;
+    }
+    if h.low_edge(last as usize) >= hi {
+        last -= 1;
+    }
+    let cells = h.bins() as i64 + 1;
+    if last < first || (first < 0 && last < 0) || (first > cells && last > cells) || (first == 0 && last == 0) {
+        (1, h.bins())
+    } else {
+        (first.max(0) as usize, last.min(cells) as usize)
+    }
+}
+
+fn dotted(c: &Canvas) -> Stroke {
+    Stroke { color: Color::BLACK, width: c.line_unit(), dash: Some(vec![1.0 / PT, 2.0 / PT]) }
+}
+
+pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
+    if h.bins() == 0 {
+        return Err(format!("{}: no bins", h.name));
+    }
+    let (mu, emu, sigma, esigma) = (h.mean(), h.mean_error(), h.std_dev(), h.std_dev_error());
+    let bw = h.width(1);
+    let n = h.integral() * bw;
+    let amp = n / (sigma * (2.0 * PI).sqrt());
+    let gauss = |x: f64| {
+        let t = (x - mu) / sigma;
+        amp * (-0.5 * (t * t)).exp()
+    };
+
+    // the x zoom: whole bins around the largest |centre| of a filled bin
+    let max_abs = (1..=h.bins()).filter(|&i| h.content(i) > 0.0).map(|i| h.center(i).abs()).fold(0.0f64, f64::max);
+    let xmax = 0.5 * (2.0 * max_abs).ceil();
+    let xmin = -xmax;
+    let (first, last) = range_user(h, xmin, xmax);
+    let ymax_hist = (first..=last).map(|i| h.content(i)).fold(-f64::MAX, f64::max) * 1.25;
+    // THistPainter: minimum 0 and maximum set; equal limits become 0..1
+    let (ymin_u, ymax_u) = if 0.0 >= ymax_hist { (0.0, 1.0) } else { (0.0, ymax_hist) };
+    let (fx0, fx1) = (h.low_edge(first), h.low_edge(last) + h.width(last));
+
+    let mut c = Canvas::new(W, H, PT);
+    // ROOT rounds the page to whole points (488.47 x 566.93 -> 488 x 567)
+    c.crop_page((W * PT).round(), (H * PT).round());
+    let black = Stroke::solid(Color::BLACK, c.line_unit());
+    let grid = dotted(&c);
+
+    // ---- upper pad
+    let upper = PadRect::of_canvas(W, H, 0.0, 0.30, 1.0, 1.0);
+    let ut = upper.text();
+    c.root_box(upper.x, upper.y, upper.x + upper.w, upper.y + upper.h, Color::WHITE, 1.0);
+    c.begin_clip(upper.x, upper.y, upper.w, upper.h);
+    let f = upper.frame(f32v(0.1), f32v(0.1), f32v(0.02), f32v(0.1), fx0, fx1, ymin_u, ymax_u);
+    frame_box(&mut c, &f, &black);
+    let xdiv = pad_axis(f.xmin, f.xmax, h.xaxis.ndivisions, 0.1, 0.1);
+    let ydiv = pad_axis(f.ymin, f.ymax, h.yaxis.ndivisions, 0.02, 0.1);
+    hist::grid_only(&mut c, &f, &xdiv, &ydiv, &black, &grid);
+    let bins: Vec<Bin> = (first..=last)
+        .map(|i| Bin { low: h.low_edge(i), high: h.low_edge(i) + h.width(i), content: h.content(i), error: h.error(i) })
+        .collect();
+    if bins.iter().any(|b| b.error > 0.0) {
+        let look = ErrorLook { marker_style: 20, marker_size: 1.0, color: Color::BLACK, line_width: 1.0, end_error_size: 2.0, error_x: 0.5 };
+        hist::errors_e1(&mut c, &f, &bins, &look);
+    } else {
+        // no bin with an error: THistPainter drops the error option and draws the outline
+        hist::outline(&mut c, &f, &bins, &black);
+    }
+    HorizontalAxis {
+        y: f.bottom,
+        left: f.x0,
+        right: f.x1,
+        pad_w: upper.w,
+        pad_h: upper.h,
+        divisions: &xdiv,
+        tick_size: h.xaxis.tick_length,
+        down: false,
+        labels: false,
+        label_size: 0.0,
+        label_offset: h.xaxis.label_offset,
+        font: h.xaxis.label_font as u16,
+        grid_to: None,
+    }
+    .draw(&mut c, &ut, &black, &grid);
+    VerticalAxis {
+        x: f.x0,
+        bottom: f.bottom,
+        top: f.top,
+        canvas: (upper.w, upper.h),
+        side: Side::Left,
+        divisions: &ydiv,
+        log: false,
+        tick_size: h.yaxis.tick_length,
+        label_size: f32v(LABEL),
+        label_offset: h.yaxis.label_offset,
+        font: h.yaxis.label_font as u16,
+        grid_to: None,
+    }
+    .draw(&mut c, &ut, &black, &grid);
+    y_title(&mut c, &f, &upper, "Fit bins / 0.25", f32v(TITLE), 1.0, h.yaxis.title_font as u16);
+    // the Gaussian, over the histogram's whole range
+    let blue = Stroke::solid(Color(0.0, 0.0, 1.0), 3.0 * c.line_unit());
+    hist::function(&mut c, &f, h.xaxis.min, h.xaxis.max, 100, &gauss, &blue);
+    // legend
+    let mut leg = Legend::new(0.133, 0.65, 0.42, 0.87);
+    leg.text_size = f32v(0.033);
+    leg.entries = vec![
+        Entry {
+            label: "Data (background-only fit)".into(),
+            option: "lep".into(),
+            line: Some((Color::BLACK, 1.0)),
+            fill: None,
+            marker: Some((20, 1.0, Color::BLACK)),
+            graph: true,
+        },
+        Entry { label: "Gaussian model".into(), option: "l".into(), line: Some((Color(0.0, 0.0, 1.0), 3.0)), fill: None, marker: None, graph: false },
+        Entry::text(&format!("#mu = {mu:.3} #pm {emu:.3}")),
+        Entry::text(&format!("#sigma = {sigma:.3} #pm {esigma:.3}")),
+    ];
+    leg.draw(&mut c, &upper);
+    let (left, top) = (f32v(0.1), 1.0 - f32v(0.1));
+    Latex::new("#bf{CMS} #it{Preliminary}", pix(upper.x(left)), pix(upper.y(top + 0.011)), 0.05, 42, 11).draw(&mut c, &ut);
+    c.end_clip();
+
+    // ---- lower pad
+    let lower = PadRect::of_canvas(W, H, 0.0, 0.0, 1.0, 0.30);
+    let lt = lower.text();
+    c.root_box(lower.x, lower.y, lower.x + lower.w, lower.y + lower.h, Color::WHITE, 1.0);
+    // an empty histogram leaves xmin = xmax = 0: TPad::Range refuses that range, so the pad keeps its default
+    // [0, 1] x [0, 1], the axes span the whole pad, and only the frame box uses the frame's own (empty) range
+    let degenerate = xmax <= xmin;
+    let (g, gxdiv, gydiv) = if degenerate {
+        let g = lower.frame(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0);
+        let box_ = Frame { x1: lower.x(0.0), top: lower.y(5.0), bottom: lower.y(-5.0), ..g };
+        frame_box(&mut c, &box_, &black);
+        (g, hist::pad_linear(0.0, 1.0, 510, 0.0, 1.0), hist::pad_linear(0.0, 1.0, 510, 0.0, 1.0))
+    } else {
+        let g = lower.frame(f32v(0.1), f32v(0.1), f32v(0.30), f32v(0.04), xmin, xmax, -5.0, 5.0);
+        frame_box(&mut c, &g, &black);
+        (g, pad_axis(g.xmin, g.xmax, 510, 0.1, 0.1), pad_axis(g.ymin, g.ymax, 510, 0.30, 0.04))
+    };
+    // ROOT's PDF clips a pad's texts to the pad (lines it clips itself; the degenerate frame box above is not)
+    c.begin_clip(lower.x, lower.y, lower.w, lower.h);
+    hist::grid_only(&mut c, &g, &gxdiv, &gydiv, &black, &grid);
+    // the frame histogram (one empty bin): a line at 0
+    if !degenerate {
+        c.line(g.x0, g.py(0.0), g.x1, g.py(0.0), &Stroke::solid(HIST_LINE, c.line_unit()));
+    }
+    let lower_axes = |c: &mut Canvas, labels: bool| {
+        let size = if labels { f32v(LABEL + LOWER) } else { 0.0 };
+        HorizontalAxis {
+            y: g.bottom,
+            left: g.x0,
+            right: g.x1,
+            pad_w: lower.w,
+            pad_h: lower.h,
+            divisions: &gxdiv,
+            tick_size: f32v(0.03),
+            down: false,
+            labels,
+            label_size: size,
+            label_offset: f32v(0.005),
+            font: 42,
+            grid_to: None,
+        }
+        .draw(c, &lt, &black, &grid);
+        if labels {
+            let ylabel = 1.6 * f32v(TITLE + LOWER) * 1.0 * lower.h;
+            Latex::new("Post-fit #it{Z}_{corr} scores", pix(0.5 * (g.x0 + g.x1)), pix(g.bottom + ylabel), f32v(TITLE + LOWER), 42, 22)
+                .draw(c, &lt);
+        }
+        VerticalAxis {
+            x: g.x0,
+            bottom: g.bottom,
+            top: g.top,
+            canvas: (lower.w, lower.h),
+            side: Side::Left,
+            divisions: &gydiv,
+            log: false,
+            tick_size: f32v(0.03),
+            label_size: size,
+            label_offset: f32v(0.005),
+            font: 42,
+            grid_to: None,
+        }
+        .draw(c, &lt, &black, &grid);
+        if labels {
+            y_title(c, &g, &lower, "#frac{Data - Model}{Error}", f32v(TITLE + LOWER), f32v(0.4), 42);
+        }
+    };
+    lower_axes(&mut c, true);
+    let pulls: Vec<Point> = (1..=h.bins())
+        .filter(|&i| h.error(i) > 0.0)
+        .map(|i| {
+            let x = h.center(i);
+            Point { x, y: (h.content(i) - gauss(x)) / h.error(i), exl: 0.0, exh: 0.0, eyl: 1.0, eyh: 1.0 }
+        })
+        .collect();
+    let look = Look { marker_style: 20, marker_size: 1.0, marker_color: Color::BLACK, line_color: Color::BLACK, line_width: 1.0, end_error_size: 2.0 };
+    graph::asymm_errors(&mut c, &g, &pulls, &look);
+    // RedrawAxis: ticks again, no labels
+    lower_axes(&mut c, false);
+    c.end_clip();
+
+    Ok(vec![Figure { name: h.name.clone().into(), pages: vec![c] }])
+}
+
+/// An axis over a frame whose pad has margins `lo` and `hi` along it, ticks placed as TGaxis places them.
+fn pad_axis(amin: f64, amax: f64, ndiv: i32, lo: f32, hi: f32) -> axis::Divisions {
+    let (r1, r2) = hist::pad_range(amin, amax, lo, hi);
+    hist::pad_linear(amin, amax, ndiv, r1, r2)
+}
+
+/// TFrame: a white box with a black outline.
+fn frame_box(c: &mut Canvas, f: &Frame, black: &Stroke) {
+    c.root_box(f.x0, f.top, f.x1, f.bottom, Color::WHITE, 1.0);
+    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(black));
+}
+
+/// A centred y-axis title (TGaxis: 1.6 x size x offset of the pad width left of the axis, turned 90 degrees).
+#[allow(clippy::too_many_arguments)]
+fn y_title(c: &mut Canvas, f: &Frame, pad: &PadRect, text: &str, size: f64, offset: f64, font: u16) {
+    let x = f.x0 - 1.6 * size * offset * pad.w;
+    Latex::new(text, pix(x), pix(0.5 * (f.top + f.bottom)), size, font, 22).angle(90.0).draw(c, &pad.text());
 }
