@@ -102,7 +102,7 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
 
     let mut c = Canvas::new(W, H, PT);
     // ROOT rounds the page to whole points (488.47 x 566.93 -> 488 x 567)
-    c.crop_page((W * PT).round(), (H * PT).round());
+    c.set_page((W * PT).round(), (H * PT).round());
     let black = Stroke::solid(Color::BLACK, c.line_unit());
     let grid = dotted(&c);
 
