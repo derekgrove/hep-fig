@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod cmd;
+
 use hepfig::groups::Groups;
 use hepfig::shapes::{self, fit_name};
 use hepfig::stack;
@@ -15,6 +17,10 @@ usage:
   hepfig stack <input> [options]          stack plots, one per channel group and fit
   hepfig significance <input> [options]   expected significance per signal (PlotSignificances)
   hepfig cutflow2d <input> [options]      2D yield tables, six per channel group (PlotYields)
+  hepfig impacts <input> [options]        nuisance impacts and pulls (Combine's plotImpacts.py, or CascadesCombine's
+                                          own impacts macro with --style custom)
+  hepfig limits <input> [options]         expected limits over the mass plane (PlotLimitJSON.C)
+  hepfig zscore <input> [options]         post-fit z-score distributions (PlotZscore.C)
   hepfig groups <groups file>             print a groups file (FDpattern .yaml or .toml) as TOML
 
 `hepfig <figure> --help` shows that figure's inputs and options.
@@ -373,6 +379,18 @@ fn run(args: &[String]) -> Result<(), String> {
             print!("{HELP_CUTFLOW}");
             return Ok(());
         }
+        ("impacts", true) => {
+            print!("{}", cmd::impacts::HELP);
+            return Ok(());
+        }
+        ("limits", true) => {
+            print!("{}", cmd::limits::HELP);
+            return Ok(());
+        }
+        ("zscore", true) => {
+            print!("{}", cmd::zscore::HELP);
+            return Ok(());
+        }
         (_, true) => {
             print!("{HELP}");
             return Ok(());
@@ -387,10 +405,13 @@ fn run(args: &[String]) -> Result<(), String> {
     match figure.as_str() {
         "significance" => return significance(&parse(rest)?),
         "cutflow2d" => return cutflow2d(&parse(rest)?),
+        "impacts" => return cmd::impacts::run(rest),
+        "limits" => return cmd::limits::run(rest),
+        "zscore" => return cmd::zscore::run(rest),
         "stack" => {}
         _ => {
             return Err(format!(
-                "unknown figure '{figure}': hepfig makes `stack`, `significance` and `cutflow2d` figures (see hepfig --help)"
+                "unknown figure '{figure}': hepfig makes `stack`, `significance`, `cutflow2d`, `impacts`, `limits` and `zscore` figures (see hepfig --help)"
             ))
         }
     }

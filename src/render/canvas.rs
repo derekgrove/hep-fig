@@ -117,6 +117,16 @@ impl Canvas {
         self.height
     }
 
+    /// Points per pixel on the page.
+    pub fn pt_per_px(&self) -> f64 {
+        self.pt_per_px
+    }
+
+    /// A ROOT line width of 1 in this canvas's pixels: ROOT's PDF draws line width w as 0.75 w points.
+    pub fn line_unit(&self) -> f64 {
+        0.75 / self.pt_per_px
+    }
+
     pub fn line(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, stroke: &Stroke) {
         let _ = writeln!(
             self.body,
@@ -145,6 +155,27 @@ impl Canvas {
         );
     }
 
+    /// A filled polygon drawn with opacity `alpha` (ROOT's transparent colours, `TColor::GetColorTransparent`).
+    pub fn fill_alpha(&mut self, pts: &[(f64, f64)], color: Color, alpha: f64) {
+        if pts.len() < 3 {
+            return;
+        }
+        let _ = writeln!(
+            self.body,
+            "<polygon points=\"{}\" fill=\"{}\" fill-opacity=\"{alpha:.4}\" fill-rule=\"evenodd\" stroke=\"none\"/>",
+            points(pts),
+            color.svg()
+        );
+    }
+
+    /// A closed outline (ROOT's `PaintPolyLine` of a closed shape, e.g. a marker).
+    pub fn polygon(&mut self, pts: &[(f64, f64)], stroke: &Stroke) {
+        if pts.len() < 2 {
+            return;
+        }
+        let _ = writeln!(self.body, "<polygon points=\"{}\" {}/>", points(pts), stroke.svg());
+    }
+
     /// A rectangle (x, y is the top-left corner), filled and/or outlined.
     pub fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, fill: Option<Color>, stroke: Option<&Stroke>) {
         let fill = fill.map_or("none".to_string(), |c| c.svg());
@@ -155,6 +186,25 @@ impl Canvas {
             self.body,
             "<rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\" fill=\"{fill}\" {stroke}/>"
         );
+    }
+
+    /// An SVG path (`d` in canvas pixels), filled and/or stroked: ROOT's markers and curves.
+    pub fn path(&mut self, d: &str, fill: Option<Color>, stroke: Option<&Stroke>) {
+        let fill = fill.map_or("none".to_string(), |c| c.svg());
+        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| s.svg().replacen("fill=\"none\" ", "", 1));
+        let _ = writeln!(self.body, "<path d=\"{d}\" fill=\"{fill}\" {stroke}/>");
+    }
+
+    /// A box as ROOT's PDF output fills one (`TPDF::DrawBox`, solid fill): an opaque colour is filled and outlined
+    /// 0.4 points wide in the same colour; a transparent one (`alpha` < 1) only filled.
+    pub fn root_box(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, color: Color, alpha: f64) {
+        let (x, y, w, h) = (x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs());
+        if alpha >= 1.0 {
+            let edge = Stroke::solid(color, 0.4 / self.pt_per_px);
+            self.rect(x, y, w, h, Some(color), Some(&edge));
+        } else {
+            self.fill_alpha(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], color, alpha);
+        }
     }
 
     pub fn circle(&mut self, cx: f64, cy: f64, r: f64, color: Color) {
@@ -219,15 +269,19 @@ impl Canvas {
         )
     }
 
-    /// Save as PDF, PNG (`dpi` pixels per inch of the page) or SVG, by the file extension.
-    pub fn save(&self, path: &Path, dpi: f64) -> Result<(), String> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    fn tree(&self) -> Result<usvg::Tree, String> {
         let options = usvg::Options {
             fontdb: fonts::database(),
             font_family: "TeX Gyre Heros".into(),
             ..usvg::Options::default()
         };
-        let tree = usvg::Tree::from_str(&self.svg(), &options).map_err(|e| e.to_string())?;
+        usvg::Tree::from_str(&self.svg(), &options).map_err(|e| e.to_string())
+    }
+
+    /// Save as PDF, PNG (`dpi` pixels per inch of the page) or SVG, by the file extension.
+    pub fn save(&self, path: &Path, dpi: f64) -> Result<(), String> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let tree = self.tree()?;
         let bytes = match ext.as_str() {
             "pdf" => svg2pdf::to_pdf(
                 &tree,
@@ -271,11 +325,66 @@ impl Canvas {
                 ))
             }
         };
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+        write(path, &bytes)
     }
+}
+
+/// Create the parent directory and write the file.
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Save several figures as one document: a PDF with one page per figure (as ROOT's `Print("x.pdf(")` ...
+/// `Print("x.pdf)")` writes them); for PNG and SVG one file per figure, `<name>_page<i>.<ext>` (counting from 0, the
+/// names Combine gives its canvases), or just `path` when there is one figure. Returns the files written.
+pub fn save_pages(pages: &[Canvas], path: &Path, dpi: f64) -> Result<Vec<std::path::PathBuf>, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if pages.len() == 1 {
+        pages[0].save(path, dpi)?;
+        return Ok(vec![path.to_path_buf()]);
+    }
+    if ext != "pdf" {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("figure");
+        let mut out = Vec::new();
+        for (i, p) in pages.iter().enumerate() {
+            let file = path.with_file_name(format!("{stem}_page{i}.{ext}"));
+            p.save(&file, dpi)?;
+            out.push(file);
+        }
+        return Ok(out);
+    }
+    use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
+    let mut alloc = Ref::new(1);
+    let catalog = alloc.bump();
+    let tree_ref = alloc.bump();
+    let page_refs: Vec<(Ref, Ref)> = pages.iter().map(|_| (alloc.bump(), alloc.bump())).collect();
+    let mut pdf = Pdf::new();
+    pdf.catalog(catalog).pages(tree_ref);
+    pdf.pages(tree_ref).kids(page_refs.iter().map(|p| p.0)).count(pages.len() as i32);
+    for (canvas, &(page_ref, content_ref)) in pages.iter().zip(&page_refs) {
+        let tree = canvas.tree()?;
+        let (chunk, svg_ref) = svg2pdf::to_chunk(&tree, svg2pdf::ConversionOptions::default()).map_err(|e| format!("{e:?}"))?;
+        let mut map = std::collections::HashMap::new();
+        let chunk = chunk.renumber(|old| *map.entry(old).or_insert_with(|| alloc.bump()));
+        let svg_ref = map[&svg_ref];
+        // the page in points; the SVG (pixels) scaled onto it
+        let (w, h) = (tree.size().width() as f64 * canvas.pt_per_px, tree.size().height() as f64 * canvas.pt_per_px);
+        let mut page = pdf.page(page_ref);
+        page.media_box(Rect::new(0.0, 0.0, w as f32, h as f32));
+        page.parent(tree_ref);
+        page.contents(content_ref);
+        page.resources().x_objects().pair(Name(b"S1"), svg_ref);
+        page.finish();
+        let mut content = Content::new();
+        content.transform([w as f32, 0.0, 0.0, h as f32, 0.0, 0.0]).x_object(Name(b"S1"));
+        pdf.stream(content_ref, &content.finish());
+        pdf.extend(&chunk);
+    }
+    write(path, &pdf.finish())?;
+    Ok(vec![path.to_path_buf()])
 }
 
 /// The opening of an SVG element `w` x `h` user units shown at `page` points.

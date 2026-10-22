@@ -16,7 +16,10 @@
 
 mod bins;
 mod cutflow2d;
+mod impacts;
+mod limits;
 mod significance;
+mod zscore;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -27,7 +30,7 @@ use crate::render::latex::LINE_UNIT;
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 use crate::stack::Series;
 
-use super::{StackFigure, Style};
+use super::{Figure, ImpactsOptions, StackFigure, Style};
 
 /// Canvas size in pixels (ROOT's drawing area of a 1200x700 TCanvas).
 const W: f64 = 1196.0;
@@ -358,6 +361,18 @@ impl Style for Ku {
     fn cutflow2d_path(&self, group: &str, mode: &str, ext: &str) -> PathBuf {
         // PlotYields: pdfs/<group>_Cutflow2D_<mode>.pdf, spaces and slashes in the group made '_'
         PathBuf::from(format!("{}_Cutflow2D_{mode}.{ext}", group.replace([' ', '/'], "_")))
+    }
+
+    fn impacts(&self, impacts: &crate::impacts::Impacts, options: &ImpactsOptions) -> Result<Vec<Figure>, String> {
+        impacts::draw(self, impacts, options)
+    }
+
+    fn limits(&self, limits: &crate::limits::Limits) -> Result<Vec<Figure>, String> {
+        limits::draw(self, limits)
+    }
+
+    fn zscore(&self, histogram: &crate::zscore::Histogram) -> Result<Vec<Figure>, String> {
+        zscore::draw(self, histogram)
     }
 
     fn stack(&self, fig: &StackFigure) -> Result<Canvas, String> {

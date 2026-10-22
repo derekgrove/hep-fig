@@ -4,7 +4,8 @@
 //! labels land where ROOT puts them: a string splits at its first top-level `}` or `#command`; `^{}` and `_{}`
 //! are 1/1.5 the size, raised by 0.6 of the base's ink height plus the script's depth (lowered by the base's
 //! depth plus 0.6 of the script's height); sizes and positions are whole pixels the way ROOT's FreeType layer
-//! reports them. Supported: `^{}`, `_{}` (also together), `#frac{}{}`, `#bf{}`, `#it{}`, Greek letters (`#mu`,
+//! reports them. Supported: `^{}`, `_{}` (also together), `#frac{}{}`, `#sqrt{}`, `#bf{}`, `#it{}`, `#color[n]{}`,
+//! `#scale[f]{}`, `#font[n]{}`, `#kern[dx]{}`, `#lower[dy]{}`, `#minus`, `#plus`, Greek letters (`#mu`,
 //! `#chi`, `#Delta`, ...), `#pm`, `#mp`, `#perp`, `#times`, `#leq`, `#geq`, `#rightarrow`, `#bar{}`, `#tilde{}`,
 //! `#hat{}` and the other ROOT symbols with a Unicode equivalent. Unknown `#commands` are printed as written.
 
@@ -63,14 +64,16 @@ impl FormSize {
 struct Spec {
     size: f64,
     font: u16,
+    /// A `#color[n]{}` colour, else the text's own.
+    color: Option<Color>,
 }
 
 /// What a formula paints, in unrotated pixels.
 #[derive(Debug, Clone)]
 enum Item {
-    Text { x: f64, y: f64, text: String, font: u16, size: f64, turn: f64 },
+    Text { x: f64, y: f64, text: String, font: u16, size: f64, turn: f64, color: Option<Color> },
     /// A line `w` ROOT line widths wide.
-    Line { x1: f64, y1: f64, x2: f64, y2: f64, w: f64 },
+    Line { x1: f64, y1: f64, x2: f64, y2: f64, w: f64, color: Option<Color> },
     /// A mark ROOT's PDF output places itself (TPDF::Text): anchored at the whole pixel of (x, y), then moved by
     /// (dx, dy) in the text's own frame without rounding.
     Mark { x: f64, y: f64, dx: f64, dy: f64, text: String, font: u16, size: f64 },
@@ -176,7 +179,7 @@ impl<'a> Layout<'a> {
         let (mut op_power, mut op_under, mut op_frac) = (-1i64, -1i64, -1i64);
         let (mut op_curly_curly, mut op_close_curly) = (-1i64, -2i64);
         let (mut op_bf, mut op_it, mut op_greek, mut op_spec, mut op_above) = (-1i64, -1i64, -1i64, -1i64, -1i64);
-        let (mut op_mp, mut op_perp, mut op_minus, mut op_sqrt) = (false, false, false, false);
+        let (mut op_mp, mut op_perp, mut op_minus, mut op_plus, mut op_sqrt) = (false, false, false, false, false);
         let mut op_other: Option<(usize, usize)> = None; // #color[..]{..}, #font, #scale, #kern, #lower, #mbox: show the argument
         let mut found = false;
         let mut braces = 0i32;
@@ -233,6 +236,9 @@ impl<'a> Layout<'a> {
                     split(&mut found, &mut op_close_curly);
                 } else if rest.starts_with("minus") {
                     op_minus = true;
+                    split(&mut found, &mut op_close_curly);
+                } else if rest.starts_with("plus") {
+                    op_plus = true;
                     split(&mut found, &mut op_close_curly);
                 } else if ["color", "font", "scale", "kern", "lower", "mbox"]
                     .iter()
@@ -340,7 +346,16 @@ impl<'a> Layout<'a> {
             let square = self.pad.height * spec.size / 2.0;
             let fs1 = self.analyse(x + square, y, spec, &text[6..], show);
             if show {
-                self.items.push(Item::Text { x, y, text: "\u{2212}".into(), font: 122, size: spec.size, turn: 0.0 });
+                self.items.push(Item::Text { x, y, text: "\u{2212}".into(), font: 122, size: spec.size, turn: 0.0, color: spec.color });
+            }
+            return fs1.plus(FormSize::new(square, square, 0.0));
+        }
+        if op_plus {
+            // TLatex: a Symbol "+", the rest half the text size to the right
+            let square = self.pad.height * spec.size / 2.0;
+            let fs1 = self.analyse(x + square, y, spec, &text[5..], show);
+            if show {
+                self.items.push(Item::Text { x, y, text: "+".into(), font: 122, size: spec.size, turn: 0.0, color: spec.color });
             }
             return fs1.plus(FormSize::new(square, square, 0.0));
         }
@@ -356,9 +371,9 @@ impl<'a> Layout<'a> {
                 let dx = (y2 - y3) / 8.0;
                 let ascent = fonts::extent(text, Face::of_root(spec.font), self.pad.px(spec.size)).ascent;
                 let (w1, w2) = if ascent > 12.0 { (2f64.max((dx / 2.0).trunc()), 1f64.max((dx / 4.0).trunc())) } else { (1.0, 1.0) };
-                self.items.push(Item::Line { x1: x1 - 2.0 * dx, y1, x2: x1 - dx, y2, w: w1 });
-                self.items.push(Item::Line { x1: x1 - dx, y1: y2, x2: x1, y2: y3, w: w2 });
-                self.items.push(Item::Line { x1, y1: y3, x2, y2: y3, w: w2 });
+                self.items.push(Item::Line { x1: x1 - 2.0 * dx, y1, x2: x1 - dx, y2, w: w1, color: spec.color });
+                self.items.push(Item::Line { x1: x1 - dx, y1: y2, x2: x1, y2: y3, w: w2, color: spec.color });
+                self.items.push(Item::Line { x1, y1: y3, x2, y2: y3, w: w2, color: spec.color });
             }
             return FormSize::new(fs1.width + unit / 2.0, fs1.over + unit / 4.0, fs1.under);
         }
@@ -374,6 +389,7 @@ impl<'a> Layout<'a> {
                     font: symbol(self.italic),
                     size: spec.size,
                     turn: 180.0,
+                    color: spec.color,
                 });
             }
             return fs1.plus(FormSize::new(square, square, 0.0));
@@ -386,8 +402,8 @@ impl<'a> Layout<'a> {
                 let (x1, x2) = (x0 - 0.48 * square, x0 + 0.48 * square);
                 let y1 = y + 0.6 * square;
                 let y2 = y1 - 1.3 * square;
-                self.items.push(Item::Line { x1, y1, x2, y2: y1, w: 2.0 });
-                self.items.push(Item::Line { x1: x0, y1, x2: x0, y2, w: 2.0 });
+                self.items.push(Item::Line { x1, y1, x2, y2: y1, w: 2.0, color: spec.color });
+                self.items.push(Item::Line { x1: x0, y1, x2: x0, y2, w: 2.0, color: spec.color });
             }
             return fs1;
         }
@@ -426,7 +442,7 @@ impl<'a> Layout<'a> {
                 match ABOVE[k] {
                     "bar" => {
                         let yp = y - fs1.over - sub;
-                        self.items.push(Item::Line { x1: x, y1: yp, x2: x + fs1.width, y2: yp, w: 2.0 });
+                        self.items.push(Item::Line { x1: x, y1: yp, x2: x + fs1.width, y2: yp, w: 2.0, color: spec.color });
                     }
                     "tilde" => {
                         // TLatex hands the tilde to the PDF writer at (centre, top - 4 sub) with alignment 22, in the
@@ -450,16 +466,13 @@ impl<'a> Layout<'a> {
                         });
                     }
                     "hat" => {
-                        let px = self.pad.px(0.9 * spec.size);
-                        let w = fonts::advance('^', Face::of_root(spec.font)) * px;
-                        self.items.push(Item::Text {
-                            x: x + fs1.width / 2.0 - w / 2.0,
-                            y: y - fs1.over + 0.3 * px,
-                            text: "^".into(),
-                            font: spec.font,
-                            size: 0.9 * spec.size,
-                            turn: 0.0,
-                        });
+                        // two strokes meeting above the middle (TLatex: y1 = y - 9 sub, 2 sub higher at the tip)
+                        let x2 = x + fs1.width / 2.0;
+                        let y1 = y - 9.0 * sub;
+                        let y2 = y1 - 2.0 * sub;
+                        let (x1, x3) = (x2 - fs1.width / 3.0, x2 + fs1.width / 3.0);
+                        self.items.push(Item::Line { x1, y1, x2, y2, w: 2.0, color: spec.color });
+                        self.items.push(Item::Line { x1: x2, y1: y2, x2: x3, y2: y1, w: 2.0, color: spec.color });
                     }
                     _ => {}
                 }
@@ -485,13 +498,43 @@ impl<'a> Layout<'a> {
                 self.analyse(x + w2, y + fs2.over - height, spec, den, true);
                 self.analyse(x + w1, y - fs1.under - 3.0 * height, spec, num, true);
                 let yb = y - 2.0 * height;
-                self.items.push(Item::Line { x1: x, y1: yb, x2: x + fs1.width.max(fs2.width), y2: yb, w: 2.0 });
+                self.items.push(Item::Line { x1: x, y1: yb, x2: x + fs1.width.max(fs2.width), y2: yb, w: 2.0, color: spec.color });
             }
             return FormSize::new(fs1.width.max(fs2.width), fs1.height() + 3.0 * height, fs2.height() - height);
         }
         if let Some((start, open)) = op_other {
-            let arg = &text[start + open..length - 1];
-            return self.analyse(x, y, spec, arg, show);
+            // #name[param]{arg}: the argument from its opening brace to the end
+            let arg = &text[start + open..length];
+            let head = &text[start + 1..start + open];
+            let (name, param) = match head.split_once('[') {
+                Some((n, p)) => (n, p.trim_end_matches(']')),
+                None => (head, ""),
+            };
+            let number = param.trim().parse::<f64>().ok();
+            let mut inner = spec;
+            match (name, number) {
+                ("color", Some(n)) => inner.color = Some(super::colors::root(n as i32).unwrap_or(Color::BLACK)),
+                ("font", Some(n)) => inner.font = n as u16,
+                ("scale", Some(f)) => inner.size = f * spec.size,
+                ("kern", Some(dx)) => {
+                    let fs1 = self.analyse(x, y, spec, arg, false);
+                    let ddx = (dx as f32 as f64) * fs1.width;
+                    if show {
+                        self.analyse(x + ddx, y, spec, arg, true);
+                    }
+                    return FormSize::new(fs1.width + ddx, fs1.over, fs1.under);
+                }
+                ("lower", Some(dy)) => {
+                    let fs1 = self.analyse(x, y, spec, arg, false);
+                    let ddy = (dy as f32 as f64) * fs1.height();
+                    if show {
+                        self.analyse(x, y + ddy, spec, arg, true);
+                    }
+                    return FormSize::new(fs1.width, fs1.over + ddy, fs1.under + ddy);
+                }
+                _ => {}
+            }
+            return self.analyse(x, y, inner, arg, show);
         }
         if op_bf > -1 {
             // ROOT's bold variant of each font
@@ -513,7 +556,7 @@ impl<'a> Layout<'a> {
         }
         // a plain string
         if show {
-            self.items.push(Item::Text { x, y, text: text.to_string(), font: spec.font, size: spec.size, turn: 0.0 });
+            self.items.push(Item::Text { x, y, text: text.to_string(), font: spec.font, size: spec.size, turn: 0.0, color: spec.color });
         }
         self.plain(spec, text)
     }
@@ -551,7 +594,7 @@ impl<'a> Latex<'a> {
     /// The formula's extent in pixels.
     pub fn size(&self, pad: &Pad) -> FormSize {
         let mut l = Layout { pad, origin_size: self.size, italic: false, items: Vec::new() };
-        l.analyse(0.0, 0.0, Spec { size: self.size, font: self.font }, self.text, false)
+        l.analyse(0.0, 0.0, Spec { size: self.size, font: self.font, color: None }, self.text, false)
     }
 
     /// Paint the formula, as `TLatex::PaintLatex` does.
@@ -559,7 +602,7 @@ impl<'a> Latex<'a> {
         if self.text.is_empty() || self.size <= 0.0 {
             return;
         }
-        let spec = Spec { size: self.size, font: self.font };
+        let spec = Spec { size: self.size, font: self.font, color: None };
         let mut l = Layout { pad, origin_size: self.size, italic: false, items: Vec::new() };
         let fs = l.analyse(0.0, 0.0, spec, self.text, false);
         let (x0, y0) = (self.x.round(), self.y.round());
@@ -585,10 +628,11 @@ impl<'a> Latex<'a> {
                 l.trunc((px - x0) * -s + (py - y0) * c + y0),
             )
         };
-        let line = Stroke::solid(self.color, 2.0 * LINE_UNIT);
+        let unit = canvas.line_unit();
+        let line = Stroke::solid(self.color, 2.0 * unit);
         for item in &l.items {
             match item {
-                Item::Text { x, y, text, font, size, turn } => {
+                Item::Text { x, y, text, font, size, turn, color } => {
                     let face = Face::of_root(*font);
                     let mut chars = text.chars();
                     let shift = match (chars.next(), chars.next()) {
@@ -601,25 +645,25 @@ impl<'a> Latex<'a> {
                     let shift = if *turn == 180.0 { -shift } else { shift };
                     let (tx, ty) = (tx + shift * c, ty - shift * s);
                     let px = pad.px(*size) * pad.draw_scale();
-                    canvas.text(tx, ty, text, face, px, self.color, self.angle + turn);
+                    canvas.text(tx, ty, text, face, px, color.unwrap_or(self.color), self.angle + turn);
                 }
                 Item::Mark { x, y, dx, dy, text, font, size } => {
                     let (tx, ty) = place(*x, *y);
                     let px = pad.px(*size) * pad.draw_scale();
                     canvas.text(tx + dx * c + dy * s, ty - dx * s + dy * c, text, Face::of_root(*font), px, self.color, self.angle);
                 }
-                Item::Line { x1, y1, x2, y2, w } => {
+                Item::Line { x1, y1, x2, y2, w, color } => {
                     let (a, b) = place(*x1, *y1);
                     let (cx, d) = place(*x2, *y2);
-                    canvas.line(a, b, cx, d, &Stroke { width: w * LINE_UNIT, ..line.clone() });
+                    canvas.line(a, b, cx, d, &Stroke { width: w * unit, color: color.unwrap_or(self.color), ..line.clone() });
                 }
             }
         }
     }
 }
 
-/// A ROOT line width of 1 in canvas pixels: ROOT's PDF draws width w as 0.75*w points, and a canvas pixel of a
-/// 1196-pixel-wide figure on a 20 cm page is 566.929/1196 points.
+/// A ROOT line width of 1 in canvas pixels of a 1196-pixel-wide figure on a 20 cm page (566.929/1196 points per
+/// pixel): ROOT's PDF draws width w as 0.75*w points. Other canvases: [`Canvas::line_unit`].
 pub const LINE_UNIT: f64 = 0.75 / (566.929_133_858_267_7 / 1196.0);
 
 #[cfg(test)]
@@ -635,7 +679,7 @@ mod tests {
         // "p_{T}^{ISR}" after a header: the subscript drops by the base's depth plus 0.6 of its height
         let p = pad();
         let mut l = Layout { pad: &p, origin_size: 0.06, italic: false, items: Vec::new() };
-        l.analyse(0.0, 20.0, Spec { size: 0.06, font: 42 }, "Run-2, 0J, p_{T}^{ISR} > 350", true);
+        l.analyse(0.0, 20.0, Spec { size: 0.06, font: 42, color: None }, "Run-2, 0J, p_{T}^{ISR} > 350", true);
         let texts: Vec<(f64, &str)> = l
             .items
             .iter()
@@ -655,7 +699,7 @@ mod tests {
     fn splits_like_root() {
         let p = pad();
         let mut l = Layout { pad: &p, origin_size: 0.05, italic: false, items: Vec::new() };
-        l.analyse(0.0, 0.0, Spec { size: 0.05, font: 132 }, "LF fake #mu^{#pm}", true);
+        l.analyse(0.0, 0.0, Spec { size: 0.05, font: 132, color: None }, "LF fake #mu^{#pm}", true);
         let names: Vec<String> = l
             .items
             .iter()

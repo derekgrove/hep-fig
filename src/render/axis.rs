@@ -443,6 +443,61 @@ impl VerticalAxis<'_> {
     }
 }
 
+/// A horizontal numeric axis, drawn as TGaxis draws an x axis: ticks up into the frame and labels below, or ticks
+/// down and no labels (the top axis a pad's `SetTickx` adds).
+pub struct HorizontalAxis<'a> {
+    /// y of the axis line and its left and right ends, canvas pixels.
+    pub y: f64,
+    pub left: f64,
+    pub right: f64,
+    /// The pad's width and height in pixels (ROOT measures tick lengths, label offsets and sizes in pad NDC).
+    pub pad_w: f64,
+    pub pad_h: f64,
+    pub divisions: &'a Divisions,
+    /// Tick length as a fraction of the axis length.
+    pub tick_size: f64,
+    /// Ticks pointing down (TGaxis option `-`): the top axis.
+    pub down: bool,
+    /// Whether labels are drawn (not on the top axis), their size, offset and font.
+    pub labels: bool,
+    pub label_size: f64,
+    pub label_offset: f64,
+    pub font: u16,
+    /// Grid lines from the axis to this y (dotted), drawn after each major tick.
+    pub grid_to: Option<f64>,
+}
+
+impl HorizontalAxis<'_> {
+    fn x(&self, at: f64) -> f64 {
+        self.left + at * (self.right - self.left)
+    }
+
+    /// The axis line, ticks (with grid lines after each major tick) and labels.
+    pub fn draw(&self, c: &mut Canvas, pad: &Pad, line: &Stroke, grid: &Stroke) {
+        c.line(self.left, self.y, self.right, self.y, line);
+        // TGaxis: tick length = tick size x axis length (pad NDC x), applied along pad NDC y
+        let length = (self.right - self.left) / self.pad_w;
+        let dir = if self.down { 1.0 } else { -1.0 };
+        let tick = |rank: u8| self.tick_size * length * self.pad_h * 0.5f64.powi(rank as i32);
+        for t in &self.divisions.ticks {
+            let x = self.x(t.at);
+            c.line(x, self.y + dir * tick(t.rank), x, self.y, line);
+            if t.rank == 0 {
+                if let Some(to) = self.grid_to {
+                    c.line(x, to, x, self.y, grid);
+                }
+            }
+        }
+        if self.labels {
+            // TGaxis: labels `offset` below the axis, then 0.8 of the label size lower, aligned 21 (centred, bottom)
+            let y = self.y + (self.label_offset + 0.80 * self.label_size) * self.pad_h;
+            for l in &self.divisions.labels {
+                Latex::new(&l.text, pixel(self.x(l.at)), pixel(y), self.label_size, self.font, 21).draw(c, pad);
+            }
+        }
+    }
+}
+
 /// The whole pixel ROOT anchors a text at: `TPad::XtoAbsPixel` truncates after adding 5e-5.
 pub fn pixel(v: f64) -> f64 {
     (v + 0.00005).trunc()

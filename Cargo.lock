@@ -313,6 +313,7 @@ name = "hepfig"
 version = "0.1.0"
 dependencies = [
  "hep-root",
+ "pdf-writer",
  "resvg",
  "serde_json",
  "svg2pdf",
