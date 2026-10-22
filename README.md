@@ -14,7 +14,7 @@ kinds of input, so a CascadesCombine run and our tools give figures you can lay 
 ## Install
 
 ```
-cargo install --path ~/Code/hepfig
+cargo install --git https://gitlab.cern.ch/dgrove/hepfig.git
 ```
 
 (or `cargo build --release` and use `target/release/hepfig`). Everything it needs, fonts included, is inside the
@@ -26,7 +26,7 @@ From a CascadesCombine run directory (finds `datacards/*/fitDiagnostics.Test.roo
 writing the framework's layout `plots/<group>/can_stack_shapes_{prefit,fit_b}_<group>.pdf`:
 
 ```
-hepfig stack ~/data/CascadesCombine_runs/run_X --out plots
+hepfig stack runs/run_X --out plots
 ```
 
 From the files themselves:
@@ -74,7 +74,7 @@ From a CascadesCombine run directory (reads `Significance_datacards.txt`, like t
 writing `plots/Significance.pdf`:
 
 ```
-hepfig significance ~/research_results/cascades_combine/21_09_2026/twoL_gg_eratio_A1_A5/run_twoL_gg_eratio_A1_P200_noLeadVeto_run2TChiWZ_20260921 --out plots
+hepfig significance runs/run_X --out plots
 ```
 
 From our own tools: cardfit's JSON (`cardfit significance <cards> --expected --json sig.json`) makes one figure;
@@ -83,8 +83,8 @@ cascades_yields' results directory (its `significance_full.json`) makes one per 
 
 ```
 hepfig significance sig.json --out Significance.pdf
-hepfig significance ~/Code/cascades_yields/regionsets/zach_original/rvr_results --out plots
-hepfig significance ~/Code/cascades_yields/regionsets/zach_original/rvr_results --set "All regions Run3" --out allregions_run3.pdf
+hepfig significance regionsets/<set>/rvr_results --out plots
+hepfig significance regionsets/<set>/rvr_results --set "All regions Run3" --out allregions_run3.pdf
 ```
 
 `--list` shows the combinations and runs an input has; `--set NAME` (repeatable, `*` and `?` allowed) picks some.
@@ -101,15 +101,15 @@ From a CascadesCombine run directory (reads `flattened.json`, `configs/*FDpatter
 run_combine.py gave PlotYields from the run's `*.debug` log), all six tables of every group:
 
 ```
-hepfig cutflow2d ~/research_results/cascades_combine/16_10_2026/cy_3L_Gold_xcheck/run_cy_3L_Gold_xcheck --out plots
+hepfig cutflow2d runs/run_X --out plots
 ```
 
 From cascades_yields' yields (the same layout as `flattened.json`), with the groups file and the luminosity
 (which only goes into the colour-axis title):
 
 ```
-hepfig cutflow2d ~/Code/cascades_yields/regionsets/zach_original/rvr_results/yields_Run3.json \
-    --groups ~/Code/cascades_yields/regionsets/zach_original/framework_files/Run3/FDpattern_zach_original_run3.yaml \
+hepfig cutflow2d regionsets/<set>/rvr_results/yields_Run3.json \
+    --groups regionsets/<set>/framework_files/Run3/FDpattern_<set>_run3.yaml \
     --lumi 62 --out plots
 ```
 
