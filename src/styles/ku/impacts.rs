@@ -1,26 +1,22 @@
-//! CascadesCombine's custom impacts figures (60032a6): `macro/plotImpacts.py` as `macro/run_plotImpacts.py` runs it,
-//! one figure per nuisance group, drawn as ROOT 6.30 draws it (default style). Reproduced with its quirks:
+//! The KU style's custom impacts figures: one figure per nuisance group, laid out as CascadesCombine's impacts
+//! script (at 60032a6) draws them with ROOT 6.30's default style.
 //!
-//! - groups (`NUISANCE_GROUPS`): Btag, PTISR (`_PTISR`), LepCat (SameSign, OSOF, LepHemi), LepID (IDISO, SIP3D), tnp,
-//!   scale_rateParams (`scale_`), all_name (every parameter but `prop_*`, by name), all_impact (by impact); a
-//!   parameter is in a group when its name contains one of the group's strings; groups with none are not drawn;
-//! - absolute mode (the default with a datacard): a Gaussian parameter with an lnN line becomes the scale factor
-//!   k^θ with errors k^(θ±σ) - k^θ (negative ones set to 0), k being the value on its datacard line farthest from 1
-//!   (`-`, `0`, `0.0`, `1`, `1.0` skipped; `a/b` split); `shape` lines and anything else stay pulls (θ ± σ);
-//!   Unconstrained parameters are rate parameters (their fitted value); the pull mode (`--pulls`, the macro's
-//!   `--no-absolute`) plots θ ± σ for all;
-//! - the canvas is max(1000, 20 N + 600) x max(600, 20 N + 200) for N parameters, margins left 0.08, right 0.04,
-//!   top 0.06, bottom 0.2; x bins labelled with the parameters' TLatex names (`LABEL_OVERRIDES`, then the macro's
-//!   rules, else the raw name), cut to 42 characters + "..." beyond 45, drawn vertically at
-//!   0.065 - 0.055 x ((N - 10) / 60)^0.37 (at least 0.015); y from min(value - error) to max(value + error) widened
-//!   by 12% of the span each side (0.2 |max| + 0.5 when they coincide);
-//! - points (marker 20, size 0.95) with their errors, a dashed line at 1 when any point is a scale factor and at 0
-//!   when any is a pull, "CMS Preliminary" (CMS bold italic), and, when any label is shorter than its raw name, the
-//!   raw names in a column at the left edge (TLatex size 0.023, aligned top-left, at 0.12 + 0.78 (N - i - 0.5)/(N + 1)).
+//! - Groups: a parameter belongs to a group when its name contains one of the group's strings; the two catch-all
+//!   groups take every parameter except `prop_*`, one ordered by name and one by impact; empty groups are skipped.
+//! - Plotted values: with a datacard (and without `--pulls`) a Gaussian parameter that has an lnN line is shown as
+//!   the scale factor k^θ with errors k^(θ±σ) - k^θ (negatives set to 0), k being the entry of its line farthest
+//!   from 1. Unconstrained parameters (rate parameters) always show their fitted value, everything else θ ± σ.
+//! - Layout: the canvas is max(1000, 20 N + 600) by max(600, 20 N + 200) for N parameters, with margins 0.08 left,
+//!   0.04 right, 0.06 top and 0.2 bottom. The x bins carry the parameters' display labels, cut beyond 45
+//!   characters and drawn vertically, at a size that shrinks with N. The y range is the span of the error bars
+//!   widened on both sides.
+//! - Marks: the points with their error bars, a dashed reference line at 1 when some point is a scale factor and at
+//!   0 when some point is a pull, the CMS label, and a column with the raw names at the left edge when some label
+//!   is shorter than its name.
 //!
 //! The datacard reading, plotted values, labels, groups and layout numbers are written clean-room from a behaviour
 //! specification, `custom_impacts.md` (section numbers below refer to it), which is kept outside the repository
-//! because it lists the macro's label and group tables. Those tables are output data: [`GROUPS`], [`NAMED`],
+//! because it lists the script's label and group tables. Those tables are output data: [`GROUPS`], [`NAMED`],
 //! [`TNP_STEPS`], [`SUB_TOKENS`] and [`CATEGORIES`].
 
 use std::collections::HashMap;
@@ -242,7 +238,7 @@ fn era_label(name: &str, d: char, rest: &str) -> String {
     let category = parts.next().unwrap_or_default();
     let subs: Vec<&str> = parts.collect();
     if matches!(category, "IDISO" | "SIP3D") && !subs.is_empty() {
-        let lepton = if subs.join("_").contains("Elec") { "e" } else { "#mu" };
+        let lepton = if subs.iter().any(|t| t.contains("Elec")) { "e" } else { "#mu" };
         return format!("#kappa_{{{category}}}^{{Run-{d},{lepton}}}");
     }
     if category == "4L" && subs.first() == Some(&"LepHemi") {
@@ -256,7 +252,8 @@ fn era_label(name: &str, d: char, rest: &str) -> String {
     if !written.join(",").is_empty() {
         upper = format!("{upper},{}", written.join(","));
     }
-    if label.contains('^') {
+    // p_{T}^{ISR} carries its own superscript, so the era goes above the kappa ahead of the subscript
+    if category == "PTISR" {
         format!("#kappa^{{{upper}}}_{{{label}}}")
     } else {
         format!("#kappa_{{{label}}}^{{{upper}}}")
@@ -288,7 +285,7 @@ pub fn display_label(name: &str) -> String {
     }
 }
 
-/// `shorten_label(s, 45)`.
+/// `s` itself when it has at most `max` characters, else its first `max - 3` characters followed by `...`.
 fn shorten(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -316,7 +313,7 @@ fn latex_ok(s: &str) -> bool {
 }
 
 pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Vec<Figure>, String> {
-    // absolute mode needs the datacard; without one run_plotImpacts.py falls back to --no-absolute
+    // scale factors need the datacard's lnN values; without a datacard every Gaussian parameter is a pull
     let absolute = !o.pulls && o.datacard.is_some();
     let (lnn, shape) = match (&o.datacard, absolute) {
         (Some(card), true) => {
@@ -340,7 +337,7 @@ pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Ve
     Ok(figures)
 }
 
-/// The figure of one group (`draw_impacts_graph`).
+/// The figure of one group.
 fn draw_group(entries: &[Entry]) -> Canvas {
     let n = entries.len();
     let nf = n as f64;
@@ -412,12 +409,14 @@ fn draw_group(entries: &[Entry]) -> Canvas {
         .draw(c, &text, &black, &black);
     };
     y_axis(&mut c, f32v(0.03));
-    let any_absolute = entries.iter().any(|e| e.mode != Mode::Pull);
-    let any_pull = entries.iter().any(|e| e.mode == Mode::Pull);
-    let ytitle = match (any_absolute, any_pull) {
-        (true, false) => "post-fit scale factor #pm uncertainty",
-        (false, true) => "post-fit pull (#theta) #pm uncertainty",
-        _ => "value (mix of pulls and absolute scale factors)",
+    // entries is never empty here, so pulls == 0 and pulls == n exclude each other
+    let pulls = entries.iter().filter(|e| e.mode == Mode::Pull).count();
+    let ytitle = if pulls == 0 {
+        "post-fit scale factor #pm uncertainty"
+    } else if pulls == n {
+        "post-fit pull (#theta) #pm uncertainty"
+    } else {
+        "value (mix of pulls and absolute scale factors)"
     };
     let title_x = f.x0 - 1.6 * f32v(0.037) * f32v(0.92) * cw;
     Latex::new(ytitle, pix(title_x), pix(0.5 * (f.top + f.bottom)), f32v(0.037), 42, 22).angle(90.0).draw(&mut c, &text);
@@ -446,10 +445,10 @@ fn draw_group(entries: &[Entry]) -> Canvas {
             c.line(f.px(a.0), f.py(a.1), f.px(b.0), f.py(b.1), &dashed);
         }
     };
-    if any_pull {
+    if pulls > 0 {
         reference(&mut c, 0.0);
     }
-    if any_absolute {
+    if pulls < n {
         reference(&mut c, 1.0);
     }
     Latex::new("#bf{#it{CMS}} Preliminary", pix(pad.x(0.07)), pix(pad.y(0.96)), f32v(0.036), 42, 11).draw(&mut c, &text);
