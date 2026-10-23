@@ -42,25 +42,25 @@ const GROUPS: [(&str, &[&str], bool); 8] = [
     ("all_impact", &[], false),
 ];
 
-/// How a point is shown.
+/// What the y of a point stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
+pub enum Reading {
     /// k^θ, a multiplicative factor.
-    Absolute,
+    Factor,
     /// θ itself.
-    Pull,
-    /// An Unconstrained parameter's fitted value.
-    RateParam,
+    Theta,
+    /// The fitted value of a free (Unconstrained) parameter.
+    AsFitted,
 }
 
-/// One point: name, value, low and high errors, mode.
+/// One plotted parameter: its name, where it sits, how far its error bar reaches below and above, and what it is.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Entry {
+pub struct Plotted {
     pub name: String,
-    pub value: f64,
-    pub err_lo: f64,
-    pub err_hi: f64,
-    pub mode: Mode,
+    pub y: f64,
+    pub below: f64,
+    pub above: f64,
+    pub reading: Reading,
 }
 
 /// The number that starts at byte `at` of `s`, as its length: an optional sign, then digits, a point and digits,
@@ -145,21 +145,21 @@ pub fn parse_datacard(text: &str) -> (HashMap<String, f64>, HashMap<String, bool
 
 /// The plotted value of a parameter (`custom_impacts.md` section 3): rate parameters and shape or non-Gaussian
 /// parameters as fitted; in absolute mode a Gaussian parameter with lnN value k > 0 as k^θ.
-fn plot_value(p: &Param, lnn: &HashMap<String, f64>, shape: &HashMap<String, bool>, absolute: bool) -> Entry {
+fn plot_value(p: &Param, lnn: &HashMap<String, f64>, shape: &HashMap<String, bool>, absolute: bool) -> Plotted {
     let [lo, best, hi] = p.fit;
     let (below, above) = ((best - lo).max(0.0), (hi - best).max(0.0));
     let kind = p.kind.to_lowercase();
-    let entry = |value, err_lo, err_hi, mode| Entry { name: p.name.clone(), value, err_lo, err_hi, mode };
+    let make = |y, down, up, reading| Plotted { name: p.name.clone(), y, below: down, above: up, reading };
     if kind == "unconstrained" || kind == "rateparam" {
-        return entry(best, below, above, Mode::RateParam);
+        return make(best, below, above, Reading::AsFitted);
     }
     let k = lnn.get(&p.name).copied().filter(|_| absolute && kind == "gaussian");
     match k {
         Some(k) if k > 0.0 && shape.get(&p.name) != Some(&true) => {
             let v = k.powf(best);
-            entry(v, (v - k.powf(best - below)).max(0.0), (k.powf(best + above) - v).max(0.0), Mode::Absolute)
+            make(v, (v - k.powf(best - below)).max(0.0), (k.powf(best + above) - v).max(0.0), Reading::Factor)
         }
-        _ => entry(best, below, above, Mode::Pull),
+        _ => make(best, below, above, Reading::Theta),
     }
 }
 
@@ -252,7 +252,7 @@ fn era_label(name: &str, d: char, rest: &str) -> String {
     if !written.join(",").is_empty() {
         upper = format!("{upper},{}", written.join(","));
     }
-    // p_{T}^{ISR} carries its own superscript, so the era goes above the kappa ahead of the subscript
+    // PTISR (spec custom_impacts.md 4.2): superscript first, then the subscript; every other category the reverse
     if category == "PTISR" {
         format!("#kappa^{{{upper}}}_{{{label}}}")
     } else {
@@ -338,7 +338,7 @@ pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Ve
 }
 
 /// The figure of one group.
-fn draw_group(entries: &[Entry]) -> Canvas {
+fn draw_group(entries: &[Plotted]) -> Canvas {
     let n = entries.len();
     let nf = n as f64;
     let (ymin, ymax) = y_range(entries);
@@ -410,7 +410,7 @@ fn draw_group(entries: &[Entry]) -> Canvas {
     };
     y_axis(&mut c, f32v(0.03));
     // entries is never empty here, so pulls == 0 and pulls == n exclude each other
-    let pulls = entries.iter().filter(|e| e.mode == Mode::Pull).count();
+    let pulls = entries.iter().filter(|e| e.reading == Reading::Theta).count();
     let ytitle = if pulls == 0 {
         "post-fit scale factor #pm uncertainty"
     } else if pulls == n {
@@ -425,7 +425,7 @@ fn draw_group(entries: &[Entry]) -> Canvas {
     let points: Vec<Point> = entries
         .iter()
         .enumerate()
-        .map(|(i, e)| Point { x: (i + 1) as f64, y: e.value, exl: 0.0, exh: 0.0, eyl: e.err_lo, eyh: e.err_hi })
+        .map(|(i, e)| Point { x: (i + 1) as f64, y: e.y, exl: 0.0, exh: 0.0, eyl: e.below, eyh: e.above })
         .collect();
     let look = Look {
         marker_style: 20,
@@ -468,7 +468,7 @@ fn group_entries(
     lnn: &HashMap<String, f64>,
     shape: &HashMap<String, bool>,
     absolute: bool,
-) -> Vec<Entry> {
+) -> Vec<Plotted> {
     let mut chosen: Vec<&Param> = impacts
         .params
         .iter()
@@ -492,9 +492,9 @@ fn group_entries(
 
 /// The y range of a group figure (`custom_impacts.md` section 6): the points with their errors, widened by 12% of
 /// the span each side, or by 0.2 |top| + 0.5 when the span is nil.
-fn y_range(entries: &[Entry]) -> (f64, f64) {
-    let lo = entries.iter().map(|e| e.value - e.err_lo).fold(f64::INFINITY, f64::min);
-    let hi = entries.iter().map(|e| e.value + e.err_hi).fold(f64::NEG_INFINITY, f64::max);
+fn y_range(entries: &[Plotted]) -> (f64, f64) {
+    let lo = entries.iter().map(|e| e.y - e.below).fold(f64::INFINITY, f64::min);
+    let hi = entries.iter().map(|e| e.y + e.above).fold(f64::NEG_INFINITY, f64::max);
     let margin = if (lo - hi).abs() <= 1e-9 * lo.abs().max(hi.abs()) { 0.2 * hi.abs() + 0.5 } else { 0.12 * (hi - lo) };
     (lo - margin, hi + margin)
 }
@@ -514,7 +514,7 @@ fn x_label_size(n: usize) -> f64 {
 }
 
 /// The raw names in a column at the left edge, when any shown label is shorter than its raw name.
-fn draw_name_column(c: &mut Canvas, pad: &PadRect, text: &Pad, entries: &[Entry], labels: &[String]) {
+fn draw_name_column(c: &mut Canvas, pad: &PadRect, text: &Pad, entries: &[Plotted], labels: &[String]) {
     if !entries.iter().zip(labels).any(|(e, l)| l.chars().count() < e.name.chars().count()) {
         return;
     }
@@ -585,12 +585,12 @@ scale_x rateParam b1 p 1 [0,5]
         };
         let lnn: HashMap<String, f64> = [("MuR".to_string(), 2.0)].into();
         let e = plot_value(&p, &lnn, &HashMap::new(), true);
-        assert_eq!(e.mode, Mode::Absolute);
-        assert!((e.value - 2f64.powf(2.4)).abs() < 1e-12);
-        assert!((e.err_hi - (2f64.powf(3.0) - 2f64.powf(2.4))).abs() < 1e-12);
+        assert_eq!(e.reading, Reading::Factor);
+        assert!((e.y - 2f64.powf(2.4)).abs() < 1e-12);
+        assert!((e.above - (2f64.powf(3.0) - 2f64.powf(2.4))).abs() < 1e-12);
         let e = plot_value(&p, &lnn, &HashMap::new(), false);
-        assert_eq!(e.mode, Mode::Pull);
-        assert!((e.err_lo - 1.0).abs() < 1e-12);
+        assert_eq!(e.reading, Reading::Theta);
+        assert!((e.below - 1.0).abs() < 1e-12);
     }
 
     #[test]
@@ -669,25 +669,25 @@ scale_x rateParam b1 p 1 [0,5]
         let shape: HashMap<String, bool> = [("G2".to_string(), false), ("S".to_string(), true)].into();
         let near = |a: f64, b: f64| (a - b).abs() < 1e-11;
         for (name, kind, fit, absolute, value, lo, hi, mode) in [
-            ("G", "Gaussian", [0.4, 1.2, 1.9], true, 1.244564747204, 0.168910990271, 0.169418836965, Mode::Absolute),
-            ("G", "gaussian", [-0.3, 0.2, 0.2], true, 1.037137289337, 0.090364808338, 0.0, Mode::Absolute),
-            ("G", "Gaussian", [1.0, 0.5, 0.0], true, 1.09544511501, 0.0, 0.0, Mode::Absolute),
-            ("G", "Gaussian", [0.4, 1.2, 1.9], false, 1.2, 0.8, 0.7, Mode::Pull),
-            ("G", "Unconstrained", [-0.3, 0.2, 0.2], true, 0.2, 0.5, 0.0, Mode::RateParam),
-            ("G", "Poisson", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Mode::Pull),
-            ("H", "Gaussian", [0.4, 1.2, 1.9], true, 0.765081999832, 0.0, 0.0, Mode::Absolute),
-            ("U", "Gaussian", [0.4, 1.2, 1.9], true, 1.121169364141, 0.082309245887, 0.077352888299, Mode::Absolute),
-            ("O", "Gaussian", [-0.3, 0.2, 0.2], true, 1.0, 0.0, 0.0, Mode::Absolute),
-            ("Z", "Gaussian", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Mode::Pull),
-            ("N", "gaussian", [-0.3, 0.2, 0.2], true, 0.2, 0.5, 0.0, Mode::Pull),
-            ("S", "Gaussian", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Mode::Pull),
-            ("S", "Unconstrained", [1.0, 0.5, 0.0], true, 0.5, 0.0, 0.0, Mode::RateParam),
-            ("X", "Gaussian", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Mode::Pull),
-            ("G2", "Gaussian", [-0.3, 0.2, 0.2], true, 0.2, 0.5, 0.0, Mode::Pull),
+            ("G", "Gaussian", [0.4, 1.2, 1.9], true, 1.244564747204, 0.168910990271, 0.169418836965, Reading::Factor),
+            ("G", "gaussian", [-0.3, 0.2, 0.2], true, 1.037137289337, 0.090364808338, 0.0, Reading::Factor),
+            ("G", "Gaussian", [1.0, 0.5, 0.0], true, 1.09544511501, 0.0, 0.0, Reading::Factor),
+            ("G", "Gaussian", [0.4, 1.2, 1.9], false, 1.2, 0.8, 0.7, Reading::Theta),
+            ("G", "Unconstrained", [-0.3, 0.2, 0.2], true, 0.2, 0.5, 0.0, Reading::AsFitted),
+            ("G", "Poisson", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Reading::Theta),
+            ("H", "Gaussian", [0.4, 1.2, 1.9], true, 0.765081999832, 0.0, 0.0, Reading::Factor),
+            ("U", "Gaussian", [0.4, 1.2, 1.9], true, 1.121169364141, 0.082309245887, 0.077352888299, Reading::Factor),
+            ("O", "Gaussian", [-0.3, 0.2, 0.2], true, 1.0, 0.0, 0.0, Reading::Factor),
+            ("Z", "Gaussian", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Reading::Theta),
+            ("N", "gaussian", [-0.3, 0.2, 0.2], true, 0.2, 0.5, 0.0, Reading::Theta),
+            ("S", "Gaussian", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Reading::Theta),
+            ("S", "Unconstrained", [1.0, 0.5, 0.0], true, 0.5, 0.0, 0.0, Reading::AsFitted),
+            ("X", "Gaussian", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Reading::Theta),
+            ("G2", "Gaussian", [-0.3, 0.2, 0.2], true, 0.2, 0.5, 0.0, Reading::Theta),
         ] {
             let e = plot_value(&param(name, kind, fit, None), &lnn, &shape, absolute);
             assert!(
-                near(e.value, value) && near(e.err_lo, lo) && near(e.err_hi, hi) && e.mode == mode,
+                near(e.y, value) && near(e.below, lo) && near(e.above, hi) && e.reading == mode,
                 "{name} {kind} {fit:?}: {e:?}"
             );
         }
@@ -843,13 +843,13 @@ scale_x rateParam b1 p 1 [0,5]
             assert_eq!(canvas_request(n), (w, h), "{n}");
             assert!((x_label_size(n) - size).abs() < 1e-12, "{n}");
         }
-        let entry = |value, err_lo, err_hi| Entry { name: String::new(), value, err_lo, err_hi, mode: Mode::Pull };
+        let pt = |y, below, above| Plotted { name: String::new(), y, below, above, reading: Reading::Theta };
         let near = |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-9 && (b - d).abs() < 1e-9;
-        assert!(near(y_range(&[entry(1.0, 0.1, 0.2)]), (0.864, 1.236)));
-        assert!(near(y_range(&[entry(0.0, 0.0, 0.0)]), (-0.5, 0.5)));
-        assert!(near(y_range(&[entry(-2.0, 0.0, 0.0)]), (-2.9, -1.1)));
-        assert!(near(y_range(&[entry(0.0, 1.0, 1.0), entry(0.5, 0.2, 0.3)]), (-1.24, 1.24)));
-        assert!(near(y_range(&[entry(1.0, 0.0, 1e-12)]), (0.3, 1.700000000001)));
-        assert!(near(y_range(&[entry(1.0, 0.0, 0.0), entry(1.0000000001, 0.0, 0.0)]), (0.29999999998, 1.70000000012)));
+        assert!(near(y_range(&[pt(1.0, 0.1, 0.2)]), (0.864, 1.236)));
+        assert!(near(y_range(&[pt(0.0, 0.0, 0.0)]), (-0.5, 0.5)));
+        assert!(near(y_range(&[pt(-2.0, 0.0, 0.0)]), (-2.9, -1.1)));
+        assert!(near(y_range(&[pt(0.0, 1.0, 1.0), pt(0.5, 0.2, 0.3)]), (-1.24, 1.24)));
+        assert!(near(y_range(&[pt(1.0, 0.0, 1e-12)]), (0.3, 1.700000000001)));
+        assert!(near(y_range(&[pt(1.0, 0.0, 0.0), pt(1.0000000001, 0.0, 0.0)]), (0.29999999998, 1.70000000012)));
     }
 }

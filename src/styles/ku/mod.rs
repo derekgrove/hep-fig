@@ -38,7 +38,7 @@ const W: f64 = 1196.0;
 const H: f64 = 672.0;
 /// Points per pixel: ROOT's PDF is 20 cm wide.
 const PT: f64 = 566.929_133_858_267_7 / W;
-/// Pad margins (`hlo - 0.02`, `hhi - 0.1` with data).
+/// Left and right pad margins, as fractions of the canvas width: 0.07 and 0.12.
 const LEFT: f64 = 0.07;
 const RIGHT: f64 = 0.12;
 /// Error bars stop this far from the marker centre (3 pixels).

@@ -14,9 +14,9 @@ With the default style, Combine's plotImpacts.py (v10.3.1) as CascadesCombine's 
 (`--sort impact -o impacts`): pages of 30 parameters, each with its fit (θ̂-θ_I)/σ_I and error bar, its pull as a
 blue ×, its ±1σ impacts on the POI, and r̂ at the top right; one multi-page impacts.pdf.
 
-With --style custom, CascadesCombine's own macro/plotImpacts.py as macro/run_plotImpacts.py runs it: one figure per
-nuisance group (Btag, PTISR, LepCat, LepID, tnp, scale_rateParams, all_name, all_impact), the post-fit values as
-scale factors (lnN values from the datacard), written as <group>.pdf.
+With --style custom, the custom KU impacts style: one figure per nuisance group (Btag, PTISR, LepCat, LepID, tnp,
+scale_rateParams, all_name, all_impact), the post-fit values as scale factors (lnN values from the datacard),
+written as <group>.pdf.
 
 <input> is one of
   impacts.json            combineTool's `-M Impacts -o impacts.json`, or cardfit's `cardfit impacts` output
@@ -24,7 +24,7 @@ scale factors (lnN values from the datacard), written as <group>.pdf.
   RUN_DIR                 a CascadesCombine run directory: every datacards/*/impacts.json, each in <out>/<mass point>/
 
 options:
-  --style NAME      combine (default: Combine's plotImpacts.py) or custom (CascadesCombine's macro)
+  --style NAME      combine (default: Combine's plotImpacts.py) or custom (the custom KU impacts style)
   --out PATH        a directory (default: plots), or one file (.pdf, .png, .svg) when one figure is made
   --format EXT      pdf (default), png or svg inside an --out directory (png and svg: one file per page,
                     <name>_page<i>)
@@ -41,8 +41,8 @@ options:
 
   custom style:
   --datacard FILE   the datacard whose lnN values turn pulls into scale factors (default: <mass point>.txt next
-                    to impacts.json, as run_plotImpacts.py finds it; without one every point is a pull)
-  --pulls           every point a pull (the macro's --no-absolute)
+                    to impacts.json; without one every point is a pull)
+  --pulls           every point a pull, no scale factors
   --group NAME      only this group (repeatable)
 
 examples:
@@ -81,14 +81,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let data = impacts::load(file)?;
         let mut opts = o.clone();
         if custom {
-            // run_plotImpacts.py: <dir>/<dir name>.txt next to impacts.json
+            // the default datacard: <dir>/<dir name>.txt next to impacts.json
             opts.datacard = datacard.clone().or_else(|| {
                 let dir = file.parent()?;
                 let card = dir.join(format!("{}.txt", dir.file_name()?.to_str()?));
                 card.is_file().then_some(card)
             });
             if opts.datacard.is_none() && !opts.pulls {
-                eprintln!("hepfig: no datacard for {} (--datacard FILE): every point is a pull, as run_plotImpacts.py falls back to --no-absolute", file.display());
+                eprintln!("hepfig: no datacard for {} (--datacard FILE): every point is a pull", file.display());
             }
         }
         let figures = style.impacts(&data, &opts)?;
