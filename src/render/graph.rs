@@ -1,3 +1,6 @@
+// Derived from ROOT 6.30 hist/histpainter/src/TGraphPainter.cxx (LGPL-2.1-or-later);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! Graphs as `TGraphPainter` (ROOT 6.30) paints them in a frame: points with asymmetric error bars (`P`, with end
 //! lines), error boxes (`2`), and the markers on top.
 

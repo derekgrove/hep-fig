@@ -317,7 +317,8 @@ fn paint_hist(v: &View) -> (Canvas, crate::render::pad::Frame) {
         c.root_box(f.x0, f.top, f.x1, f.bottom, Color::WHITE, 1.0);
         c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
     }
-    // the z range (THistPainter::TableInit, then PaintColorLevels)
+    // the z range (THistPainter::TableInit, then PaintColorLevels; derived from ROOT 6.30
+    // hist/histpainter/src/THistPainter.cxx, LGPL-2.1-or-later, modified for hepfig, 2026, see NOTICE)
     let (mut zlo, mut zhi) = (f64::INFINITY, f64::NEG_INFINITY);
     for ix in v.xr.0..=v.xr.1 {
         for iy in v.yr.0..=v.yr.1 {

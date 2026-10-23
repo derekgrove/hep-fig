@@ -1,8 +1,12 @@
+// Derived from ROOT 6.30 core/base/src/TColor.cxx (LGPL-2.1-or-later);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! ROOT's default colour palette (`kBird`, 255 colours from `TColor::CreateGradientColorTable`) and how
 //! `THistPainter` picks a palette colour for a contour level.
 
 use super::canvas::Color;
 
+// the kBird stops and RGB of `TColor::SetPalette` (TColor.cxx)
 const STOPS: [f64; 9] = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0];
 const RED: [f64; 9] = [0.2082, 0.0592, 0.0780, 0.0232, 0.1802, 0.5301, 0.8186, 0.9956, 0.9764];
 const GREEN: [f64; 9] = [0.1664, 0.3599, 0.5041, 0.6419, 0.7178, 0.7492, 0.7328, 0.7862, 0.9832];

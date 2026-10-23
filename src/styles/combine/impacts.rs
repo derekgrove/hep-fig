@@ -1,3 +1,6 @@
+// Derived from Combine (HiggsAnalysis-CombinedLimit) v10.3.1 scripts/plotImpacts.py (Apache-2.0, see LICENSE-APACHE);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! Combine's `plotImpacts.py` (v10.3.1) as CascadesCombine's `launchImpacts.sh` runs it
 //! (`plotImpacts.py --sort impact -i impacts.json -o impacts`), drawn as ROOT 6.30 draws it:
 //!

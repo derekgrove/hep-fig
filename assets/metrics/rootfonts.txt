@@ -4,9 +4,14 @@
 #   <face> upm <units per em>
 #   <face> glyph3 <advance>                       glyph 3, whose whole-pixel advance ROOT counts per trailing blank
 #   <face> kern <left> <right> <value>            'kern' table pairs (FreeType's FT_Get_Kerning), by Unicode
+#                                                   (none: these font files have no 'kern' table)
 #   <face> <unicode> <advance> [<xmin> <ymin> <xmax> <ymax>]   advance and control box (symbol: by the Unicode
 #                                                   character hepfig maps to the Symbol code)
-# GNU FreeFont is GPL-3.0-or-later with the font exception; these are measurements of the fonts, not outlines.
+# These are measurements of the fonts (numbers only: no outlines, no hinting). The fonts themselves:
+#   GNU FreeFont, Copyright 2002-2012 GNU FreeFont contributors, https://savannah.gnu.org/projects/freefont/,
+#   GPL-3.0-or-later with the font exception;
+#   symbol.ttf, whose name table reads "Copyright URW Software, Copyright 1997 by URW", Symbol, Version 001.005
+#   (PostScript name SymbolMT); it states no licence, and ROOT's fonts/LICENSE does not cover it.
 sans upm 2048
 sans glyph3 727
 sans 32 569

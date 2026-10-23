@@ -1,3 +1,6 @@
+// Derived from ROOT 6.30 graf2d/graf/src/TGaxis.cxx and hist/hist/src/THLimitsFinder.cxx (LGPL-2.1-or-later);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! ROOT's axis painting (`TGaxis::PaintAxis`, ROOT 6.30) for the axes the figures use: numeric linear and
 //! logarithmic axes (`THLimitsFinder::Optimize` divisions, ROOT's label formats), and the tick and grid layout of
 //! alphanumeric (bin-label) axes.

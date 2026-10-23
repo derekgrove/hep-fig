@@ -1,3 +1,7 @@
+// Derived from Combine (HiggsAnalysis-CombinedLimit) v10.3.1 scripts/plotImpacts.py, python/calculate_pulls.py and
+// python/tool_base/rounding.py (rounding.py written by andre.david@cern.ch), Apache-2.0 (see LICENSE-APACHE);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! Nuisance-parameter impacts: combineTool's `impacts.json` (`combineTool.py -M Impacts -o impacts.json`, and
 //! cardfit's `cardfit impacts`, which writes the same layout), and the quantities Combine's `plotImpacts.py`
 //! (v10.3.1) derives from it: pulls, constraints, impacts, the ranking, and the PDG rounding of the POI.

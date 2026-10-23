@@ -349,7 +349,7 @@ fixed-point arithmetic, and anchors it on the whole pixel ROOT truncates to.
 | `src/stack.rs` | the histograms of one stack figure (framework merging rules) |
 | `src/significance.rs` | significance inputs: `Significance_datacards.txt`, cardfit / cascades_yields JSON, SIGNIFICANCE.md |
 | `src/cutflow.rs` | per-bin yields (`flattened.json` layout), groups and merges, the six tables |
-| `src/stats.rs` | incomplete beta, normal quantile, Z_bi (ROOT's edge cases) |
+| `src/stats.rs` | ROOT's special functions (Cephes: incomplete beta and gamma, erfc), normal quantile, Z_bi |
 | `src/impacts.rs` | combineTool `impacts.json`, plotImpacts.py's pulls, ranking and PDG rounding |
 | `src/limits.rs` | CollectLimits / cardfit limits JSON, mass decoding |
 | `src/zscore.rs` | `Analysis.root` histograms with their stored statistics (TH1 reader on hep-root) |
@@ -362,9 +362,17 @@ The canvas save path is adapted from cardfit's plot engine (`cardfit/src/plots/c
 
 ## Licences
 
-Code: MIT. Embedded fonts: TeX Gyre Heros (regular, bold, italic, bold italic) and TeX Gyre Termes (GUST Font License,
-`assets/fonts/GUST-FONT-LICENSE.txt`), Liberation Sans for `<` and `>` (SIL Open Font License 1.1,
-`assets/fonts/LICENSE_LIBERATION`). Text metrics: measurements (advances, boxes) of ROOT 6.30's font files
-(`assets/metrics/rootfonts.txt`; FreeSans (with its bold, oblique and bold-oblique files) and FreeSerif are GNU
-FreeFont, GPL-3.0-or-later with the font exception; no outlines are included), and Adobe's core-14 AFM files for
-glyphs those lack (`assets/metrics`, free to use and distribute with their `readme.txt`).
+hepfig is licensed under the LGPL, version 2.1 or (at your option) any later version (`LICENSE`). `NOTICE` lists
+everything in it that comes from elsewhere, and `hepfig licences` prints that list:
+
+- ROOT 6.30 (LGPL-2.1-or-later): the renderer's TLatex layout, axes, legends, markers, error bars, smooth curves,
+  colour tables and palettes, and the special functions (ROOT's Cephes code) are translations of ROOT's code, each
+  file headed with its ROOT sources.
+- Combine v10.3.1 (Apache-2.0, `LICENSE-APACHE`): the impacts arithmetic and PDG rounding (`src/impacts.rs`) and
+  the plotImpacts.py layout (`src/styles/combine/impacts.rs`). Combining it with LGPL code is possible because the
+  LGPL parts can be used under LGPL-3.0, which is compatible with Apache-2.0.
+- Fonts: TeX Gyre Heros and Termes (GUST Font License, i.e. LPPL-1.3c or later, `assets/fonts/LPPL-1.3c.txt`) and
+  Liberation Sans for `<` and `>` (OFL-1.1), unmodified.
+- Text metrics: Adobe's core-14 AFM files (Adobe's AFM licence, `assets/metrics/readme.txt`), and measurements of
+  ROOT's own font files, GNU FreeFont and URW's Symbol (`assets/metrics/rootfonts.txt`, numbers only, no outlines).
+- The C1N2 cross sections are the LHC SUSY Cross Section Working Group's published values.

@@ -1,3 +1,6 @@
+// Derived from ROOT 6.30 hist/histpainter/src/THistPainter.cxx and graf2d/graf/src/TGaxis.cxx (LGPL-2.1-or-later);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! One-dimensional histograms and functions as `THistPainter` (ROOT 6.30) paints them in a frame: the grid-only
 //! pass of the axes (each axis line with dotted lines at its major ticks), error bars with end lines (`E1`,
 //! `PaintErrors`), the outline of a histogram, and a `TF1` drawn through its `Npx` sampling points

@@ -1,3 +1,6 @@
+// Derived from ROOT 6.30 graf2d/graf/src/TLatex.cxx (LGPL-2.1-or-later);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! ROOT's TLatex text layout, for the subset of its `#` syntax that analysis figures use.
 //!
 //! This is a port of the layout rules of ROOT's `TLatex::Analyse` (ROOT 6.30, graf2d/graf/src/TLatex.cxx), so

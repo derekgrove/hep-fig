@@ -1,3 +1,6 @@
+// Derived from ROOT 6.30 hist/histpainter/src/TGraphPainter.cxx, hist/hist/src/TGraph.cxx and
+// graf2d/gpad/src/TPad.cxx (LGPL-2.1-or-later); translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! A `TGraph` drawn with option `C` (a smooth curve through the points), as ROOT 6.30's `TGraphPainter::PaintGraph`
 //! and `TGraphPainter::Smooth` compute it, clipped to the frame the way `TPad::PaintPolyLine` and `TPad::Clip` do.
 //! The result is the list of polylines ROOT's PDF output strokes, in pad (user) coordinates.

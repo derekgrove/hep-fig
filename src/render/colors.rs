@@ -1,3 +1,6 @@
+// Derived from ROOT 6.30 core/base/src/TColor.cxx (LGPL-2.1-or-later);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! ROOT's colour indices (`TColor::InitializeColors` and `CreateColorWheel`, ROOT 6.30): the classic table 0-50,
 //! the "pretty" hues 51-99, and the colour wheel (`kRed+2`, `kOrange-3`, ...), as `Float_t` components the way
 //! TColor keeps them.
@@ -23,6 +26,7 @@ fn f(v: f64) -> f64 {
     v as f32 as f64
 }
 
+/// ROOT's colours 0-50 (`TColor::InitializeColors`, TColor.cxx).
 const CLASSIC: [(i32, f64, f64, f64); 51] = [
     (0, 1.0, 1.0, 1.0),
     (1, 0.0, 0.0, 0.0),
@@ -108,6 +112,7 @@ fn hls_to_rgb(hue: f32, light: f32, satur: f32) -> (f32, f32, f32) {
     (one(rm1, rm2, rh + 120.0), one(rm1, rm2, rh), one(rm1, rm2, rh - 120.0))
 }
 
+/// The colour wheel's byte tables (`TColor::CreateColorWheel`, TColor.cxx), circles then rectangles.
 const CIRCLES: [(i32, [u8; 45]); 6] = [
     (
         K_MAGENTA,

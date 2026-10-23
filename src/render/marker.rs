@@ -1,3 +1,6 @@
+// Derived from ROOT 6.30 graf2d/postscript/src/TPDF.cxx and hist/histpainter/src/TGraphPainter.cxx (LGPL-2.1-or-later);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! ROOT's polymarkers as its PDF output draws them (`TPDF::DrawPolyMarker`, ROOT 6.30): a marker of size s is
 //! 8 s pixels across; filled styles are filled, open ones stroked with line width 1.
 
@@ -175,6 +178,7 @@ pub fn draw(c: &mut Canvas, style: i32, x: f64, y: f64, size: f64, color: Color)
 /// Half the gap TGraphPainter leaves around a marker when it draws error bars: `Int_t(0.5 * 8 * size)` pixels,
 /// times the style's factor (`cxx`/`cyy`, 1 for circles and squares, 0 for styles 40 and 41).
 pub fn error_gap(style: i32, size: f64) -> (f64, f64) {
+    // ROOT's `cxx`/`cyy` tables (TGraphPainter.cxx)
     const CXX: [f32; 30] = [
         1.0, 1.0, 0.5, 0.5, 1.0, 1.0, 0.5, 0.6, 1.0, 0.5, 0.5, 1.0, 0.5, 0.6, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
         0.5, 0.5, 0.5, 1.0,
