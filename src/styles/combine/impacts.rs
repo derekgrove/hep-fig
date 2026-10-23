@@ -131,10 +131,11 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     let mut c = Canvas::new(WIDTH, HEIGHT, PT_PER_PX);
     c.set_page(567.0, 466.0);
     let n = rows.len();
-    let pulls = s.pad.frame(MARGIN_LEFT, 1.0 - SPLIT, MARGIN_BOTTOM, MARGIN_TOP, -PULL_RANGE, PULL_RANGE, 0.0, n as f64);
+    let rows_y = n as f64;
+    let pulls = s.pad.frame(MARGIN_LEFT, 1.0 - SPLIT, MARGIN_BOTTOM, MARGIN_TOP, -PULL_RANGE, PULL_RANGE, 0.0, rows_y);
     let reach = rows.iter().map(|r| impacts_of(s, r)).fold(0.0f64, |m, (hi, lo)| m.max(hi.abs()).max(lo.abs()));
     let reach = if reach > 0.0 { 1.1 * reach } else { 1e-6 };
-    let right = s.pad.frame(SPLIT, MARGIN_RIGHT, MARGIN_BOTTOM, MARGIN_TOP, -reach, reach, 0.0, n as f64);
+    let right = s.pad.frame(SPLIT, MARGIN_RIGHT, MARGIN_BOTTOM, MARGIN_TOP, -reach, reach, 0.0, rows_y);
 
     // rows are numbered from the top; slot k (0 at the bottom) is y in [k, k + 1]
     let slot = |i: usize| (n - 1 - i) as f64;
@@ -192,7 +193,10 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     // ---- the impacts frame: boxes over the grid, then the ticks and grid lines again on top
     frame_axes(&mut c, s, &right, 505, true);
     let poi = s.display(&s.poi);
-    let title = if s.o.relative { format!("#Delta#hat{{{poi}}}/#sigma_{{{poi}}}") } else { format!("#Delta#hat{{{poi}}}") };
+    let mut title = format!("#Delta#hat{{{poi}}}");
+    if s.o.relative {
+        title += &format!("/#sigma_{{{poi}}}");
+    }
     axis_title(&mut c, s, &right, &title);
     let boxes = |side: fn((f64, f64)) -> f64| -> Vec<Point> {
         let mut out = Vec::new();

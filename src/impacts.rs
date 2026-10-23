@@ -214,7 +214,8 @@ pub fn rows(impacts: &Impacts, poi: &str, sort: Sort) -> Result<Vec<Row>, String
             row.scaled_lo = row.scaled - in_sigmas(fit_lo - nominal);
             row.constraint = (fit_hi - fit_lo) / (pre_hi - pre_lo);
             // the shift over the width the fit took away, on the side facing the nominal
-            let (pre, post) = if fit > nominal { (nominal - pre_lo, fit - fit_lo) } else { (pre_hi - nominal, fit_hi - fit) };
+            let (pre, post) =
+                if fit > nominal { (nominal - pre_lo, fit - fit_lo) } else { (pre_hi - nominal, fit_hi - fit) };
             let removed = pre * pre - post * post;
             if post <= pre && removed.abs() >= 0.001 * pre * pre {
                 row.pull = (fit - nominal) / removed.sqrt();

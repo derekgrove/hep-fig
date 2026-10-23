@@ -221,7 +221,9 @@ mod tests {
         assert_eq!(root(K_RED), Some(Color(1.0, 0.0, 0.0)));
         assert_eq!(root(K_ORANGE - 3), Some(Color(1.0, 153.0 / 255.0, 0.0)));
         assert_eq!(root(K_AZURE - 5), Some(Color(51.0 / 255.0, 102.0 / 255.0, 204.0 / 255.0)));
-        let near = |c: Color, r: f64, g: f64, b: f64| (c.0 - r).abs() < 1e-3 && (c.1 - g).abs() < 1e-3 && (c.2 - b).abs() < 1e-3;
+        let near = |c: Color, r: f64, g: f64, b: f64| {
+            (c.0 - r).abs() < 1e-3 && (c.1 - g).abs() < 1e-3 && (c.2 - b).abs() < 1e-3
+        };
         assert!(near(root(51).unwrap(), 0.573, 0.0, 1.0));
         assert!(near(root(60).unwrap(), 0.0, 0.267, 1.0));
         assert!(near(root(75).unwrap(), 0.0, 1.0, 0.333));
