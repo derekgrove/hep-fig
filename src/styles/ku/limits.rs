@@ -1,6 +1,3 @@
-// The cell colours (the z range and the colour levels) are derived from ROOT 6.30 hist/histpainter/src/THistPainter.cxx
-// (LGPL-2.1-or-later); translated to Rust and modified for hepfig, 2026. See NOTICE.
-
 //! The limit figures of CascadesCombine's `macro/PlotLimitJSON.C` (60032a6, ROOT 6.30) for TChiWZ without the
 //! observed contour, as `launchCollectLimits.sh` runs it: two canvases, `can_MC` (LSP mass against parent mass)
 //! and `can_dM` (mass splitting against parent mass).
@@ -28,8 +25,8 @@ use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis
 use crate::render::colors;
 use crate::render::curve::smooth_curve;
 use crate::render::delaunay::Interpolator;
-use crate::render::pad::PadRect;
-use crate::render::zaxis::{level_index, viridis, PaletteAxis};
+use crate::render::pad::{Frame, PadRect};
+use crate::render::zaxis::{viridis, PaletteAxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 use crate::styles::Figure;
 
@@ -114,16 +111,6 @@ struct Hist {
     x: Axis,
     y: Axis,
     c: Vec<Vec<f64>>,
-}
-
-impl Hist {
-    /// The content of bin (ix, iy), 1-based; the underflow and overflow bins are empty.
-    fn get(&self, ix: usize, iy: usize) -> f64 {
-        if ix == 0 || iy == 0 || ix > self.x.n || iy > self.y.n {
-            return 0.0;
-        }
-        self.c[ix - 1][iy - 1]
-    }
 }
 
 /// The masses as the macro's Limit class keeps them.
@@ -317,7 +304,7 @@ struct View<'a> {
 }
 
 /// The canvas up to the texts: frame, cells, axes, palette (in the order ROOT paints `COLZ` for each canvas).
-fn paint_hist(v: &View) -> (Canvas, crate::render::pad::Frame) {
+fn paint_hist(v: &View) -> (Canvas, Frame) {
     let mut c = Canvas::new(W, H, PT);
     c.set_page((W * PT).ceil(), (H * PT).ceil());
     let canvas = PadRect::canvas(W, H);
@@ -332,42 +319,8 @@ fn paint_hist(v: &View) -> (Canvas, crate::render::pad::Frame) {
         c.root_box(f.x0, f.top, f.x1, f.bottom, Color::WHITE, 1.0);
         c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
     }
-    // the z range (THistPainter::TableInit, then PaintColorLevels; derived from ROOT 6.30
-    // hist/histpainter/src/THistPainter.cxx, LGPL-2.1-or-later, modified for hepfig, 2026, see NOTICE)
-    let (mut zlo, mut zhi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for ix in v.xr.0..=v.xr.1 {
-        for iy in v.yr.0..=v.yr.1 {
-            let z = h.get(ix, iy);
-            zlo = zlo.min(z);
-            zhi = zhi.max(z);
-        }
-    }
     let palette = viridis();
-    let mut z_range = None;
-    if zhi > 0.0 {
-        let hmin = if zlo <= 0.0 || zlo >= zhi { (0.001 * zhi).min(1.0) } else { zlo };
-        let (lmin, lmax) = (hmin.log10(), zhi.log10());
-        let dz = lmax - lmin;
-        let scale = if dz != 0.0 { NDIVZ as f64 / dz } else { 1.0 };
-        for iy in v.yr.0..=v.yr.1 {
-            for ix in v.xr.0..=v.xr.1 {
-                let z = h.get(ix, iy);
-                if z == 0.0 {
-                    continue;
-                }
-                let z = if z > 0.0 { z.log10() } else { lmin };
-                if z < lmin {
-                    continue;
-                }
-                let level = (0.01 + (z - lmin) * scale) as i32;
-                let color = palette[level_index(level, NDIVZ, palette.len())];
-                let (x0, x1) = (h.x.low(ix).max(xmin), h.x.low(ix + 1).min(xmax));
-                let (y0, y1) = (h.y.low(iy).max(ymin), h.y.low(iy + 1).min(ymax));
-                c.root_box(f.px(x0), f.py(y1), f.px(x1), f.py(y0), color, 1.0);
-            }
-        }
-        z_range = Some((hmin, zhi));
-    }
+    let z_range = paint_cells(&mut c, &f, h, v.xr, v.yr, &palette);
     let pal = |c: &mut Canvas| {
         if let Some((hmin, hmax)) = z_range {
             PaletteAxis {
@@ -441,8 +394,23 @@ fn paint_hist(v: &View) -> (Canvas, crate::render::pad::Frame) {
     (c, f)
 }
 
+/// The cells of the bins `xr` x `yr` (1-based, inclusive) on a log colour scale in 20 levels of `palette`, each
+/// clipped to the frame; returns the scale's (minimum, maximum), or none when nothing is positive and no cell is
+/// drawn. Brief: colour.md, "Limit planes".
+fn paint_cells(
+    c: &mut Canvas,
+    f: &Frame,
+    h: &Hist,
+    xr: (usize, usize),
+    yr: (usize, usize),
+    palette: &[Color],
+) -> Option<(f64, f64)> {
+    let _ = (c, f, h, xr, yr, palette);
+    todo!("colour.md: Limit planes")
+}
+
 /// The contours (`TGraph::Draw("same C")`) and the legend's lines.
-fn paint_contours(c: &mut Canvas, f: &crate::render::pad::Frame, lines: &[(Vec<(f64, f64)>, Stroke)]) {
+fn paint_contours(c: &mut Canvas, f: &Frame, lines: &[(Vec<(f64, f64)>, Stroke)]) {
     for (pts, s) in lines {
         let (xs, ys): (Vec<f64>, Vec<f64>) = pts.iter().copied().unzip();
         for pl in smooth_curve(&xs, &ys, (f.ux_min(), f.uy_min(), f.ux_max(), f.uy_max())) {

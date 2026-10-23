@@ -1,9 +1,7 @@
-// Derived from ROOT 6.30 core/base/src/TColor.cxx (LGPL-2.1-or-later);
-// translated to Rust and modified for hepfig, 2026. See NOTICE.
-
-//! ROOT's colour indices (`TColor::InitializeColors` and `CreateColorWheel`, ROOT 6.30): the classic table 0-50,
-//! the "pretty" hues 51-99, and the colour wheel (`kRed+2`, `kOrange-3`, ...), as `Float_t` components the way
-//! TColor keeps them.
+//! Numbered colours: the classic table 0-50, the hues 51-99 and the colour wheel (`kRed+2`, `kOrange-3`, ...).
+//!
+//! The tables below are data: ROOT's colour values, kept so that colour indices give the colours ROOT users know
+//! (see NOTICE). The lookup is to be rewritten from the behaviour brief `colour.md`.
 
 use super::canvas::Color;
 
@@ -22,12 +20,8 @@ pub const K_AZURE: i32 = 860;
 pub const K_VIOLET: i32 = 880;
 pub const K_PINK: i32 = 900;
 
-fn f(v: f64) -> f64 {
-    v as f32 as f64
-}
-
-/// ROOT's colours 0-50 (`TColor::InitializeColors`, TColor.cxx).
-const CLASSIC: [(i32, f64, f64, f64); 51] = [
+/// ROOT's colours 0-50: (index, red, green, blue).
+pub const CLASSIC: [(i32, f64, f64, f64); 51] = [
     (0, 1.0, 1.0, 1.0),
     (1, 0.0, 0.0, 0.0),
     (2, 1.0, 0.0, 0.0),
@@ -81,39 +75,8 @@ const CLASSIC: [(i32, f64, f64, f64); 51] = [
     (50, 0.83, 0.35, 0.33),
 ];
 
-fn hls_to_rgb(hue: f32, light: f32, satur: f32) -> (f32, f32, f32) {
-    let one = |rn1: f32, rn2: f32, huei: f32| -> f32 {
-        let mut hue = huei;
-        if hue > 360.0 {
-            hue -= 360.0;
-        }
-        if hue < 0.0 {
-            hue += 360.0;
-        }
-        if hue < 60.0 {
-            return rn1 + (rn2 - rn1) * hue / 60.0;
-        }
-        if hue < 180.0 {
-            return rn2;
-        }
-        if hue < 240.0 {
-            return rn1 + (rn2 - rn1) * (240.0 - hue) / 60.0;
-        }
-        rn1
-    };
-    let rh = if hue > 0.0 { hue.min(360.0) } else { 0.0 };
-    let rl = if light > 0.0 { light.min(1.0) } else { 0.0 };
-    let rs = if satur > 0.0 { satur.min(1.0) } else { 0.0 };
-    let rm2 = if rl <= 0.5 { rl * (1.0 + rs) } else { rl + rs - rl * rs };
-    let rm1 = 2.0 * rl - rm2;
-    if rs == 0.0 {
-        return (rl, rl, rl);
-    }
-    (one(rm1, rm2, rh + 120.0), one(rm1, rm2, rh), one(rm1, rm2, rh - 120.0))
-}
-
-/// The colour wheel's byte tables (`TColor::CreateColorWheel`, TColor.cxx), circles then rectangles.
-const CIRCLES: [(i32, [u8; 45]); 6] = [
+/// The colour wheel, as bytes (r, g, b per colour): the six "circle" hues, colours base-10 .. base+4.
+pub const CIRCLES: [(i32, [u8; 45]); 6] = [
     (
         K_MAGENTA,
         [
@@ -158,7 +121,8 @@ const CIRCLES: [(i32, [u8; 45]); 6] = [
     ),
 ];
 
-const RECTANGLES: [(i32, [u8; 60]); 6] = [
+/// The six "rectangle" hues of the colour wheel, colours base-9 .. base+10.
+pub const RECTANGLES: [(i32, [u8; 60]); 6] = [
     (
         K_PINK,
         [
@@ -209,31 +173,10 @@ const RECTANGLES: [(i32, [u8; 60]); 6] = [
     ),
 ];
 
-/// The colour of ROOT colour index `i`, if ROOT defines it at start-up.
+/// The colour of colour index `i`, if it is defined. Brief: colour.md, "Numbered colours".
 pub fn root(i: i32) -> Option<Color> {
-    if let Some(&(_, r, g, b)) = CLASSIC.iter().find(|c| c.0 == i) {
-        return Some(Color(f(r), f(g), f(b)));
-    }
-    if (51..=99).contains(&i) {
-        let hue = 280.0f32 - (i - 50) as f32 * (280.0f32 / 50.0);
-        let (r, g, b) = hls_to_rgb(hue, 0.5, 1.0);
-        return Some(Color(r as f64, g as f64, b as f64));
-    }
-    for (base, rgb) in &CIRCLES {
-        let n = i - base + 10;
-        if (0..15).contains(&n) {
-            let k = 3 * n as usize;
-            return Some(Color(rgb[k] as f64 / 255.0, rgb[k + 1] as f64 / 255.0, rgb[k + 2] as f64 / 255.0));
-        }
-    }
-    for (base, rgb) in &RECTANGLES {
-        let n = i - base + 9;
-        if (0..20).contains(&n) {
-            let k = 3 * n as usize;
-            return Some(Color(rgb[k] as f64 / 255.0, rgb[k + 1] as f64 / 255.0, rgb[k + 2] as f64 / 255.0));
-        }
-    }
-    None
+    let _ = i;
+    todo!("colour.md: Numbered colours")
 }
 
 #[cfg(test)]

@@ -1,13 +1,9 @@
-// The colour levels and the palette are derived from ROOT 6.30 hist/histpainter/src/THistPainter.cxx,
-// hist/histpainter/src/TPaletteAxis.cxx and hist/hist/src/TH1.cxx (LGPL-2.1-or-later);
-// translated to Rust and modified for hepfig, 2026. See NOTICE.
-
 //! The 2D yield tables of CascadesCombine's `PlotYields.x` (60032a6), as ROOT 6.30 draws a `TH2D` with option
 //! `COLZ`.
 //!
 //! - a 1200x700 canvas, margins left and right 0.13, bottom 0.17, top 0.06, grid in x and y;
-//! - one cell per (bin, process), coloured with ROOT's default palette (kBird, 20 levels), logarithmic for the
-//!   yield, raw and effective tables; empty cells (and, on a log scale, cells below the scale) left white;
+//! - one cell per (bin, process), coloured with the kBird palette in 20 levels, logarithmic for the yield, raw and
+//!   effective tables; empty cells (and, on a log scale, cells below the scale) left white;
 //! - every cell's value in red, `%.2g` below 1 and `%.3g` above (values under 1e-5 shown as 0 except in the yield
 //!   and raw tables), size 0.04 less 0.0016 per bin beyond 10;
 //! - Z_bi: the colour scale spans the signal Z_bi values only, and the "Total Bkg" row is covered by white boxes
@@ -17,8 +13,7 @@
 //! - the palette on the right with the table's title, and "#bf{CMS} Preliminary" at (0.13, 0.947).
 
 use crate::cutflow::{Kind, Mode, Table};
-use crate::render::axis::{self, format_g, Side, VerticalAxis};
-use crate::render::palette::level_color;
+use crate::render::axis::{self, format_g};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
 use super::{dotted, pix, thin, Ku, H, PT, W};
@@ -27,8 +22,6 @@ const LEFT: f64 = 0.13;
 const RIGHT: f64 = 0.13;
 const BOTTOM: f64 = 0.17;
 const TOP: f64 = 0.06;
-/// Contour levels (`gStyle->GetNumberContours()`).
-const NDIVZ: i32 = 20;
 /// ROOT's PDF draws every filled box with a 0.4 pt outline of its own colour.
 const BOX_LINE_PT: f64 = 0.4;
 
@@ -72,62 +65,13 @@ pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
     let ux = |u: f64| x0 + (u - 0.5) / nx as f64 * (x1 - x0);
     let uy = |v: f64| bottom - (v - 0.5) / ny as f64 * (bottom - top);
     let black = thin(Color::BLACK);
-    let log = t.mode.log();
-
-    // ---- the colour scale, as THistPainter and TH2::GetMinimum/GetMaximum give it
-    let values = || t.rows.iter().flat_map(|r| r.values.iter().copied());
-    let cmin = values().fold(f64::MAX, f64::min);
-    let cmax = values().fold(f64::MIN, f64::max);
-    let (mut hmin, hmax) = match t.z_range {
-        Some((lo, hi)) => (lo, hi),
-        None => (cmin, cmax),
-    };
-    if log && t.z_range.is_none() && cmin <= 0.0 && cmin < cmax && cmax > 0.0 {
-        hmin = (0.001 * cmax).min(1.0); // PaintInitH stores this minimum
-    }
-    // PaintColorLevels
-    let (mut zmin, mut zmax) = (hmin, hmax);
-    if zmax - zmin <= 0.0 {
-        zmax += 0.1 * zmax.abs();
-        zmin -= 0.1 * zmin.abs();
-    }
-    let paint_cells = !log || zmin > 0.0;
-    if log && paint_cells {
-        zmin = zmin.log10();
-        zmax = zmax.log10();
-    }
-    let scale = if zmax - zmin != 0.0 { NDIVZ as f64 / (zmax - zmin) } else { 1.0 };
 
     let mut c = Canvas::new(W, H, PT);
     c.set_page((W * PT).ceil(), (H * PT).ceil());
     cell(&mut c, x0, top, x1, bottom, Color::WHITE);
     c.rect(x0, top, x1 - x0, bottom - top, None, Some(&black));
 
-    if paint_cells {
-        for (iy, row) in t.rows.iter().enumerate() {
-            for (ix, &v) in row.values.iter().enumerate() {
-                if v == 0.0 && (zmin >= 0.0 || log) {
-                    continue;
-                }
-                let z = if log {
-                    if v > 0.0 {
-                        v.log10()
-                    } else {
-                        zmin
-                    }
-                } else {
-                    v
-                };
-                if z < zmin {
-                    continue;
-                }
-                let level = (0.01 + (z - zmin) * scale) as i32;
-                let (xl, xh) = (ux(ix as f64 + 0.5), ux(ix as f64 + 1.5));
-                let (yl, yh) = (uy(iy as f64 + 0.5), uy(iy as f64 + 1.5));
-                cell(&mut c, xl, yh, xh, yl, level_color(level, NDIVZ));
-            }
-        }
-    }
+    paint_cells(&mut c, t, (x0, x1, top, bottom));
 
     // ---- x axis: bin names, then a tick and a grid line at every bin edge
     c.line(x0, bottom, x1, bottom, &black);
@@ -175,78 +119,9 @@ pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
         }
     }
 
-    // ---- the palette (TPaletteAxis) and its axis
+    // ---- the colour bar and its axis
     let (px0, px1) = (x1 + 0.1 * 0.05 * W, x1 + 0.05 * W);
-    let (mut wmin, mut wmax) = (hmin, hmax);
-    let (mut wlmin, mut wlmax) = (wmin, wmax);
-    if wlmax - wlmin <= 0.0 {
-        let mz = if wlmin * 0.1 == 0.0 { 0.1 } else { wlmin * 0.1 };
-        wlmin -= mz;
-        wlmax += mz;
-        wmin = wlmin;
-        wmax = wlmax;
-    }
-    if log {
-        if wmin <= 0.0 && wmax > 0.0 {
-            wmin = (0.001 * wmax).min(1.0);
-        }
-        wlmin = wmin.log10();
-        wlmax = wmax.log10();
-    }
-    // the contour levels (TH1::SetContour)
-    let (mut cl, mut ch) = (hmin, hmax);
-    if cl == ch && cl != 0.0 {
-        ch += 0.01 * ch.abs();
-        cl -= 0.01 * cl.abs();
-    }
-    if log {
-        if cl <= 0.0 {
-            cl = 0.001 * ch;
-        }
-        cl = cl.log10();
-        ch = ch.log10();
-    }
-    let dzc = (ch - cl) / NDIVZ as f64;
-    let ws = wlmax - wlmin;
-    let pscale = NDIVZ as f64 / ws;
-    let py = |w: f64| bottom - (w - wlmin) / ws * (bottom - top);
-    if ws > 0.0 && ws.is_finite() {
-        for i in 0..NDIVZ {
-            let w1 = (cl + dzc * i as f64).max(wlmin);
-            let w2 = if i < NDIVZ - 1 { cl + dzc * (i + 1) as f64 } else { wlmax };
-            if w2 <= wlmin {
-                continue;
-            }
-            let level = (0.01 + (w1 - wlmin) * pscale) as i32;
-            cell(&mut c, px0, py(w2), px1, py(w1), level_color(level, NDIVZ));
-        }
-        let (aw0, aw1) = if log { (10f64.powf(wlmin), 10f64.powf(wlmax)) } else { (wmin, wmax) };
-        let mut div = if log { axis::log(aw0, aw1, 10, (bottom - top) / H) } else { axis::linear(aw0, aw1, 10) };
-        // TPaletteAxis hands TGaxis its ends after an NDC round trip, which mostly leaves a sliver of axis above a
-        // last label that sits on the top; TGaxis then draws that tick a second time (on itself)
-        if !log && div.labels.last().is_some_and(|l| (l.at - 1.0).abs() < 1e-9) {
-            div.ticks.push(axis::Tick { at: 1.0, rank: 0 });
-        }
-        VerticalAxis {
-            x: px1,
-            bottom,
-            top,
-            canvas: (W, H),
-            side: Side::Right,
-            divisions: &div,
-            log,
-            tick_size: 0.03,
-            label_size: 0.03,
-            label_offset: 0.005,
-            font: 42,
-            grid_to: None,
-        }
-        .draw(&mut c, &pad, &black, &dotted());
-        if div.exponent != 0 {
-            let x = px1 + 0.005 * W;
-            Latex::new(&format!("#times10^{{{}}}", div.exponent), pix(x), pix(top - 0.1 * 0.03 * H), 0.03, 42, 11).draw(&mut c, &pad);
-        }
-    }
+    paint_palette(&mut c, &pad, t, (px0, px1), (top, bottom));
     let title = z_title(t.mode, lumi);
     Latex::new(&title, pix(px1 + 1.6 * 0.03 * 1.03 * W), pix(0.5 * (top + bottom)), 0.03, 42, 22).angle(90.0).draw(&mut c, &pad);
 
@@ -272,4 +147,20 @@ pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
 
     Latex::new("#bf{CMS} Preliminary", pix(0.13 * W), pix((1.0 - 0.947) * H), 0.04, 42, 11).draw(&mut c, &pad);
     Ok(c)
+}
+
+/// The cells' colours: the table's colour scale (`t.z_range`, else its smallest and largest value; logarithmic for
+/// `t.mode.log()`) in 20 levels of the kBird palette, each cell a box drawn with [`cell`]; `frame` is (x0, x1, top,
+/// bottom) in canvas pixels. Brief: colour.md, "2D tables".
+fn paint_cells(c: &mut Canvas, t: &Table, frame: (f64, f64, f64, f64)) {
+    let _ = (c, t, frame);
+    todo!("colour.md: 2D tables")
+}
+
+/// The colour bar right of the frame: boxes from `x` = (left, right) over the frame's height `y` = (top, bottom),
+/// its axis (labels on the right, size 0.03) and, on a linear scale, the power of ten of its labels. Brief:
+/// colour.md, "The colour bar" and "2D tables".
+fn paint_palette(c: &mut Canvas, pad: &Pad, t: &Table, x: (f64, f64), y: (f64, f64)) {
+    let _ = (c, pad, t, x, y);
+    todo!("colour.md: The colour bar")
 }
