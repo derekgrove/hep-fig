@@ -2,9 +2,10 @@
 name = "hepfig"
 version = "0.1.0"
 edition = "2021"
-description = "Publication figures for HEP fits without ROOT: CascadesCombine-style stack plots, significance plots and 2D yield tables, from CascadesCombine runs, Combine files, cardfit or cascades_yields outputs"
+description = "Publication figures for HEP fits without ROOT: CascadesCombine-style stack, significance, 2D yield, impacts, limit and z-score figures, from CascadesCombine runs, Combine files, cardfit or cascades_yields outputs"
 license = "MIT AND OFL-1.1 AND LPPL-1.3c"
 readme = "README.md"
+repository = "https://gitlab.cern.ch/dgrove/hepfig"
 
 [[bin]]
 name = "hepfig"
@@ -19,6 +20,7 @@ resvg = { version = "0.45", default-features = false, features = ["text"] }
 svg2pdf = { version = "0.13", default-features = false, features = ["text"] }
 ttf-parser = "0.25"
 pdf-writer = "0.12"
+robust = "1.2"
 
 [profile.release]
 opt-level = 3

@@ -19,6 +19,7 @@ mod cutflow2d;
 mod impacts;
 mod limits;
 mod significance;
+mod xsec;
 mod zscore;
 
 use std::cell::RefCell;

@@ -91,7 +91,7 @@ pub fn save(figures: &[Figure], out: &Path, o: &Output, what: &str) -> Result<Ve
     }
     let mut written = Vec::new();
     for f in figures {
-        let path = if single { out.to_path_buf() } else { out.join(&f.name).with_extension(&o.format) };
+        let path = if single { out.to_path_buf() } else { out.join(format!("{}.{}", f.name.display(), o.format)) };
         let files = save_pages(&f.pages, &path, o.dpi)?;
         for p in &files {
             say_line!("{}", p.display());

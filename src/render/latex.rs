@@ -144,10 +144,12 @@ impl<'a> Layout<'a> {
                 let mut n = 0i32;
                 let mut same = true;
                 for i in deb..b.len() - fin {
-                    if b[i] == b'{' {
+                    // "@{" and "@}" (CheckLatexSyntax's marks for braces outside an operator) do not count
+                    let marked = i > 0 && b[i - 1] == b'@';
+                    if b[i] == b'{' && !marked {
                         n += 1;
                     }
-                    if b[i] == b'}' {
+                    if b[i] == b'}' && !marked {
                         n -= 1;
                     }
                     if n == 0 && i + 2 < b.len() - fin {
@@ -186,10 +188,13 @@ impl<'a> Layout<'a> {
         let mut spec_len = 0usize;
         let mut i = 0usize;
         while i < length {
+            let marked = i > 0 && b[i - 1] == b'@';
             match b[i] {
-                b'{' => braces += 1,
+                b'{' if !marked => braces += 1,
                 b'}' => {
-                    braces -= 1;
+                    if !marked {
+                        braces -= 1;
+                    }
                     if braces == 0 {
                         if i + 1 < length && b[i + 1] == b'{' && op_curly_curly == -1 {
                             op_curly_curly = i as i64;
@@ -554,12 +559,95 @@ impl<'a> Layout<'a> {
             self.italic = !self.italic;
             return fs;
         }
-        // a plain string
+        // a plain string (without the "@" marks before braces and brackets)
+        let plain = unmark(text);
         if show {
-            self.items.push(Item::Text { x, y, text: text.to_string(), font: spec.font, size: spec.size, turn: 0.0, color: spec.color });
+            self.items.push(Item::Text { x, y, text: plain.clone(), font: spec.font, size: spec.size, turn: 0.0, color: spec.color });
         }
-        self.plain(spec, text)
+        self.plain(spec, &plain)
     }
+}
+
+/// `TLatex::Analyse` on a plain string: an "@" before a brace or bracket is dropped.
+fn unmark(text: &str) -> String {
+    if !text.contains('@') {
+        return text.to_string();
+    }
+    let c: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, &ch) in c.iter().enumerate() {
+        if ch == '@' && matches!(c.get(i + 1), Some('{' | '}' | '[' | ']')) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// `TLatex::CheckLatexSyntax`'s rewrite: every brace or bracket that does not belong to an operator (`^{`, `_{`,
+/// `#bf{`, `#frac{..}{..}`, `#color[..]{..}`, ...) and every unmatched `}` gets an "@" in front, which the layout
+/// then ignores (e.g. `#~{#chi}` lays out as "#~{", a chi and "}").
+fn check_syntax(text: &str) -> String {
+    const KW1: [&str; 24] = [
+        "{}^{", "{}_{", "^{", "_{", "#scale{", "#color{", "#font{", "#sqrt{", "#[]{", "#{}{", "#||{", "#bar{", "#vec{", "#dot{",
+        "#hat{", "#ddot{", "#acute{", "#grave{", "#check{", "#tilde{", "#slash{", "#bf{", "#it{", "#mbox{",
+    ];
+    const KW1B: [&str; 20] = [
+        "\\scale{", "\\color{", "\\font{", "\\sqrt{", "\\[]{", "\\{}{", "\\||{", "#(){", "\\(){", "\\bar{", "\\vec{", "\\dot{",
+        "\\hat{", "\\ddot{", "\\acute{", "\\grave{", "\\check{", "\\bf{", "\\it{", "\\mbox{",
+    ];
+    const KW2: [&str; 12] =
+        ["#scale[", "#color[", "#font[", "#sqrt[", "#kern[", "#lower[", "\\scale[", "\\color[", "\\font[", "\\sqrt[", "\\kern[", "\\lower["];
+    const KW3: [&str; 4] = ["#frac{", "\\frac{", "#splitline{", "\\splitline{"];
+    if !text.contains(['{', '}', '[', ']']) {
+        return text.to_string();
+    }
+    let mut t: Vec<u8> = text.as_bytes().to_vec();
+    let (mut curly, mut frac, mut square) = (0i32, 0i32, 0i32);
+    let mut i = 0usize;
+    while i < t.len() {
+        let rest = &t[i..];
+        if let Some(k) = KW1.iter().chain(KW1B.iter()).find(|k| rest.starts_with(k.as_bytes())) {
+            i += k.len();
+            curly += 1;
+            continue;
+        }
+        if let Some(k) = KW2.iter().find(|k| rest.starts_with(k.as_bytes())) {
+            i += k.len();
+            square += 1;
+            continue;
+        }
+        if let Some(k) = KW3.iter().find(|k| rest.starts_with(k.as_bytes())) {
+            i += k.len();
+            frac += 1;
+            curly += 1;
+            continue;
+        }
+        if rest.starts_with(b"}{") && frac > 0 {
+            frac -= 1;
+            i += 2;
+        } else if rest.starts_with(b"]{") && square > 0 {
+            i += 2;
+            curly += 1;
+            square -= 1;
+        } else if rest.starts_with(b"@{") || rest.starts_with(b"@}") || rest.starts_with(b"@[") || rest.starts_with(b"@]") {
+            i += 2;
+        } else if matches!(t[i], b']' | b'[' | b'{') {
+            t.insert(i, b'@');
+            i += 2;
+        } else if t[i] == b'}' {
+            if curly > 0 {
+                curly -= 1;
+                i += 1;
+            } else {
+                t.insert(i, b'@');
+                i += 2;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(t).unwrap_or_else(|_| text.to_string())
 }
 
 /// A TLatex: text, position (canvas pixels, y down), alignment (ROOT's 11..33), angle, size (fraction of the
@@ -594,7 +682,7 @@ impl<'a> Latex<'a> {
     /// The formula's extent in pixels.
     pub fn size(&self, pad: &Pad) -> FormSize {
         let mut l = Layout { pad, origin_size: self.size, italic: false, items: Vec::new() };
-        l.analyse(0.0, 0.0, Spec { size: self.size, font: self.font, color: None }, self.text, false)
+        l.analyse(0.0, 0.0, Spec { size: self.size, font: self.font, color: None }, &check_syntax(self.text), false)
     }
 
     /// Paint the formula, as `TLatex::PaintLatex` does.
@@ -604,7 +692,8 @@ impl<'a> Latex<'a> {
         }
         let spec = Spec { size: self.size, font: self.font, color: None };
         let mut l = Layout { pad, origin_size: self.size, italic: false, items: Vec::new() };
-        let fs = l.analyse(0.0, 0.0, spec, self.text, false);
+        let marked = check_syntax(self.text);
+        let fs = l.analyse(0.0, 0.0, spec, &marked, false);
         let (x0, y0) = (self.x.round(), self.y.round());
         let (mut x, mut y) = (x0, y0);
         match self.align % 10 {
@@ -618,7 +707,7 @@ impl<'a> Latex<'a> {
             3 => x -= fs.width,
             _ => {}
         }
-        l.analyse(x, y, spec, self.text, true);
+        l.analyse(x, y, spec, &marked, true);
         // TLatex: angle = kPI*fAngle/180, in that order
         let rad = std::f64::consts::PI * self.angle / 180.0;
         let (s, c) = (rad.sin(), rad.cos());
@@ -693,6 +782,30 @@ mod tests {
         assert!((y("T") - 31.0).abs() <= 2.0, "{texts:?}"); // ROOT lays out with hinted FreeSans: within 2 px
         assert!((y("ISR") - 10.6).abs() <= 2.0, "{texts:?}");
         assert_eq!(y(" > 350"), 20.0);
+    }
+
+    #[test]
+    fn marks_stray_braces_like_checklatexsyntax() {
+        // braces outside an operator get an "@" (and an unmatched "}" too); operators' braces do not
+        assert_eq!(check_syntax("m_{#~{#chi}^{0}_{1}} [GeV]"), "m_{#~@{#chi}^{0}_{1}@} @[GeV@]");
+        assert_eq!(check_syntax("#frac{a}{b} #color[4]{x}"), "#frac{a}{b} #color[4]{x}");
+        assert_eq!(check_syntax("p_{T}^{ISR}"), "p_{T}^{ISR}");
+        assert_eq!(unmark("@} @[GeV@]"), "} [GeV]");
+        // the layout ROOT gives: "#~{" then a chi in the subscript, "}" back on the baseline
+        let p = pad();
+        let mut l = Layout { pad: &p, origin_size: 0.05, italic: false, items: Vec::new() };
+        l.analyse(0.0, 0.0, Spec { size: 0.05, font: 42, color: None }, &check_syntax("m_{#~{#chi}^{0}_{1}} [GeV]"), true);
+        let texts: Vec<String> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        for t in ["#~{", "χ", "}", " [GeV]", "m", "0", "1"] {
+            assert!(texts.contains(&t.to_string()), "{t} in {texts:?}");
+        }
     }
 
     #[test]

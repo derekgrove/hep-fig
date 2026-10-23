@@ -315,6 +315,7 @@ dependencies = [
  "hep-root",
  "pdf-writer",
  "resvg",
+ "robust",
  "serde_json",
  "svg2pdf",
  "toml",
@@ -547,6 +548,12 @@ checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "robust"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
 
 [[package]]
 name = "roxmltree"

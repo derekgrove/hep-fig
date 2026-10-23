@@ -7,6 +7,10 @@ Fit figures without ROOT, in CascadesCombine's look, from CascadesCombine's file
 | `hepfig stack` | pre/post-fit stack plots, one per channel group | `PlotFitDiagnostics.x` | `fitDiagnostics.Test.root`, or cardfit's `diagnostics.json` |
 | `hepfig significance` | expected significance per signal | `PlotSignificances.x` (`Significance.pdf`) | a run's `Significance_datacards.txt`, cardfit's `significance --json`, or cascades_yields' `significance_full.json` / `SIGNIFICANCE.md` |
 | `hepfig cutflow2d` | 2D yield tables (yield, raw, effective, Zbi, S/sqrt(B), S/B) per channel group | `PlotYields.x` (`<group>_Cutflow2D_<table>.pdf`) | a run's `flattened.json`, or cascades_yields' `yields_<Run>.json` |
+| `hepfig impacts` | nuisance pulls and impacts, pages of 30 parameters | Combine's `plotImpacts.py` as `launchImpacts.sh` runs it (`impacts.pdf`) | combineTool's `impacts.json`, or cardfit's `impacts` output |
+| `hepfig impacts --style custom` | post-fit scale factors per nuisance group | `macro/plotImpacts.py` via `macro/run_plotImpacts.py` (`<group>.pdf`) | the same `impacts.json` and the datacard |
+| `hepfig limits` | cross-section limit planes with expected ±1σ contours | `macro/PlotLimitJSON.C` (`can_MC`, `can_dM`) | CollectLimits' `datacards_Limits.json`, or cardfit's `limits --json` |
+| `hepfig zscore` | post-fit z-score distributions with a Gaussian and pulls | `macro/PlotZscore.C` (`<histogram>.pdf`) | Zscore.x's `Analysis.root` |
 
 ROOT files are read with [hep-root](https://crates.io/crates/hep-root); no ROOT install. One command serves both
 kinds of input, so a CascadesCombine run and our tools give figures you can lay side by side.
@@ -54,7 +58,8 @@ Which groups have channels:
 hepfig stack run_X --list
 ```
 
-All options: `hepfig --help`, `hepfig significance --help`, `hepfig cutflow2d --help`.
+All options: `hepfig --help`, `hepfig significance --help`, `hepfig cutflow2d --help`, `hepfig impacts --help`,
+`hepfig limits --help`, `hepfig zscore --help`.
 
 | option | meaning |
 |---|---|
@@ -147,6 +152,77 @@ otherwise. With data in the input the signals are dropped and there is no Zbi ta
 Numbers are printed as the framework prints them: `%.2g` below 1, `%.3g` above, values under 1e-5 shown as 0
 except in the yield and raw tables (so negative Z_bi values show as 0).
 
+## `hepfig impacts`
+
+Combine's impacts plot (`plotImpacts.py`, Combine v10.3.1), which is where CascadesCombine's pulls are shown, as
+`launchImpacts.sh` makes it (`--sort impact -o impacts`), from combineTool's `impacts.json` or cardfit's (`cardfit
+impacts`, the same layout); one multi-page `impacts.pdf`:
+
+```
+hepfig impacts runs/run_X/datacards/SMS_TChiWZ_Run2_SMS_50000_45000/impacts.json --out impacts.pdf
+```
+
+Each page holds 30 parameters, ordered by their impact on the POI: the fit (θ̂-θ_I)/σ_I with its error bar, the pull
+(θ̂-θ_I)/sqrt(σ_I²-σ²) as a blue × (none where the post-fit error exceeds the pre-fit one), the ±1σ impacts on r̂ as
+red and blue bars, alternating grey rows with their numbers, "CMS Internal" and r̂ with its PDG-rounded errors.
+Unconstrained parameters show their fitted value in the row instead of a point, their names in Combine's colour for
+the type. plotImpacts.py's options: `--sort impact|constraint|pull`, `--per-page N`, `--poi NAME`, `--cms-label TEXT`,
+`--translate FILE` (JSON of display names), `--relative`, `--blind`. PNG and SVG give one file per page
+(`impacts_page0.png`, ...). A run directory draws every `datacards/*/impacts.json`, each in `<out>/<mass point>/`.
+
+CascadesCombine's own impacts macro (`macro/plotImpacts.py` as `macro/run_plotImpacts.py` runs it): one figure per
+nuisance group (Btag, PTISR, LepCat, LepID, tnp, scale_rateParams, all_name, all_impact), each `<group>.pdf`:
+
+```
+hepfig impacts runs/run_X/datacards/SMS_TChiWZ_Run2_SMS_50000_45000/impacts.json --style custom --out plots
+```
+
+It reproduces the macro, quirks included: Gaussian parameters with an lnN line are shown as scale factors k^θ, with k
+the value on the datacard line farthest from 1 (so a parameter whose line has one large kappa, e.g. JES at 2924, gets
+a scale factor of 81 and stretches the y axis of the all_* figures); the labels are the macro's TLatex names, cut to
+42 characters + "..." beyond 45; the raw names are written in a column at the left edge when any label is shorter
+than its name; the canvas grows with the number of parameters. The datacard is `<mass point>.txt` next to
+`impacts.json`, as `run_plotImpacts.py` finds it, or `--datacard FILE`; without one every point is a pull (the
+macro's `--no-absolute`, also `--pulls`). `--group NAME` (repeatable, wildcards) draws only some groups.
+
+## `hepfig limits`
+
+The limit planes of CascadesCombine's `macro/PlotLimitJSON.C` (TChiWZ, expected contours, as `launchCollectLimits.sh`
+runs it): `<name>_can_MC` (LSP mass against parent mass) and `<name>_can_dM` (mass splitting against parent mass),
+the 95% CL cross-section limit (r x the wino C1N2 cross section, fb) as a kViridis colour map on a log scale, with
+the expected and ±1σ contours drawn as smooth curves. From CollectLimits' `datacards_Limits.json`, cardfit's
+`limits --json` (keyed by signal name), or a run directory (its `datacards_Limits.json`):
+
+```
+hepfig limits runs/run_X/datacards_Limits.json --out plots
+hepfig limits cardfit_out/limits.json --format png --out plots
+```
+
+The planes are interpolated as ROOT's TGraph2D does: Delaunay triangles on exact predicates, with ROOT's choice of
+diagonal in the cells of a regular grid (where either diagonal is Delaunay), and the plane through each triangle
+(`src/render/delaunay.rs`, a clean-room implementation checked against the previous ROOT-derived one by
+`tests/delaunay_oracle.rs`). The macro's own steps are kept: gap filling, the parent-mass axis from 0 (its minimum is
+never set), can_dM coloured by the observed limits but contoured by the expected ones, can_dM's 100-500 x 3-150 range,
+colour 7043 (undefined in ROOT, so white) for can_MC's contours. Points all on one line (e.g. a single parent mass, as
+in most real runs) give ROOT's empty frame.
+
+## `hepfig zscore`
+
+From Zscore.x's `Analysis.root` (or the `datacards/<mass point>/` directory or run directory holding it), one figure
+per histogram, `<histogram>.pdf`, as CascadesCombine's `macro/PlotZscore.C` draws them:
+
+```
+hepfig zscore runs/run_X/datacards/SMS_TChiWZ_Run2_SMS_50000_45000/Analysis.root --out plots
+hepfig zscore runs/run_X/datacards/SMS_TChiWZ_Run2_SMS_50000_45000 --hist histz --out histz.pdf
+```
+
+Each figure: the histogram as points with error bars, zoomed to ±0.5 ceil(2 max |centre of a filled bin|); over it
+the Gaussian with the histogram's mean and standard deviation (its stored statistics), scaled to its integral, the
+legend giving μ and σ with their errors as `%.3f`; below, (data - model)/error per bin from -5 to 5. `--list` shows
+the histograms, `--hist NAME` (repeatable, wildcards) picks some. The macro's quirks are kept: a zoom reaching past
+the axis keeps the overflow (underflow) bin, which is drawn and sets the y scale (histzdl, histzdu); an empty
+histogram gives ROOT's page (y from 0 to 1, "0.000 ± 0.000", a lower pad with no width).
+
 ## Groups: YAML or TOML
 
 The FDpattern YAML is read as it is. The same thing in TOML (one `[[group]]` per figure, `[[merge]]` rules for the
@@ -203,9 +279,11 @@ color = "#6FB87F"
 
 Labels use ROOT's `#` syntax (`#mu`, `#pm`, `^{}`, `_{}`, `#frac{}{}`, `#bf{}`, `#it{}`).
 
-The style is one directory, `src/styles/ku/` (`mod.rs` stack plots, `significance.rs`, `cutflow2d.rs`). Removing it
-means deleting that directory and its line in `src/styles/mod.rs`; inputs, groups, tables and the drawing engine
-(ROOT's text layout, axes and palette in `src/render/`) do not depend on it.
+The style is one directory, `src/styles/ku/` (`mod.rs` stack plots, `significance.rs`, `cutflow2d.rs`, `impacts.rs`
+the custom impacts macro, `limits.rs` and `xsec.rs` PlotLimitJSON, `zscore.rs` PlotZscore). Removing it means
+deleting that directory and its line in `src/styles/mod.rs`; inputs, groups, tables and the drawing engine (ROOT's
+text layout, axes, palettes, graphs and legends in `src/render/`) do not depend on it. Combine's own impacts plot is
+the `combine` style, `src/styles/combine/`, the default of `hepfig impacts`.
 
 ## How closely the figures match
 
@@ -215,7 +293,16 @@ size and angle; each filled box: colour and geometry; each line) and as images:
 - significance: 23 runs, all texts and lines identical;
 - cutflow2d: 1074 tables (31 runs, all six kinds), all 350,815 texts identical (every printed number, label and
   title), all coloured cells and palette boxes identical; 29 tables differ by one axis tick drawn twice on itself;
-- stack: 44 figures, every text within 0.12 px of ROOT's position (two thirds exactly on it).
+- stack: 44 figures, every text within 0.12 px of ROOT's position (two thirds exactly on it);
+- impacts (Combine): both pages of the reference, all 191 texts on ROOT's anchor, all 655 lines, 141 boxes and 47
+  markers identical;
+- impacts (custom): the 8 group figures and the pull-mode page, all 771 texts on ROOT's anchor, all 1480 lines and
+  175 markers identical;
+- limits: both canvases of the 87-point grid and of the empty 17-point file, every colour cell (111,568 and 55,422)
+  and line identical, contour points within 0.0014 px, all texts on ROOT's anchor;
+- zscore: all 27 histograms of the reference file, every text, line and marker identical.
+
+The new figures' Symbol glyphs (Greek, ±, minus) sit up to 0.6 px from ROOT's anchor, by design (below).
 
 Text sits where ROOT puts it because hepfig lays text out with the metrics of ROOT's own font files (FreeSans,
 FreeSerif, symbol.ttf from ROOT 6.30: advances, control boxes, its rule for trailing blanks) in FreeType's
@@ -243,6 +330,13 @@ fixed-point arithmetic, and anchors it on the whole pixel ROOT truncates to.
   (linear propagation) and the post-fit numbers are cardfit's own fit, which can be a different minimum than
   Combine's; the band and post-fit stacks then differ in the numbers, not in the look.
 - Only the layout with data (all FitDiagnostics plots have data) is drawn.
+- Impacts: the reference impacts.json is cardfit's, which labels rate parameters Gaussian; the Unconstrained branch
+  (value text in the row, colour 39, the types legend) is drawn as plotImpacts.py does but has no reference. The
+  `--checkboxes`, `--color-groups` and `--summary` pages of plotImpacts.py are not drawn.
+- Limits: TChiWZ only (what launchCollectLimits.sh runs); the decay-chain texts the macro draws with TMathText do not
+  appear in ROOT's PDFs and are not drawn.
+- Zscore: on an empty histogram's page hepfig keeps the lower y title's fraction bar ROOT clips (it lies off the
+  page, so it does not show).
 
 ## Layout of the code
 
@@ -256,16 +350,21 @@ fixed-point arithmetic, and anchors it on the whole pixel ROOT truncates to.
 | `src/significance.rs` | significance inputs: `Significance_datacards.txt`, cardfit / cascades_yields JSON, SIGNIFICANCE.md |
 | `src/cutflow.rs` | per-bin yields (`flattened.json` layout), groups and merges, the six tables |
 | `src/stats.rs` | incomplete beta, normal quantile, Z_bi (ROOT's edge cases) |
-| `src/styles/ku/` | the KU look: layouts of the three figures, channel order, brackets, header, process table |
-| `src/render/` | SVG canvas saved as PDF (svg2pdf) / PNG (resvg) / SVG, fonts, ROOT TLatex layout, ROOT axes (TGaxis), kBird palette |
+| `src/impacts.rs` | combineTool `impacts.json`, plotImpacts.py's pulls, ranking and PDG rounding |
+| `src/limits.rs` | CollectLimits / cardfit limits JSON, mass decoding |
+| `src/zscore.rs` | `Analysis.root` histograms with their stored statistics (TH1 reader on hep-root) |
+| `src/cmd/` | the `impacts`, `limits` and `zscore` subcommands, multi-page saving |
+| `src/styles/ku/` | the KU look: layouts of CascadesCombine's figures, channel order, brackets, header, process table, cross sections |
+| `src/styles/combine/` | Combine's plotImpacts.py look |
+| `src/render/` | SVG canvas saved as PDF (svg2pdf, multi-page with pdf-writer) / PNG (resvg) / SVG, fonts, ROOT TLatex layout, ROOT axes (TGaxis), pads and frames, graphs and markers, legends, histograms and TF1 curves, smooth curves, Delaunay interpolation, colour indices, kBird and kViridis palettes |
 
 The canvas save path is adapted from cardfit's plot engine (`cardfit/src/plots/canvas.rs`).
 
 ## Licences
 
-Code: MIT. Embedded fonts: TeX Gyre Heros and TeX Gyre Termes (GUST Font License,
+Code: MIT. Embedded fonts: TeX Gyre Heros (regular, bold, italic, bold italic) and TeX Gyre Termes (GUST Font License,
 `assets/fonts/GUST-FONT-LICENSE.txt`), Liberation Sans for `<` and `>` (SIL Open Font License 1.1,
 `assets/fonts/LICENSE_LIBERATION`). Text metrics: measurements (advances, boxes) of ROOT 6.30's font files
-(`assets/metrics/rootfonts.txt`; FreeSans and FreeSerif are GNU FreeFont, GPL-3.0-or-later with the font exception;
-no outlines are included), and Adobe's core-14 AFM files for glyphs those lack (`assets/metrics`, free to use and
-distribute with their `readme.txt`).
+(`assets/metrics/rootfonts.txt`; FreeSans (with its bold, oblique and bold-oblique files) and FreeSerif are GNU
+FreeFont, GPL-3.0-or-later with the font exception; no outlines are included), and Adobe's core-14 AFM files for
+glyphs those lack (`assets/metrics`, free to use and distribute with their `readme.txt`).
