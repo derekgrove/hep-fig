@@ -369,10 +369,15 @@ licences` prints the licence, that list, and the licences of the embedded fonts 
   Liberation Sans for `<` and `>` (OFL-1.1), unmodified.
 - Text metrics: Adobe's core-14 AFM files (Adobe's AFM licence, `assets/metrics/readme.txt`), and measurements of
   ROOT's own font files, GNU FreeFont and URW's Symbol (`assets/metrics/rootfonts.txt`, numbers only, no outlines).
-- Colour values: ROOT's numbered colours and colour wheel, the anchors of its kBird palette, and viridis
-  (matplotlib's, CC0) as ROOT's kViridis samples it, kept as data so that colour indices and palettes give ROOT's
-  colours.
-- The C1N2 cross sections are the LHC SUSY Cross Section Working Group's published values.
+- Colour and marker values: ROOT's numbered colours and colour wheel, the anchors of its kBird palette, viridis
+  (matplotlib's, CC0) as ROOT's kViridis samples it, and how far error bars stop short of each marker style, kept
+  as data so that colour indices, palettes and markers look as they do in ROOT.
+- The C1N2 cross sections are the LHC SUSY Cross Section Working Group's published NLO+NLL values.
 - The KU style is hepfig's own code that reproduces CascadesCombine's figures; its process titles and colours
   (`processes.toml`), custom-impacts labels and groups, and bin-label formats are taken from CascadesCombine's
-  output so the figures match.
+  output so the figures match. The colours in `processes.toml` are RestFrames' palette (ROOT colours 7000-7074,
+  GPL-2.0-or-later) and M. Petroff's CMS colour set (arXiv:2107.02270).
+- The Combine style is hepfig's own code that reproduces Combine's `plotImpacts.py` figure (Apache-2.0); it keeps
+  that figure's layout numbers, colours, axis titles and PDG rounding rule so the figures match.
+- Rust dependencies are under permissive licences (MIT, Apache-2.0, BSD, Zlib, BSL-1.0, Unlicense, 0BSD,
+  Unicode-3.0); a binary distribution of hepfig must include their copyright and licence notices.

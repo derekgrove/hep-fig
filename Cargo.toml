@@ -3,7 +3,7 @@ name = "hepfig"
 version = "0.1.0"
 edition = "2021"
 description = "Publication figures for HEP fits without ROOT: CascadesCombine-style stack, significance, 2D yield, impacts, limit and z-score figures, from CascadesCombine runs, Combine files, cardfit or cascades_yields outputs"
-license = "MIT AND OFL-1.1 AND LPPL-1.3c AND APAFML"
+license = "MIT AND OFL-1.1 AND LPPL-1.3c+ AND APAFML"
 readme = "README.md"
 repository = "https://gitlab.cern.ch/dgrove/hepfig"
 

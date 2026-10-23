@@ -30,23 +30,26 @@ These are compiled into the hepfig binary, so `hepfig licences` prints this file
       file states no licence). Only measured numbers are included, no outlines or hinting.
 
 
-2. Colour values from ROOT
+2. Colour and marker values from ROOT
 
 ROOT, https://root.cern ("Copyright (C) 1995-2000, Rene Brun and Fons Rademakers" and the ROOT contributors),
-defines the colours its colour indices and palettes stand for. So that a colour index or palette in hepfig gives
-the colour ROOT users know, these values are kept, unchanged, as data tables (no ROOT code is included):
+defines the colours its colour indices and palettes stand for, and how far error bars stop short of each marker
+style. So that a colour index, palette or marker in hepfig looks the way ROOT users know, these values are kept,
+unchanged, as data (no ROOT code is included):
 
   src/render/colors.rs   the colour values of ROOT's colours 0-50 and of its colour wheel (kRed, kOrange+2, ...)
                          and the wheel's base indices, as ROOT 6.30 defines them
   src/render/palette.rs  the anchor positions and colours of ROOT's default palette, kBird
   src/render/zaxis.rs    the anchor positions and colours with which ROOT's kViridis samples viridis, which is
                          matplotlib's (Stefan van der Walt, Nathaniel Smith, Eric Firing; CC0)
+  src/render/marker.rs   the fractions of a marker's size that error bars leave free around each marker style
+                         (error_gap)
 
 
 3. Other data
 
   src/styles/ku/xsec.rs      the 13 TeV wino-like chargino-neutralino (C1N2) cross sections are the published
-                             NNLO+NNLL results of the LHC SUSY Cross Section Working Group,
+                             NLO+NLL results of the LHC SUSY Cross Section Working Group,
                              https://twiki.cern.ch/twiki/bin/view/LHCPhysics/SUSYCrossSections
   src/styles/ku/processes.toml  the "rf_" colours (ROOT colours 7000-7074) are the palette of RestFrames
                              (src/RFPlot.cc, GPL-2.0-or-later); the "cms" colours (8001-8011) are the CMS colour set
@@ -65,7 +68,18 @@ from CascadesCombine (its plotting tables and its figures):
   src/styles/ku/bins.rs         the formats of the bin labels (tick labels, tier labels)
 
 
-5. Rust dependencies
+5. The Combine style and Combine
+
+The Combine style (src/styles/combine/) reproduces the impacts figure of Combine's plotImpacts.py (CMS Combine,
+https://github.com/cms-analysis/HiggsAnalysis-CombinedLimit, Apache-2.0), so that hepfig's figure can be laid beside
+Combine's. Its code, and the impacts and rounding code in src/impacts.rs, are hepfig's own, under hepfig's licence.
+So that the figures match, they carry facts of Combine's figure: its layout numbers (margins, row positions, the
+pull axis range, box sizes and transparency), its colour choices (the fit, pull and impact colours, the colours of
+the constraint types), its axis titles, and the PDG rounding rule it applies to the best-fit value. The tests in
+src/impacts.rs compare against values computed with Combine v10.3.1's rounding.py.
+
+
+6. Rust dependencies
 
 The crates hepfig builds against are not part of this source. All are under permissive licences that are
 compatible with the above (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, BSL-1.0, Unlicense, 0BSD,

@@ -1,5 +1,7 @@
 # The KU (CascadesCombine) legend titles and fill colours, from PlottingHelpers.h loadFormatMaps()
 # (CascadesCombine 60032a6). Keys are merged process names; colours are the ROOT colour numbers' RGB.
+# The colours themselves come from two palettes: the "ROOT 70xx" ones are RestFrames' colours (src/RFPlot.cc,
+# GPL-2.0-or-later), and `fallback` begins with the CMS colour set of M. Petroff (arXiv:2107.02270). See NOTICE.
 # A process not listed here gets the next colour of `fallback` and an empty legend title, as in the framework.
 # Edit or extend with `hepfig stack ... --processes my.toml` (same layout; your entries win).
 

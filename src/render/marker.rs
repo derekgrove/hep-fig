@@ -101,7 +101,8 @@ pub fn draw(c: &mut Canvas, style: i32, x: f64, y: f64, size: f64, color: Color)
 }
 
 /// Half the gap (x, y), in pixels, that error bars leave around a marker of `style` and `size`: the marker's half
-/// size in whole pixels, less across the narrow shapes, none for dots and line shapes.
+/// size in whole pixels, less across the narrow shapes, none for dots and line shapes. The per-style fractions are
+/// ROOT's (see NOTICE), so that error bars meet the markers where they do in ROOT's figures.
 pub fn error_gap(style: i32, size: f64) -> (f64, f64) {
     let (across, along) = match style {
         22 | 23 | 26 | 32 => (0.5, 1.0),
