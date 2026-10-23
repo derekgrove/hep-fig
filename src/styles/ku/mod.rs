@@ -246,19 +246,133 @@ fn file_name(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect()
 }
 
-/// Clean-room stub (a signal's label, from its name): `docs/cleanroom/bins_and_brackets.md` section 10.
-fn sms_title(_key: &str) -> String {
-    todo!("clean-room rewrite: docs/cleanroom/bins_and_brackets.md")
+/// C's leading-integer reading of a text (white space, optional sign, digits; the rest ignored), when it has digits
+/// and fits 64 bits.
+fn leading_integer(s: &str) -> Option<i64> {
+    let s = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let digits = unsigned.len() - unsigned.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 {
+        return None;
+    }
+    s[..s.len() - unsigned.len() + digits].parse().ok()
 }
 
-/// Clean-room stub (vertical tick labels?, tick-label size; n bins): `docs/cleanroom/bins_and_brackets.md` section 8.
-fn tick_label_layout(_n: usize) -> (bool, f64) {
-    todo!("clean-room rewrite: docs/cleanroom/bins_and_brackets.md")
+/// A signal's label from its name (`docs/cleanroom/bins_and_brackets.md` section 10): the particles, then the
+/// parent, middle and LSP masses from the last two `_` fields (in GeV/100 above 10000), or `Invalid`.
+fn sms_title(key: &str) -> String {
+    let ww =
+        !(key.contains("TChiWZ") || key.contains("TChiHZ")) && (key.contains("TChipmWW") || key.contains("TChiWW"));
+    let particles = if key.contains("TChiWZ") || key.contains("TChiHZ") {
+        "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1}"
+    } else if ww {
+        "#tilde{#chi}^{#pm}_{1} #tilde{#chi}^{#mp}_{1}"
+    } else {
+        "#tilde{#chi} #tilde{#chi}"
+    };
+    let fields: Vec<&str> = key.split('_').collect();
+    let masses = match fields[..] {
+        [.., parent, lsp] => leading_integer(parent).zip(leading_integer(lsp)),
+        _ => None,
+    };
+    let Some((parent, lsp)) = masses else {
+        return "Invalid".into();
+    };
+    let middle =
+        if key.contains("Sandwich") && !ww { ((i128::from(parent) + i128::from(lsp)) / 2) as i64 } else { parent };
+    let shown = |m: i64| if parent >= 10000 { (m as f32 / 100.0f32).trunc() as i64 } else { m };
+    let mut prefix = String::new();
+    if key.contains("preUL") {
+        prefix.push_str("preUL ");
+    }
+    if key.contains("TEST") {
+        prefix.push_str("TEST ");
+    }
+    format!("{prefix}{particles} {}, {}, {}", shown(parent), shown(middle), shown(lsp))
 }
 
-/// Clean-room stub (bracket tiers under the ratio pad): `docs/cleanroom/bins_and_brackets.md` section 9.
-fn draw_brackets(_c: &mut Canvas, _pad: &PadBox, _tiers: &bins::Tiers, _tick_labels: &[String]) {
-    todo!("clean-room rewrite: docs/cleanroom/bins_and_brackets.md")
+/// The x-axis tick labels for `n` bins (`docs/cleanroom/bins_and_brackets.md` section 8): vertical beyond 30 bins,
+/// and their size (before the 2/3 of the drawing) four bin widths, kept within [0.085, 0.09].
+fn tick_label_layout(n: usize) -> (bool, f64) {
+    let bin = 0.81 / n as f64;
+    (n > 30, (4.0 * bin).clamp(0.085, 0.09))
+}
+
+/// One mark of the bracket tiers: x in canvas-width fractions, y in ratio-pad fractions from its bottom edge.
+#[derive(Debug, Clone, PartialEq)]
+enum Mark {
+    /// A gray line from (x1, y1) to (x2, y2).
+    Line(f64, f64, f64, f64),
+    /// A text: string, x, y, size, TLatex alignment.
+    Text(String, f64, f64, f64, u8),
+}
+
+/// The bracket tiers under the ratio pad (`docs/cleanroom/bins_and_brackets.md` section 9), in drawing order.
+fn bracket_marks(tiers: &bins::Tiers, tick_labels: &[String]) -> Vec<Mark> {
+    let mut marks = Vec::new();
+    let k = tiers.tiers.len();
+    if k == 0 || tick_labels.is_empty() {
+        return marks;
+    }
+    let n = tick_labels.len();
+    let bin = 0.81 / n as f64;
+    let ticks_drawn = tick_labels.iter().any(|l| *l != tick_labels[0]);
+    let (vertical, tick_size) = tick_label_layout(n);
+    // the room the tick labels take below the axis
+    let clearance = if !ticks_drawn {
+        0.005
+    } else if vertical {
+        let longest = tick_labels.iter().map(|l| l.len()).max().unwrap_or(0).max(1) as f64;
+        (0.005 + tick_size * 0.55 * longest + 0.01).min(0.175)
+    } else {
+        (0.005 + tick_size * 1.01 + 0.001).min(0.175)
+    };
+    let zone = 0.35 - clearance;
+    let height = 0.95 * zone / k as f64;
+    for (t, spans) in tiers.tiers.iter().enumerate() {
+        let upper = zone - t as f64 * height;
+        let lower = upper - height;
+        let bar = upper - 0.12 * height;
+        let quiet = t == 0 && !ticks_drawn;
+        for s in spans {
+            let x1 = LEFT + (s.first - 1) as f64 * bin + 0.004;
+            let x2 = LEFT + s.last as f64 * bin - 0.004;
+            let xc = (x1 + x2) / 2.0;
+            let (y, size) = if quiet {
+                ((upper + lower) / 2.0, (0.8 * bin).clamp(0.03, 0.1))
+            } else {
+                let end = bar + 0.30 * height;
+                marks.extend([
+                    Mark::Line(x1, bar, x2, bar),
+                    Mark::Line(x1, bar, x1, end),
+                    Mark::Line(x2, bar, x2, end),
+                ]);
+                let padding = if s.label.contains(['^', '_']) { 0.13 * height } else { 0.08 * height };
+                let by_width = (0.65 * (x2 - x1)).clamp(0.02, 0.1) + 0.004 * t as f64;
+                let by_bin = (0.8 * bin).clamp(0.04, 0.1);
+                let size = (bar - lower - 2.0 * padding).max(0.02).min(by_width.max(by_bin)).min(0.1);
+                ((bar + lower) / 2.0 - 0.001, size)
+            };
+            marks.push(Mark::Text(s.label.clone(), xc, y, size, 22));
+            if !s.side.is_empty() {
+                marks.push(Mark::Text(s.side.clone(), 0.06, y, size, 32));
+            }
+        }
+    }
+    marks
+}
+
+/// Draw the bracket tiers under the ratio pad.
+fn draw_brackets(c: &mut Canvas, pad: &PadBox, tiers: &bins::Tiers, tick_labels: &[String]) {
+    let gray = thin(GRAY2);
+    for mark in bracket_marks(tiers, tick_labels) {
+        match mark {
+            Mark::Line(x1, y1, x2, y2) => c.line(x1 * W, pad.y(y1), x2 * W, pad.y(y2), &gray),
+            Mark::Text(s, x, y, size, align) => {
+                Latex::new(&s, pix(x * W), pix(pad.y(y)), size, 42, align).draw(c, &pad.text)
+            }
+        }
+    }
 }
 
 /// Major and minor tick values of a linear axis over [lo, hi] with ROOT divisions `n1` (primary) and `n2`.
@@ -687,6 +801,165 @@ mod tests {
         assert!(min.len() == 12, "{min:?}");
         let (maj, _) = linear_ticks(0.55, 1.48, 5, 5);
         assert_eq!(maj.iter().map(|v| number(*v)).collect::<Vec<_>>(), ["0.6", "0.8", "1", "1.2", "1.4"]);
+    }
+
+    #[test]
+    fn signal_labels_spec_section_10() {
+        let wz = "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1}";
+        let ww = "#tilde{#chi}^{#pm}_{1} #tilde{#chi}^{#mp}_{1}";
+        for (name, label) in [
+            ("SMS_TChiWZ_Run2_SMS_50000_45000", format!("{wz} 500, 500, 450")),
+            ("TChiWZ_9999_100", format!("{wz} 9999, 9999, 100")),
+            ("TChiWZ_12345_6789", format!("{wz} 123, 123, 67")),
+            ("TChiWZ_Sandwich_301_250", format!("{wz} 301, 275, 250")),
+            ("TChiHZ_Sandwich_400_301", format!("{wz} 400, 350, 301")),
+            ("TChipmWW_Sandwich_500_400", format!("{ww} 500, 500, 400")),
+            ("SMS_TChiXX_Sandwich_500_400", "#tilde{#chi} #tilde{#chi} 500, 450, 400".into()),
+            ("TChiWZ_TEST_preUL_300_250", format!("preUL TEST {wz} 300, 300, 250")),
+            ("TChiWZ_300x_250y", format!("{wz} 300, 300, 250")),
+            ("TChiWZ_+300_-250", format!("{wz} 300, 300, -250")),
+            ("TChiWZ_ 300_250", format!("{wz} 300, 300, 250")),
+            ("TChiWZ_99999_1", format!("{wz} 999, 999, 0")),
+            ("TChiWZ_-20000_100", format!("{wz} -20000, -20000, 100")),
+            ("TChiWZ_Sandwich_-5_2", format!("{wz} -5, -1, 2")),
+            ("TChiWZ_99999999999_1", format!("{wz} 1000000000, 1000000000, 0")),
+            ("TChiWZ_16777217_100", format!("{wz} 167772, 167772, 1")),
+            ("TChiWZ_300", "Invalid".into()),
+            ("TChiWZ_abc_250", "Invalid".into()),
+            ("TChiWZ_300_", "Invalid".into()),
+            ("TChiWZ_99999999999999999999_1", "Invalid".into()),
+        ] {
+            assert_eq!(sms_title(name), label, "{name}");
+        }
+    }
+
+    #[test]
+    fn tick_layout_spec_section_8() {
+        for (n, vertical, size) in [
+            (1, false, 0.09),
+            (30, false, 0.09),
+            (31, true, 0.09),
+            (37, true, 0.087567567568),
+            (38, true, 0.085263157895),
+            (456, true, 0.085),
+        ] {
+            let (v, s) = tick_label_layout(n);
+            assert_eq!(v, vertical, "{n}");
+            assert!((s - size).abs() < 1e-12, "{n}: {s}");
+        }
+    }
+
+    fn tiers(spans: &[&[(usize, usize, &str, &str)]]) -> bins::Tiers {
+        let mut t = bins::Tiers::default();
+        for tier in spans {
+            t.names.push("tier");
+            t.tiers.push(
+                tier.iter()
+                    .map(|&(first, last, label, side)| bins::Span {
+                        first,
+                        last,
+                        label: label.into(),
+                        side: side.into(),
+                    })
+                    .collect(),
+            );
+        }
+        t
+    }
+
+    fn assert_marks(got: &[Mark], want: &[Mark]) {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        for (g, w) in got.iter().zip(want) {
+            let same = match (g, w) {
+                (Mark::Line(a, b, c, d), Mark::Line(e, f, g, h)) => {
+                    near(*a, *e) && near(*b, *f) && near(*c, *g) && near(*d, *h)
+                }
+                (Mark::Text(s, x, y, z, a), Mark::Text(t, u, v, w, b)) => {
+                    s == t && near(*x, *u) && near(*y, *v) && near(*z, *w) && a == b
+                }
+                _ => false,
+            };
+            assert!(same, "{g:?} != {w:?}");
+        }
+    }
+
+    #[test]
+    fn brackets_spec_section_9() {
+        let text = |s: &str, x: f64, y: f64, size: f64, align: u8| Mark::Text(s.into(), x, y, size, align);
+        // all_ticks_same: the innermost tier is quiet when the tick labels are not drawn
+        let t = tiers(&[
+            &[(1, 1, "[0,10]", "M_{#perp}"), (2, 2, " > 10", ""), (3, 3, "[0,10]", ""), (4, 4, " > 10", "")],
+            &[(1, 2, "[0.8,0.9]", "R_{ISR}"), (3, 4, "[0.9,1]", "")],
+        ]);
+        let ticks = vec!["#it{l}^{#pm}#it{l}^{#pm}".to_string(); 4];
+        assert_marks(
+            &bracket_marks(&t, &ticks),
+            &[
+                text("[0,10]", 0.17125, 0.2630625, 0.1, 22),
+                text("M_{#perp}", 0.06, 0.2630625, 0.1, 32),
+                text(" > 10", 0.37375, 0.2630625, 0.1, 22),
+                text("[0,10]", 0.57625, 0.2630625, 0.1, 22),
+                text(" > 10", 0.77875, 0.2630625, 0.1, 22),
+                Mark::Line(0.074, 0.16146, 0.471, 0.16146),
+                Mark::Line(0.074, 0.16146, 0.074, 0.2106225),
+                Mark::Line(0.471, 0.16146, 0.471, 0.2106225),
+                text("[0.8,0.9]", 0.2725, 0.088355, 0.1, 22),
+                text("R_{ISR}", 0.06, 0.088355, 0.1, 32),
+                Mark::Line(0.479, 0.16146, 0.876, 0.16146),
+                Mark::Line(0.479, 0.16146, 0.479, 0.2106225),
+                Mark::Line(0.876, 0.16146, 0.876, 0.2106225),
+                text("[0.9,1]", 0.6775, 0.088355, 0.1, 22),
+            ],
+        );
+        // vertical_32_bins, first span of each tier: vertical tick labels, the longest 14 bytes
+        let mperp: Vec<(usize, usize, &str, &str)> = (1..=16)
+            .map(|i| {
+                (
+                    2 * i - 1,
+                    2 * i,
+                    ["[0,10]", "[10,20]", "[20,30]", " > 30"][(i - 1) % 4],
+                    if i == 1 { "M_{#perp}" } else { "" },
+                )
+            })
+            .collect();
+        let risr: Vec<(usize, usize, &str, &str)> = (1..=4)
+            .map(|i| {
+                (
+                    8 * i - 7,
+                    8 * i,
+                    ["[0.6,0.7]", "[0.7,0.8]", "[0.8,0.9]", "[0.9,1]"][i - 1],
+                    if i == 1 { "R_{ISR}" } else { "" },
+                )
+            })
+            .collect();
+        let t = tiers(&[&mperp, &risr]);
+        let ticks: Vec<String> =
+            (0..32).map(|i| if i % 2 == 0 { "e^{+}e^{-}" } else { "#mu^{+}#mu^{-}" }.to_string()).collect();
+        let marks = bracket_marks(&t, &ticks);
+        assert_eq!(marks.len(), 16 * 4 + 1 + 4 * 4 + 1);
+        assert_marks(
+            &marks[..5],
+            &[
+                Mark::Line(0.074, 0.165025, 0.116625, 0.165025),
+                Mark::Line(0.074, 0.165025, 0.074, 0.1899625),
+                Mark::Line(0.116625, 0.165025, 0.116625, 0.1899625),
+                text("[0,10]", 0.0953125, 0.12745, 0.04, 22),
+                text("M_{#perp}", 0.06, 0.12745, 0.04, 32),
+            ],
+        );
+        assert_marks(
+            &marks[65..70],
+            &[
+                Mark::Line(0.074, 0.0819, 0.2685, 0.0819),
+                Mark::Line(0.074, 0.0819, 0.074, 0.1068375),
+                Mark::Line(0.2685, 0.0819, 0.2685, 0.1068375),
+                text("[0.6,0.7]", 0.17125, 0.044325, 0.05985, 22),
+                text("R_{ISR}", 0.06, 0.044325, 0.05985, 32),
+            ],
+        );
+        // one_bin and no tiers: nothing
+        assert!(bracket_marks(&bins::Tiers::default(), &ticks).is_empty());
     }
 
     #[test]
