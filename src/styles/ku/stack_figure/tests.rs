@@ -1,0 +1,697 @@
+//! The stack figure against the test vectors of `docs/cleanroom/stack_layout.md` section 11.
+// the vectors' data errors are square roots of counts, e.g. sqrt(2), not stand-ins for the constants
+#![allow(clippy::approx_constant)]
+
+use super::*;
+use crate::groups::Pattern;
+use crate::stack::StackData;
+use crate::styles::Style;
+
+/// One case of tables T1 and T2: the input and what the spec says comes of it.
+struct Vector {
+    name: &'static str,
+    backgrounds: &'static [(&'static str, &'static [f64], &'static [f64])],
+    data: (&'static [f64], &'static [f64]),
+    order: &'static [&'static str],
+    floor: f64,
+    largest: f64,
+    y_range: (f64, f64),
+    tops: &'static [&'static [f64]],
+    spread: &'static [f64],
+    ratio: &'static [f64],
+    ratio_err: &'static [f64],
+    ratio_range: (f64, f64),
+    labels: &'static [&'static str],
+    power: i32,
+}
+
+fn series(name: &str, values: &[f64], errors: &[f64]) -> Series {
+    Series { name: name.into(), values: values.to_vec(), errors: errors.to_vec() }
+}
+
+impl Vector {
+    fn backgrounds(&self) -> Vec<Series> {
+        self.backgrounds.iter().map(|(name, v, e)| series(name, v, e)).collect()
+    }
+    fn data(&self) -> Series {
+        series("data", self.data.0, self.data.1)
+    }
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+}
+
+fn all_near(what: &str, got: &[f64], want: &[f64]) {
+    assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| near(*a, *b)), "{what}: {got:?} != {want:?}");
+}
+
+fn vectors() -> Vec<Vector> {
+    vec![
+        Vector {
+            name: "basic",
+            backgrounds: &[
+                ("top", &[10.0, 20.0, 5.0], &[1.0, 2.0, 0.5]),
+                ("diboson", &[40.0, 30.0, 25.0], &[4.0, 3.0, 2.5]),
+            ],
+            data: (&[52.0, 47.0, 33.0], &[7.211102550927978, 6.855654600401044, 5.744562646538029]),
+            order: &["diboson", "top"],
+            floor: 5.0,
+            largest: 52.0,
+            y_range: (4.5, 93.60000000000001),
+            tops: &[&[50.0, 50.0, 30.0], &[10.0, 20.0, 5.0]],
+            spread: &[4.123105625617661, 3.605551275463989, 2.5495097567963922],
+            ratio: &[1.04, 0.94, 1.1],
+            ratio_err: &[0.16779415961230593, 0.15295332621424093, 0.21308579388489404],
+            ratio_range: (0.6, 1.4),
+            labels: &["0.6", "0.8", "1", "1.2", "1.4"],
+            power: 0,
+        },
+        Vector {
+            name: "tie_keeps_input_order",
+            backgrounds: &[
+                ("top", &[10.0, 20.0, 5.0], &[1.0, 1.0, 1.0]),
+                ("boson", &[5.0, 20.0, 10.0], &[1.0, 1.0, 1.0]),
+                ("triboson", &[1.0, 1.0, 1.0], &[0.1, 0.1, 0.1]),
+            ],
+            data: (&[30.0, 40.0, 20.0], &[5.477225575051661, 6.324555320336759, 4.47213595499958]),
+            order: &["top", "boson", "triboson"],
+            floor: 1.0,
+            largest: 40.0,
+            y_range: (0.9, 72.0),
+            tops: &[&[16.0, 41.0, 16.0], &[6.0, 21.0, 11.0], &[1.0, 1.0, 1.0]],
+            spread: &[1.4177446878757824, 1.4177446878757824, 1.4177446878757824],
+            ratio: &[1.875, 0.975609756097561, 1.25],
+            ratio_err: &[0.38051366521330415, 0.15790332612819863, 0.30065439695146656],
+            ratio_range: (0.6, 2.327404026975501),
+            labels: &["1", "1.5", "2"],
+            power: 0,
+        },
+        Vector {
+            name: "zeros_floored",
+            backgrounds: &[
+                ("top", &[3.0, 0.0, 0.7, 12.0], &[0.3, 0.0, 0.2, 1.0]),
+                ("diboson", &[0.0, 2.0, 0.0, 5.0], &[0.0, 0.5, 0.0, 0.8]),
+            ],
+            data: (&[4.0, 2.0, 0.0, 15.0], &[2.0, 1.4142135623730951, 0.0, 3.872983346207417]),
+            order: &["top", "diboson"],
+            floor: 0.7,
+            largest: 15.0,
+            y_range: (0.63, 27.0),
+            tops: &[&[3.7, 2.7, 1.4, 17.0], &[0.7, 2.0, 0.7, 5.0]],
+            spread: &[0.3, 0.5, 0.2, 1.2806248474865698],
+            ratio: &[1.081081081081081, 0.7407407407407407, 0.0, 0.8823529411764706],
+            ratio_err: &[0.5476016015775401, 0.541447307434583, 0.0, 0.23732080552916607],
+            ratio_range: (0.12782397083853447, 1.7001521451262442),
+            labels: &["0.5", "1", "1.5"],
+            power: 0,
+        },
+        Vector {
+            name: "floor_from_data",
+            backgrounds: &[
+                ("top", &[3.0, 0.0, 8.0], &[0.3, 0.0, 1.0]),
+                ("diboson", &[2.0, 0.0, 5.0], &[0.2, 0.0, 0.5]),
+            ],
+            data: (&[4.0, 0.2, 15.0], &[2.0, 0.4472135954999579, 3.872983346207417]),
+            order: &["top", "diboson"],
+            floor: 0.2,
+            largest: 15.0,
+            y_range: (0.5, 27.0),
+            tops: &[&[5.0, 0.4, 13.0], &[2.0, 0.2, 5.0]],
+            spread: &[0.36055512754639896, 0.0, 1.118033988749895],
+            ratio: &[0.8, 0.5, 1.1538461538461537],
+            ratio_err: &[0.40413859009008285, 1.1180339887498947, 0.3140139180519975],
+            ratio_range: (0.01, 1.729837387624884),
+            labels: &["0.5", "1", "1.5"],
+            power: 0,
+        },
+        Vector {
+            name: "negative_background",
+            backgrounds: &[
+                ("top", &[3.0, -1.5, 8.0], &[0.3, 0.4, 1.0]),
+                ("diboson", &[2.0, 0.6, 5.0], &[0.2, 0.1, 0.5]),
+            ],
+            data: (&[4.0, 1.0, 15.0], &[2.0, 1.0, 3.872983346207417]),
+            order: &["top", "diboson"],
+            floor: 0.6,
+            largest: 15.0,
+            y_range: (0.54, 27.0),
+            tops: &[&[5.0, 1.2, 13.0], &[2.0, 0.6, 5.0]],
+            spread: &[0.36055512754639896, 0.4123105625617661, 1.118033988749895],
+            ratio: &[0.8, 0.8333333333333334, 1.1538461538461537],
+            ratio_err: &[0.40413859009008285, 0.8811512180867723, 0.3140139180519975],
+            ratio_range: (0.01, 1.802599673228783),
+            labels: &["0.5", "1", "1.5"],
+            power: 0,
+        },
+        Vector {
+            name: "all_zero_backgrounds",
+            backgrounds: &[("top", &[0.0, 0.0, 0.0], &[0.0, 0.0, 0.0])],
+            data: (&[1.0, 2.0, 3.0], &[1.0, 1.4142135623730951, 1.7320508075688772]),
+            order: &["top"],
+            floor: 1.0,
+            largest: 3.0,
+            y_range: (0.9, 5.4),
+            tops: &[&[1.0, 1.0, 1.0]],
+            spread: &[0.0, 0.0, 0.0],
+            ratio: &[1.0, 2.0, 3.0],
+            ratio_err: &[1.0, 1.4142135623730951, 1.7320508075688772],
+            ratio_range: (0.01, 4.9686533479473205),
+            labels: &["1", "2", "3", "4"],
+            power: 0,
+        },
+        Vector {
+            name: "all_zero",
+            backgrounds: &[("top", &[0.0, 0.0, 0.0], &[0.0, 0.0, 0.0])],
+            data: (&[0.0, 0.0, 0.0], &[0.0, 0.0, 0.0]),
+            order: &["top"],
+            floor: 0.1,
+            largest: 0.0,
+            y_range: (0.5, 0.0),
+            tops: &[&[0.1, 0.1, 0.1]],
+            spread: &[0.0, 0.0, 0.0],
+            ratio: &[0.0, 0.0, 0.0],
+            ratio_err: &[0.0, 0.0, 0.0],
+            ratio_range: (0.6, 1.4),
+            labels: &["0.6", "0.8", "1", "1.2", "1.4"],
+            power: 0,
+        },
+        Vector {
+            name: "all_negative",
+            backgrounds: &[("top", &[-1.0, -2.0, -3.0], &[0.0, 0.0, 0.0])],
+            data: (&[-1.0, 0.0, 0.0], &[1.0, 0.0, 0.0]),
+            order: &["top"],
+            floor: 0.1,
+            largest: 0.0,
+            y_range: (0.5, 0.0),
+            tops: &[&[0.1, 0.1, 0.1]],
+            spread: &[0.0, 0.0, 0.0],
+            ratio: &[-10.0, 0.0, 0.0],
+            ratio_err: &[10.0, 0.0, 0.0],
+            ratio_range: (0.01, 1.4),
+            labels: &["0.5", "1"],
+            power: 0,
+        },
+        Vector {
+            name: "small_floor_clamped_to_half",
+            backgrounds: &[
+                ("top", &[0.01, 2.0, 30.0], &[0.01, 0.2, 3.0]),
+                ("diboson", &[0.3, 0.02, 3.0], &[0.1, 0.01, 0.3]),
+            ],
+            data: (&[1.0, 2.0, 30.0], &[1.0, 1.4142135623730951, 5.477225575051661]),
+            order: &["top", "diboson"],
+            floor: 0.01,
+            largest: 30.0,
+            y_range: (0.5, 54.0),
+            tops: &[&[0.31, 2.02, 33.0], &[0.3, 0.02, 3.0]],
+            spread: &[0.1004987562112089, 0.2002498439450079, 3.014962686336267],
+            ratio: &[3.2258064516129035, 0.9900990099009901, 0.9090909090909091],
+            ratio_err: &[3.391086521706623, 0.7069525108922811, 0.18559807452012642],
+            ratio_range: (0.01, 6.956001625490188),
+            labels: &["2", "4", "6"],
+            power: 0,
+        },
+        Vector {
+            name: "floor_between_half_and_one",
+            backgrounds: &[
+                ("top", &[0.7, 2.0, 30.0], &[0.1, 0.2, 3.0]),
+                ("diboson", &[0.8, 1.2, 3.0], &[0.1, 0.1, 0.3]),
+            ],
+            data: (&[1.0, 2.0, 30.0], &[1.0, 1.4142135623730951, 5.477225575051661]),
+            order: &["top", "diboson"],
+            floor: 0.7,
+            largest: 30.0,
+            y_range: (0.63, 54.0),
+            tops: &[&[1.5, 3.2, 33.0], &[0.8, 1.2, 3.0]],
+            spread: &[0.14142135623730953, 0.223606797749979, 3.014962686336267],
+            ratio: &[0.6666666666666666, 0.625, 0.9090909090909091],
+            ratio_err: &[0.6696230743697494, 0.4440944140977372, 0.18559807452012642],
+            ratio_range: (0.01, 1.403252048473391),
+            labels: &["0.5", "1"],
+            power: 0,
+        },
+        Vector {
+            name: "large_counts",
+            backgrounds: &[
+                ("top", &[200000.0, 150000.0, 30000.0, 800.0], &[2000.0, 1000.0, 300.0, 30.0]),
+                ("ttbar", &[50000.0, 90000.0, 10000.0, 50.0], &[500.0, 900.0, 100.0, 5.0]),
+            ],
+            data: (
+                &[240000.0, 250000.0, 42000.0, 820.0],
+                &[489.89794855663564, 500.0, 204.93901531919198, 28.635642126552707],
+            ),
+            order: &["top", "ttbar"],
+            floor: 50.0,
+            largest: 250000.0,
+            y_range: (45.0, 450000.0),
+            tops: &[&[250000.0, 240000.0, 40000.0, 850.0], &[50000.0, 90000.0, 10000.0, 50.0]],
+            spread: &[2061.5528128088304, 1345.362404707371, 316.22776601683796, 30.4138126514911],
+            ratio: &[0.96, 1.0416666666666667, 1.05, 0.9647058823529412],
+            ratio_err: &[0.008155292759919781, 0.006199764352662881, 0.009754806507563336, 0.048233258658457734],
+            ratio_range: (0.6, 1.4),
+            labels: &["0.6", "0.8", "1", "1.2", "1.4"],
+            power: 0,
+        },
+        Vector {
+            name: "ratio_inside_band",
+            backgrounds: &[("top", &[100.0, 100.0, 100.0], &[1.0, 1.0, 1.0])],
+            data: (&[101.0, 99.0, 100.0], &[1.0, 1.0, 1.0]),
+            order: &["top"],
+            floor: 99.0,
+            largest: 101.0,
+            y_range: (89.10000000000001, 181.8),
+            tops: &[&[100.0, 100.0, 100.0]],
+            spread: &[1.0, 1.0, 1.0],
+            ratio: &[1.01, 0.99, 1.0],
+            ratio_err: &[0.014213022197970424, 0.014071602609511114, 0.01414213562373095],
+            ratio_range: (0.6, 1.4),
+            labels: &["0.6", "0.8", "1", "1.2", "1.4"],
+            power: 0,
+        },
+        Vector {
+            name: "ratio_wide",
+            backgrounds: &[("top", &[10.0, 10.0, 10.0], &[1.0, 1.0, 1.0])],
+            data: (&[3.0, 25.0, 10.0], &[1.7, 5.0, 3.2]),
+            order: &["top"],
+            floor: 3.0,
+            largest: 25.0,
+            y_range: (2.7, 45.0),
+            tops: &[&[10.0, 10.0, 10.0]],
+            spread: &[1.0, 1.0, 1.0],
+            ratio: &[0.3, 2.5, 1.0],
+            ratio_err: &[0.17262676501632068, 0.5590169943749475, 0.3352610922848042],
+            ratio_range: (0.01, 3.205599182344511),
+            labels: &["1", "2", "3"],
+            power: 0,
+        },
+        Vector {
+            name: "ratio_low_clamped_to_0p01",
+            backgrounds: &[("top", &[10.0, 10.0, 10.0], &[1.0, 1.0, 1.0])],
+            data: (&[1.0, 12.0, 10.0], &[1.0, 3.5, 3.2]),
+            order: &["top"],
+            floor: 1.0,
+            largest: 12.0,
+            y_range: (0.9, 21.6),
+            tops: &[&[10.0, 10.0, 10.0]],
+            spread: &[1.0, 1.0, 1.0],
+            ratio: &[0.1, 1.2, 1.0],
+            ratio_err: &[0.1004987562112089, 0.37, 0.3352610922848042],
+            ratio_range: (0.01, 1.6485249378105602),
+            labels: &["0.5", "1", "1.5"],
+            power: 0,
+        },
+        Vector {
+            name: "zero_data_with_error",
+            backgrounds: &[("top", &[2.0, 10.0, 10.0], &[0.5, 1.0, 1.0])],
+            data: (&[0.0, 11.0, 9.0], &[1.84, 3.3, 3.0]),
+            order: &["top"],
+            floor: 2.0,
+            largest: 11.0,
+            y_range: (1.8, 19.8),
+            tops: &[&[2.0, 10.0, 10.0]],
+            spread: &[0.5, 1.0, 1.0],
+            ratio: &[0.0, 1.1, 0.9],
+            ratio_err: &[0.92, 0.3478505426185217, 0.3132091952673165],
+            ratio_range: (0.01, 1.5662430697494478),
+            labels: &["0.5", "1", "1.5"],
+            power: 0,
+        },
+        Vector {
+            name: "zero_data_no_error",
+            backgrounds: &[("top", &[2.0, 10.0, 10.0], &[0.5, 1.0, 1.0])],
+            data: (&[0.0, 11.0, 9.0], &[0.0, 3.3, 3.0]),
+            order: &["top"],
+            floor: 2.0,
+            largest: 11.0,
+            y_range: (1.8, 19.8),
+            tops: &[&[2.0, 10.0, 10.0]],
+            spread: &[0.5, 1.0, 1.0],
+            ratio: &[0.0, 1.1, 0.9],
+            ratio_err: &[0.0, 0.3478505426185217, 0.3132091952673165],
+            ratio_range: (0.5437378178383916, 1.4909035295128137),
+            labels: &["0.6", "0.8", "1", "1.2", "1.4"],
+            power: 0,
+        },
+        Vector {
+            name: "data_error_below_zero",
+            backgrounds: &[("top", &[2.0, 10.0, 10.0], &[0.5, 1.0, 1.0])],
+            data: (&[1.0, 11.0, 9.0], &[1.5, 3.3, 3.0]),
+            order: &["top"],
+            floor: 1.0,
+            largest: 11.0,
+            y_range: (0.9, 19.8),
+            tops: &[&[2.0, 10.0, 10.0]],
+            spread: &[0.5, 1.0, 1.0],
+            ratio: &[0.5, 1.1, 0.9],
+            ratio_err: &[0.7603453162872774, 0.3478505426185217, 0.3132091952673165],
+            ratio_range: (0.01, 1.5332603355638117),
+            labels: &["0.5", "1", "1.5"],
+            power: 0,
+        },
+        Vector {
+            name: "ratio_huge_exponent",
+            backgrounds: &[("top", &[1.0, 1.0, 1.0], &[0.1, 0.1, 0.1])],
+            data: (&[200000.0, 1.0, 1.0], &[400.0, 1.0, 1.0]),
+            order: &["top"],
+            floor: 1.0,
+            largest: 200000.0,
+            y_range: (0.9, 360000.0),
+            tops: &[&[1.0, 1.0, 1.0]],
+            spread: &[0.1, 0.1, 0.1],
+            ratio: &[200000.0, 1.0, 1.0],
+            ratio_err: &[20003.999600079984, 1.004987562112089, 1.004987562112089],
+            ratio_range: (0.01, 231004.1998294621),
+            labels: &["50", "100", "150", "200"],
+            power: 3,
+        },
+        Vector {
+            name: "unknown_processes_fallback",
+            backgrounds: &[
+                ("procA", &[5.0, 6.0, 7.0], &[1.0, 1.0, 1.0]),
+                ("procB", &[1.0, 2.0, 3.0], &[0.5, 0.5, 0.5]),
+                ("top", &[2.0, 2.0, 2.0], &[0.1, 0.1, 0.1]),
+            ],
+            data: (&[8.0, 10.0, 12.0], &[2.8284271247461903, 3.1622776601683795, 3.4641016151377544]),
+            order: &["procA", "procB", "top"],
+            floor: 1.0,
+            largest: 12.0,
+            y_range: (0.9, 21.6),
+            tops: &[&[8.0, 10.0, 12.0], &[3.0, 4.0, 5.0], &[2.0, 2.0, 2.0]],
+            spread: &[1.1224972160321824, 1.1224972160321824, 1.1224972160321824],
+            ratio: &[1.0, 1.0, 1.0],
+            ratio_err: &[0.3803781013675735, 0.3355592347112504, 0.30345235760055206],
+            ratio_range: (0.5815840884956691, 1.4184159115043309),
+            labels: &["0.6", "0.8", "1", "1.2", "1.4"],
+            power: 0,
+        },
+        Vector {
+            name: "one_channel",
+            backgrounds: &[("top", &[5.0], &[1.0])],
+            data: (&[6.0], &[2.449489742783178]),
+            order: &["top"],
+            floor: 5.0,
+            largest: 6.0,
+            y_range: (4.5, 10.8),
+            tops: &[&[5.0]],
+            spread: &[1.0],
+            ratio: &[1.2],
+            ratio_err: &[0.5455272678794342],
+            ratio_range: (0.5999200053326224, 1.8000799946673776),
+            labels: &["1", "1.5"],
+            power: 0,
+        },
+        Vector {
+            name: "all_same_tick_labels",
+            backgrounds: &[("top", &[5.0, 6.0, 7.0, 8.0], &[1.0, 1.0, 1.0, 1.0])],
+            data: (&[5.0, 7.0, 6.0, 9.0], &[2.23606797749979, 2.6457513110645907, 2.449489742783178, 3.0]),
+            order: &["top"],
+            floor: 5.0,
+            largest: 9.0,
+            y_range: (4.5, 16.2),
+            tops: &[&[5.0, 6.0, 7.0, 8.0]],
+            spread: &[1.0, 1.0, 1.0, 1.0],
+            ratio: &[1.0, 1.1666666666666667, 0.8571428571428571, 1.125],
+            ratio_err: &[0.4898979485566356, 0.4819264325804854, 0.370732696420101, 0.40050017556175926],
+            ratio_range: (0.4283010137965363, 1.706702246173372),
+            labels: &["0.5", "1", "1.5"],
+            power: 0,
+        },
+        Vector {
+            name: "legend_3_backgrounds",
+            backgrounds: &[
+                ("top", &[9.0, 3.0, 2.0], &[0.5, 0.2, 0.3]),
+                ("boson", &[6.0, 2.0, 2.0], &[0.5, 0.2, 0.3]),
+                ("diboson", &[3.0, 1.0, 2.0], &[0.5, 0.2, 0.3]),
+            ],
+            data: (&[18.0, 6.0, 6.0], &[4.242640687119285, 2.449489742783178, 2.449489742783178]),
+            order: &["top", "boson", "diboson"],
+            floor: 1.0,
+            largest: 18.0,
+            y_range: (0.9, 32.4),
+            tops: &[&[18.0, 6.0, 6.0], &[9.0, 3.0, 4.0], &[3.0, 1.0, 2.0]],
+            spread: &[0.8660254037844386, 0.3464101615137755, 0.5196152422706632],
+            ratio: &[1.0, 1.0, 1.0],
+            ratio_err: &[0.24056261216234406, 0.412310562561766, 0.41733280085163044],
+            ratio_range: (0.5409339190632065, 1.4590660809367935),
+            labels: &["0.6", "0.8", "1", "1.2", "1.4"],
+            power: 0,
+        },
+    ]
+}
+
+/// A frame the size of the upper pad's (only the scales' numbers are looked at here).
+fn upper_frame() -> Frame {
+    UPPER.frame(0.10, 0.01)
+}
+
+#[test]
+fn preparation_t1() {
+    for v in vectors() {
+        let backgrounds = v.backgrounds();
+        let s = stack_up(&backgrounds, &v.data());
+        let order: Vec<&str> = s.order.iter().map(|&k| backgrounds[k].name.as_str()).collect();
+        assert_eq!(order, v.order, "{}", v.name);
+        assert!(near(s.floor, v.floor) && near(s.largest, v.largest), "{}: {} {}", v.name, s.floor, s.largest);
+        let scale = LogScale::new(s.floor, s.largest, upper_frame());
+        assert!(near(scale.low, v.y_range.0) && near(scale.high, v.y_range.1), "{}", v.name);
+        assert_eq!(s.tops.len(), v.tops.len(), "{}", v.name);
+        for (got, want) in s.tops.iter().zip(v.tops) {
+            all_near(v.name, got, want);
+        }
+    }
+}
+
+#[test]
+fn ratio_t2() {
+    for v in vectors() {
+        let data = v.data();
+        let s = stack_up(&v.backgrounds(), &data);
+        all_near(v.name, &s.spread, v.spread);
+        let q = quotients(&data, &s.tops[0], &s.spread);
+        all_near(v.name, &q.iter().map(|q| q.r).collect::<Vec<_>>(), v.ratio);
+        all_near(v.name, &q.iter().map(|q| q.err).collect::<Vec<_>>(), v.ratio_err);
+        let (low, high) = quotient_range(&q);
+        assert!(near(low, v.ratio_range.0) && near(high, v.ratio_range.1), "{}: {low} {high}", v.name);
+        let (majors, _) = linear_ticks(low, high, 5, 5);
+        let power = label_power(&majors);
+        let labels: Vec<String> = majors.iter().map(|m| number(m / 10f64.powi(power))).collect();
+        assert_eq!((labels, power), (v.labels.iter().map(|l| l.to_string()).collect(), v.power), "{}", v.name);
+    }
+}
+
+#[test]
+fn ratio_range_worked_example() {
+    // zeros_floored: bin 3 (0 / 1.4, no error) does not count
+    let q = [(1.0810811, 0.5476016), (0.74074074, 0.54144731), (0.0, 0.0), (0.88235294, 0.23732081)];
+    let q: Vec<Quotient> = q.iter().map(|&(r, err)| Quotient { r, err }).collect();
+    let (low, high) = quotient_range(&q);
+    assert!((low - 0.1278240).abs() < 1e-6 && (high - 1.7001521).abs() < 1e-6, "{low} {high}");
+    // nothing counts: exactly [0.6, 1.4]; a lone zero with an error counts
+    assert_eq!(quotient_range(&[Quotient { r: 0.0, err: 0.0 }]), (0.6, 1.4));
+    assert_eq!(quotient_range(&[]), (0.6, 1.4));
+    let (low, high) = quotient_range(&[Quotient { r: 0.0, err: 2.0 }]);
+    assert!(low == 0.01 && near(high, 2.2), "{low} {high}");
+}
+
+#[test]
+fn ratio_range_low_end_at_most_1e9() {
+    // every point far above 1e9: the low end is taken as 1e9 before the 5% room
+    let (r, err) = (5e10, 1e8);
+    let (low, high) = quotient_range(&[Quotient { r, err }]);
+    let room = 0.05 * (r + err - 1e9);
+    assert_eq!(low, 0.01);
+    assert!(near(high, r + err + room), "{high}");
+}
+
+/// N, box bottom, the first two symbol rows, symbol half height, data bar, text baselines.
+type KeyCase = (usize, f64, [f64; 2], f64, f64, &'static [f64]);
+
+#[test]
+fn legend_t3() {
+    let cases: [KeyCase; 7] = [
+        (1, 0.71, [34.23, 52.29], 6.321, 5.418, &[38.0, 56.0, 74.0, 92.0]),
+        (2, 0.653333333333, [34.328, 52.584], 6.3896, 5.4768, &[38.0, 56.0, 74.0, 93.0, 111.0]),
+        (3, 0.596666666667, [34.393333, 52.78], 6.435333333, 5.516, &[38.0, 56.0, 75.0, 93.0, 112.0, 130.0]),
+        (5, 0.483333333333, [34.475, 53.025], 6.4925, 5.565, &[38.0, 57.0, 75.0, 94.0, 112.0, 131.0, 149.0, 168.0]),
+        (
+            8,
+            0.313333333333,
+            [34.541818, 53.225455],
+            6.539272727,
+            5.605090909,
+            &[38.0, 57.0, 76.0, 94.0, 113.0, 132.0, 150.0, 169.0, 188.0, 206.0, 225.0],
+        ),
+        (
+            12,
+            0.0866666666667,
+            [34.589333, 53.368],
+            6.572533333,
+            5.6336,
+            &[38.0, 57.0, 76.0, 95.0, 113.0, 132.0, 151.0, 170.0, 189.0, 207.0, 226.0, 245.0, 264.0, 282.0, 301.0],
+        ),
+        (
+            16,
+            -0.14,
+            [34.616842, 53.450526],
+            6.591789474,
+            5.650105263,
+            &[
+                38.0, 57.0, 76.0, 95.0, 114.0, 133.0, 151.0, 170.0, 189.0, 208.0, 227.0, 246.0, 264.0, 283.0, 302.0,
+                321.0, 340.0, 359.0, 377.0,
+            ],
+        ),
+    ];
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    for (n, bottom, rows, half, bar, baselines) in cases {
+        let g = KeyGrid::new(n);
+        assert!((g.bottom - bottom).abs() < 1e-11, "{n}: {}", g.bottom);
+        assert!(close(g.middle(0), rows[0]) && close(g.middle(1), rows[1]), "{n}");
+        assert!(close(g.half_height(), half) && close(g.bar(), bar), "{n}");
+        assert_eq!((0..n + 3).map(|j| g.baseline(j)).collect::<Vec<_>>(), baselines, "{n}");
+    }
+    // the symbol column and the text
+    assert!(((KEY_LEFT + KEY_SYMBOL / 2.0) * W - 1080.885).abs() < 1e-9);
+    assert!((KEY_SYMBOL * 0.35 * W - 11.5115).abs() < 1e-9);
+    assert_eq!(pix((KEY_LEFT + KEY_SYMBOL) * W), 1097.0);
+}
+
+#[test]
+fn log_ticks_t4() {
+    let ticks = |low: f64, high: f64| LogScale { low, high, frame: upper_frame() }.ticks();
+    let shown = |t: &[(f64, bool)]| t.iter().map(|&(v, major)| (format!("{v}"), major)).collect::<Vec<_>>();
+    let plain =
+        |vals: &[f64], majors: &[f64]| vals.iter().map(|v| (format!("{v}"), majors.contains(v))).collect::<Vec<_>>();
+    let basic = ticks(4.5, 93.6);
+    assert_eq!(shown(&basic), plain(&[5., 6., 7., 8., 9., 10., 20., 30., 40., 50., 60., 70., 80., 90.], &[10.]));
+    let z = ticks(0.63, 27.0);
+    assert_eq!(z.len(), 14);
+    assert_eq!(z.iter().filter(|t| t.1).map(|t| decade_label(t.0)).collect::<Vec<_>>(), ["1", "10"]);
+    assert!(ticks(0.5, 0.0).is_empty());
+    assert_eq!(ticks(0.5, 54.0).len(), 19);
+    let large = ticks(45.0, 450000.0);
+    assert_eq!(large.len(), 36);
+    let labels: Vec<String> = large.iter().filter(|t| t.1).map(|t| decade_label(t.0)).collect();
+    assert_eq!(labels, ["10^{2}", "10^{3}", "10^{4}", "10^{5}"]);
+    assert_eq!(shown(&ticks(89.1, 181.8)), plain(&[90., 100.], &[100.]));
+    let huge = ticks(0.9, 360000.0);
+    assert_eq!((huge.len(), huge[0].0, huge.last().unwrap().0), (49, 0.9, 300000.0));
+    assert_eq!(decade_label(0.1), "10^{-1}");
+    // an infinite top stops at the last finite decade
+    assert!(ticks(0.5, f64::INFINITY).len() < 9 * 320);
+}
+
+#[test]
+fn log_rows_clamped_and_free() {
+    let f = upper_frame();
+    let s = LogScale { low: 1.0, high: 100.0, frame: f };
+    assert!((s.row(10.0) - 0.5 * (f.top + f.bottom)).abs() < 1e-9);
+    assert_eq!((s.row(1e4), s.row(1e-3), s.row(0.0)), (f.top, f.bottom, f.bottom));
+    assert!(s.row_free(1e4) < f.top && s.row_free(-1.0) == f64::INFINITY);
+    // nothing positive anywhere: the top is 0 and every value sits on the bottom edge
+    let flat = LogScale::new(0.1, 0.0, f);
+    assert_eq!((flat.high, flat.row(0.1), flat.row(42.0)), (0.0, f.bottom, f.bottom));
+}
+
+#[test]
+fn ratio_ticks_t5() {
+    for (low, high, majors, minors) in [
+        (0.6, 1.4, vec!["0.6", "0.8", "1", "1.2", "1.4"], 16),
+        (0.127823970839, 1.70015214513, vec!["0.5", "1", "1.5"], 16),
+        (0.01, 1.4, vec!["0.5", "1"], 13),
+        (0.01, 3.20559918234, vec!["1", "2", "3"], 16),
+        (0.01, 231004.199829, vec!["50000", "100000", "150000", "200000"], 23),
+        (0.581584088496, 1.4184159115, vec!["0.6", "0.8", "1", "1.2", "1.4"], 17),
+    ] {
+        let (got, minor) = linear_ticks(low, high, 5, 5);
+        assert_eq!(got.iter().map(|v| number(*v)).collect::<Vec<_>>(), majors, "{low} {high}");
+        assert_eq!(minor.len(), minors, "{low} {high}");
+    }
+    assert_eq!(label_power(&[50000.0, 100000.0, 150000.0, 200000.0]), 3);
+    assert_eq!(label_power(&[2e10, 4e10]), 9);
+    assert_eq!(label_power(&[0.5, 1.0, 99999.0]), 0);
+}
+
+const CHANNELS: [&str; 3] = [
+    "Bin_Run2_2L_Bronze_0J_P250_R75_M0_10_OS_ee",
+    "Bin_Run2_2L_Bronze_0J_P250_R75_M0_10_OS_mumu",
+    "Bin_Run2_2L_Bronze_0J_P250_R75_M0_10_OS_emu",
+];
+
+/// Draw with a fresh style, the spec's single group and fit.
+fn render(stack: StackData, fit: &str) -> (Ku, Result<Canvas, String>) {
+    let group =
+        Pattern { name: "Run2_2L_Bronze_0J".into(), include: vec!["Run2_2L_Bronze_0J".into()], exclude: Vec::new() };
+    let all = [group.clone()];
+    let ku = Ku::new();
+    let out = ku.stack(&StackFigure { group: &group, all_groups: &all, fit, stack });
+    (ku, out)
+}
+
+fn basic() -> StackData {
+    let v = &vectors()[0];
+    assert_eq!(v.name, "basic");
+    StackData {
+        channels: CHANNELS.iter().map(|c| c.to_string()).collect(),
+        backgrounds: v.backgrounds(),
+        signals: Vec::new(),
+        data: Some(v.data()),
+    }
+}
+
+#[test]
+fn refusals_t6() {
+    let group = "group Run2_2L_Bronze_0J";
+    let mut no_data = basic();
+    no_data.data = None;
+    let msg = |s: StackData| render(s, "fit_b").1.err();
+    assert_eq!(
+        msg(no_data),
+        Some(format!(
+            "{group}: the input has no data for these channels; the KU stack layout is the one with data and a \
+             ratio pad"
+        ))
+    );
+    let none = StackData { channels: Vec::new(), backgrounds: Vec::new(), signals: Vec::new(), data: None };
+    assert_eq!(msg(none), Some(format!("{group}: no channels")));
+    let mut no_bkg = basic();
+    no_bkg.backgrounds.clear();
+    assert_eq!(msg(no_bkg), Some(format!("{group}: no background processes above 1e-7")));
+}
+
+#[test]
+fn signals_and_fit_change_nothing() {
+    let plain = render(basic(), "fit_b").1.unwrap().svg();
+    let mut with_signal = basic();
+    with_signal.signals.push(series("SMS_TChiWZ_300_250", &[1e4, 0.001, 3.0], &[1.0, 1.0, 1.0]));
+    assert_eq!(render(with_signal, "fit_b").1.unwrap().svg(), plain);
+    assert_eq!(render(basic(), "prefit").1.unwrap().svg(), plain);
+}
+
+#[test]
+fn every_vector_draws() {
+    for v in vectors() {
+        let n = v.data.0.len();
+        let channels = (0..n).map(|i| CHANNELS[i % 3].replace("P250", &format!("P{}", 250 + i))).collect();
+        let stack = StackData { channels, backgrounds: v.backgrounds(), signals: Vec::new(), data: Some(v.data()) };
+        let svg = render(stack, "fit_b").1.unwrap_or_else(|e| panic!("{}: {e}", v.name)).svg();
+        for text in [">SM total<", ">Data<", ">Bkg unc.<"] {
+            assert_eq!(svg.matches(text).count(), 1, "{}: {text}", v.name);
+        }
+    }
+}
+
+#[test]
+fn fallback_colours_follow_the_stacking_order() {
+    // procA (largest) asks first, then procB; top is in the table
+    let v = vectors().into_iter().find(|v| v.name == "unknown_processes_fallback").unwrap();
+    let stack = StackData {
+        channels: CHANNELS.iter().map(|c| c.to_string()).collect(),
+        backgrounds: v.backgrounds().into_iter().rev().collect(),
+        signals: Vec::new(),
+        data: Some(v.data()),
+    };
+    let (ku, out) = render(stack, "fit_b");
+    out.unwrap();
+    assert_eq!(ku.color("procA"), Color::hex("#3F90DA").unwrap());
+    assert_eq!(ku.color("procB"), Color::hex("#FFA90E").unwrap());
+}

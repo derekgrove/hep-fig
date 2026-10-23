@@ -19,6 +19,7 @@ mod cutflow2d;
 mod impacts;
 mod limits;
 mod significance;
+mod stack_figure;
 mod xsec;
 mod zscore;
 
@@ -29,7 +30,6 @@ use std::path::{Path, PathBuf};
 use crate::render::axis::optimize;
 use crate::render::latex::LINE_UNIT;
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
-use crate::stack::Series;
 
 use super::{Figure, ImpactsOptions, StackFigure, Style};
 
@@ -470,9 +470,8 @@ impl Style for Ku {
         zscore::draw(self, histogram)
     }
 
-    /// Clean-room stub (the stack figure): `docs/cleanroom/stack_layout.md`.
-    fn stack(&self, _fig: &StackFigure) -> Result<Canvas, String> {
-        todo!("clean-room rewrite: docs/cleanroom/stack_layout.md")
+    fn stack(&self, fig: &StackFigure) -> Result<Canvas, String> {
+        stack_figure::draw(self, fig)
     }
 }
 

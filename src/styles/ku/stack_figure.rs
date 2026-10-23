@@ -1,0 +1,466 @@
+//! The KU stack figure, written from the behaviour specification `docs/cleanroom/stack_layout.md`.
+//!
+//! The figure has two pads: a log-scale stack of the backgrounds with data, the summed model and its hatched
+//! uncertainty, a legend and a header on top; data over model with the relative band, the channel tick labels and
+//! the bracket tiers below. The numbers below are the specification's (section 10 lists them all).
+
+use crate::render::latex::LINE_UNIT;
+use crate::render::{Canvas, Color, Latex, Pad, Stroke};
+use crate::stack::Series;
+use crate::styles::StackFigure;
+
+use super::{
+    bins, dotted, draw_brackets, hatch, linear_ticks, number, pix, point, thin, tick_label_layout, tick_labels_differ,
+    Frame, Ku, PadBox, EXPONENT_X, GAP, H, LEFT, PT, RATIO_LABEL_RIGHT, RATIO_TITLE_X, RIGHT, TICK_LABEL_DY,
+    TOP_LABEL_RIGHT, TOP_TITLE_X, W,
+};
+
+/// The upper pad: canvas rows 0 to 336.
+const UPPER: PadBox = PadBox { top: 0.0, bottom: 336.0, text: Pad { height: 336.0, ttf_height: 336.0 } };
+/// The lower pad: canvas rows 336 to 638.4, text sized on 302 whole pixels.
+const LOWER: PadBox = PadBox { top: 336.0, bottom: 638.4, text: Pad { height: 302.4, ttf_height: 302.0 } };
+/// The red summed-model line: 3 ROOT line units.
+const SUM_WIDTH: f64 = 3.0 * LINE_UNIT;
+/// Marker radii, pixels.
+const DATA_RADIUS: f64 = 3.2;
+const RATIO_RADIUS: f64 = 3.4;
+/// The legend box (upper-pad fractions) and its symbol column (canvas-width fractions).
+const KEY_LEFT: f64 = 0.89;
+const KEY_RIGHT: f64 = 1.0;
+const KEY_TOP: f64 = 0.925;
+const KEY_SYMBOL: f64 = 0.0275;
+
+/// The backgrounds made ready for stacking (spec section 3).
+#[derive(Debug, Clone, PartialEq)]
+struct Stacked {
+    /// Background indices, largest yield first (the top of the stack first).
+    order: Vec<usize>,
+    /// Smallest positive background or data value (0.1 if there is none).
+    floor: f64,
+    /// Largest background or data value, at least 0.
+    largest: f64,
+    /// Per position in `order`, the per-bin sum of that process and every smaller one, after flooring.
+    tops: Vec<Vec<f64>>,
+    /// Per bin, the background errors added in quadrature.
+    spread: Vec<f64>,
+}
+
+fn stack_up(backgrounds: &[Series], data: &Series) -> Stacked {
+    let mut order: Vec<usize> = (0..backgrounds.len()).collect();
+    // + 0.0 makes a -0 yield equal to 0, so the two stay in input order like any other tie
+    let yields: Vec<f64> = backgrounds.iter().map(|s| s.integral() + 0.0).collect();
+    order.sort_by(|&a, &b| yields[b].total_cmp(&yields[a]));
+
+    let every = || backgrounds.iter().flat_map(|s| s.values.iter()).chain(&data.values).copied();
+    let floor = every().filter(|v| *v > 0.0).reduce(f64::min).unwrap_or(0.1);
+    let largest = every().fold(0.0, f64::max);
+
+    let n = data.values.len();
+    let mut running = vec![0.0; n];
+    let mut tops = Vec::with_capacity(order.len());
+    for &k in order.iter().rev() {
+        for (sum, v) in running.iter_mut().zip(&backgrounds[k].values) {
+            *sum += v.max(floor);
+        }
+        tops.push(running.clone());
+    }
+    tops.reverse();
+    let spread = (0..n).map(|b| backgrounds.iter().map(|s| s.errors[b] * s.errors[b]).sum::<f64>().sqrt()).collect();
+    Stacked { order, floor, largest, tops, spread }
+}
+
+/// The upper pad's logarithmic y axis (spec section 4).
+#[derive(Clone, Copy)]
+struct LogScale {
+    low: f64,
+    high: f64,
+    frame: Frame,
+}
+
+impl LogScale {
+    fn new(floor: f64, largest: f64, frame: Frame) -> LogScale {
+        LogScale { low: (0.9 * floor).max(0.5), high: 1.8 * largest, frame }
+    }
+
+    /// The row of `v`, unbounded; nothing positive is +infinity.
+    fn row_free(&self, v: f64) -> f64 {
+        if v <= 0.0 {
+            return f64::INFINITY;
+        }
+        let f = &self.frame;
+        let along = (v.log10() - self.low.log10()) / (self.high.log10() - self.low.log10());
+        f.bottom - along * (f.bottom - f.top)
+    }
+
+    /// The row of `v`, kept inside the frame; nothing positive sits on its bottom edge.
+    fn row(&self, v: f64) -> f64 {
+        if v <= 0.0 {
+            return self.frame.bottom;
+        }
+        self.row_free(v).clamp(self.frame.top, self.frame.bottom)
+    }
+
+    /// Ticks in increasing value: (value, whether it is a power of ten).
+    fn ticks(&self) -> Vec<(f64, bool)> {
+        if self.high <= 0.0 {
+            return Vec::new();
+        }
+        let (from, to) = (self.low * (1.0 - 1e-9), self.high * (1.0 + 1e-9));
+        let mut out = Vec::new();
+        for decade in self.low.log10().floor() as i32 - 1..=self.high.log10().ceil() as i32 {
+            let unit = 10f64.powi(decade);
+            if unit.is_infinite() {
+                break; // an infinite top (1.8 x a value near f64::MAX) would never run out of decades
+            }
+            for m in 1..=9 {
+                let v = m as f64 * unit;
+                if v >= from && v <= to {
+                    out.push((v, m == 1));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A power-of-ten label: `1`, `10`, else `10^{d}`.
+fn decade_label(v: f64) -> String {
+    match v.log10().round() as i32 {
+        0 => "1".into(),
+        1 => "10".into(),
+        d => format!("10^{{{d}}}"),
+    }
+}
+
+/// Data over model in one bin, with its error (spec section 6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Quotient {
+    r: f64,
+    err: f64,
+}
+
+fn quotients(data: &Series, model: &[f64], spread: &[f64]) -> Vec<Quotient> {
+    let mut out = Vec::with_capacity(model.len());
+    for (b, (&m, &sm)) in model.iter().zip(spread).enumerate() {
+        let (d, sd) = (data.values[b], data.errors[b]);
+        let m2 = m * m;
+        out.push(Quotient { r: d / m, err: (sd * sd * m2 + sm * sm * d * d).sqrt() / m2 });
+    }
+    out
+}
+
+/// The lower pad's y range: the points with their errors and 5% room, never inside [0.6, 1.4].
+fn quotient_range(points: &[Quotient]) -> (f64, f64) {
+    let counted = points.iter().filter(|q| !(q.r == 0.0 && q.err == 0.0));
+    let (lo, hi) =
+        counted.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| (lo.min(q.r - q.err), hi.max(q.r + q.err)));
+    if lo > hi {
+        return (0.6, 1.4);
+    }
+    // the low end never starts above 1e9 (seen on the reference program; spec section 6 leaves it out)
+    let lo = lo.min(1e9);
+    let room = 0.05 * (hi - lo);
+    let bottom = if lo - room > 0.0 { lo - room } else { 0.01 };
+    (bottom.min(0.6), (hi + room).max(1.4))
+}
+
+/// The lower pad's linear y axis.
+struct LinearScale {
+    low: f64,
+    high: f64,
+    frame: Frame,
+}
+
+impl LinearScale {
+    fn row_free(&self, v: f64) -> f64 {
+        let f = &self.frame;
+        f.bottom - (v - self.low) / (self.high - self.low) * (f.bottom - f.top)
+    }
+
+    fn row(&self, v: f64) -> f64 {
+        self.row_free(v).clamp(self.frame.top, self.frame.bottom)
+    }
+}
+
+/// The power of ten shown apart from the lower pad's labels: a multiple of 3 once a label reaches 1e5, else 0.
+fn label_power(majors: &[f64]) -> i32 {
+    let biggest = majors.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+    if biggest >= 1e5 {
+        3 * (biggest.log10() / 3.0).floor() as i32
+    } else {
+        0
+    }
+}
+
+/// The legend's rows for `n` backgrounds (spec section 8): the box bottom drops 0.51/9 of the pad per background
+/// past the first, and N + 3 equal rows fill the box.
+struct KeyGrid {
+    /// The box's bottom edge, an upper-pad fraction (may be negative).
+    bottom: f64,
+    /// One row's height, an upper-pad fraction.
+    pitch: f64,
+}
+
+impl KeyGrid {
+    fn new(n: usize) -> KeyGrid {
+        let bottom = 0.71 - (n as f64 - 1.0) * 0.51 / 9.0;
+        KeyGrid { bottom, pitch: (KEY_TOP - bottom) / (n + 3) as f64 }
+    }
+
+    /// The pixel row through the middle of row `j` (0 at the top).
+    fn middle(&self, j: usize) -> f64 {
+        UPPER.y(KEY_TOP - (j as f64 + 0.5) * self.pitch)
+    }
+
+    /// The whole-pixel text baseline of row `j`.
+    fn baseline(&self, j: usize) -> f64 {
+        pix(UPPER.y(KEY_TOP - (j as f64 + 0.5) * self.pitch - 0.225 * self.pitch))
+    }
+
+    /// Half the height of a box symbol, pixels.
+    fn half_height(&self) -> f64 {
+        0.35 * self.pitch * UPPER.height()
+    }
+
+    /// How far the data symbol's error bar reaches from its centre, pixels.
+    fn bar(&self) -> f64 {
+        0.30 * self.pitch * UPPER.height()
+    }
+}
+
+/// Columns of a figure: the left edge of every bin and the right edge of the last.
+fn bin_edges(f: &Frame, n: usize) -> Vec<f64> {
+    let width = (f.x1 - f.x0) / n as f64;
+    (0..=n).map(|i| f.x0 + i as f64 * width).collect()
+}
+
+/// A stack layer: the filled outline of `heights` down to the frame's bottom, then its black top line.
+fn layer(c: &mut Canvas, scale: &LogScale, edges: &[f64], heights: &[f64], color: Option<Color>, line: &Stroke) {
+    let f = &scale.frame;
+    let steps: Vec<(f64, f64)> = heights
+        .iter()
+        .enumerate()
+        .flat_map(|(b, &h)| [(edges[b], scale.row(h)), (edges[b + 1], scale.row(h))])
+        .collect();
+    if let Some(color) = color {
+        let mut outline = Vec::with_capacity(steps.len() + 2);
+        outline.push((f.x0, f.bottom));
+        outline.extend(&steps);
+        outline.push((f.x1, f.bottom));
+        c.fill(&outline, color);
+    }
+    c.polyline(&steps, line);
+}
+
+/// The short black mark at a bin centre that ends at the model's row, when that row is inside the frame.
+fn centre_mark(c: &mut Canvas, f: &Frame, centre: f64, row: f64) {
+    if row >= f.top && row <= f.bottom {
+        c.line(centre - 1.0 / PT, row, centre, row, &thin(Color::BLACK));
+    }
+}
+
+pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
+    let group = &fig.group.name;
+    let input = &fig.stack;
+    if input.channels.is_empty() {
+        return Err(format!("group {group}: no channels"));
+    }
+    let Some(data) = &input.data else {
+        return Err(format!(
+            "group {group}: the input has no data for these channels; the KU stack layout is the one with data and a \
+             ratio pad"
+        ));
+    };
+    if input.backgrounds.is_empty() {
+        return Err(format!("group {group}: no background processes above 1e-7"));
+    }
+
+    let stacked = stack_up(&input.backgrounds, data);
+    // fallback colours go out in stacking order, before anything else asks for one
+    let colors: Vec<Color> = stacked.order.iter().map(|&k| ku.color(&input.backgrounds[k].name)).collect();
+    let n = input.channels.len();
+    let model = &stacked.tops[0];
+    let black = thin(Color::BLACK);
+
+    let mut c = Canvas::new(W, H, PT);
+    c.set_page((W * PT).ceil(), (H * PT).ceil());
+
+    // ---- upper pad
+    let f = UPPER.frame(0.10, 0.01);
+    let scale = LogScale::new(stacked.floor, stacked.largest, f);
+    let edges = bin_edges(&f, n);
+    let ticks = scale.ticks();
+
+    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), Some(&black));
+    c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
+    c.line(f.x0, f.bottom, f.x0, f.top, &black);
+    for &(v, _) in &ticks {
+        let y = scale.row(v);
+        c.line(f.x1, y, f.x0, y, &dotted());
+    }
+    layer(&mut c, &scale, &edges, model, Some(colors[0]), &black);
+
+    c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
+    let x_tick = 0.03 * (f.x1 - f.x0) / W * UPPER.height();
+    for &x in &edges {
+        c.line(x, f.bottom - x_tick, x, f.bottom, &black);
+    }
+    c.line(f.x0, f.bottom, f.x0, f.top, &black);
+    let y_tick = 0.03 * (f.bottom - f.top) / UPPER.height() * W;
+    for &(v, power) in &ticks {
+        let y = scale.row(v);
+        c.line(f.x0 + if power { y_tick } else { 0.5 * y_tick }, y, f.x0, y, &black);
+        if power {
+            Latex::new(&decade_label(v), pix(TOP_LABEL_RIGHT), pix(y), 0.05, 42, 32).draw(&mut c, &UPPER.text);
+        }
+    }
+    let middle = 0.5 * (f.top + f.bottom);
+    Latex::new("N_{events}", pix(TOP_TITLE_X), pix(middle), 0.072, 42, 22).angle(90.0).draw(&mut c, &UPPER.text);
+
+    for (heights, &color) in stacked.tops.iter().zip(&colors) {
+        layer(&mut c, &scale, &edges, heights, Some(color), &black);
+    }
+    layer(&mut c, &scale, &edges, model, None, &Stroke::solid(Color::RED, SUM_WIDTH));
+
+    for (b, (&v, &e)) in data.values.iter().zip(&data.errors).enumerate() {
+        if v > 0.0 {
+            let (lo, hi) = (scale.row_free(v - e), scale.row_free(v + e));
+            point(&mut c, &f, edges[b], edges[b + 1], scale.row_free(v), lo, hi, DATA_RADIUS);
+        }
+    }
+    for b in 0..n {
+        let (m, s) = (model[b], stacked.spread[b]);
+        hatch(&mut c, &UPPER, edges[b], scale.row(m + s), edges[b + 1], scale.row(m - s));
+        centre_mark(&mut c, &f, 0.5 * (edges[b] + edges[b + 1]), scale.row_free(m));
+    }
+
+    draw_key(&mut c, ku, input, &stacked, &colors);
+
+    let neighbours = bins::risr_neighbours(fig.all_groups);
+    let tiers = bins::tiers(&input.channels, fig.group, &neighbours);
+    let heading = bins::title(fig.group, fig.all_groups, &tiers, &input.channels);
+    let header_y = pix(UPPER.y(0.94));
+    Latex::new("#bf{CMS} Preliminary", pix(LEFT * W), header_y, 0.06, 42, 11).draw(&mut c, &UPPER.text);
+    Latex::new(&heading, pix((1.0 - RIGHT) * W), header_y, 0.06, 42, 31).draw(&mut c, &UPPER.text);
+
+    // ---- lower pad
+    let f = LOWER.frame(0.01, 0.35);
+    let points = quotients(data, model, &stacked.spread);
+    let (low, high) = quotient_range(&points);
+    let scale = LinearScale { low, high, frame: f };
+    let (majors, minors) = linear_ticks(low, high, 5, 5);
+    let power = label_power(&majors);
+
+    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), Some(&black));
+    c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
+    c.line(f.x0, f.bottom, f.x0, f.top, &black);
+    for &v in &majors {
+        let y = scale.row(v);
+        c.line(f.x1, y, f.x0, y, &dotted());
+    }
+    for (b, q) in points.iter().enumerate() {
+        if q.r != 0.0 {
+            let (lo, hi) = (scale.row_free(q.r - q.err), scale.row_free(q.r + q.err));
+            point(&mut c, &f, edges[b], edges[b + 1], scale.row_free(q.r), lo, hi, RATIO_RADIUS);
+        }
+    }
+    for b in 0..n {
+        let t = stacked.spread[b] / model[b];
+        hatch(&mut c, &LOWER, edges[b], scale.row(1.0 + t), edges[b + 1], scale.row(1.0 - t));
+        centre_mark(&mut c, &f, 0.5 * (edges[b] + edges[b + 1]), scale.row_free(1.0));
+    }
+
+    c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
+    let labels: Vec<String> = input.channels.iter().map(|ch| bins::short_label(ch)).collect();
+    if tick_labels_differ(&labels) {
+        let (vertical, size) = tick_label_layout(n);
+        let (align, angle) = if vertical { (32, 90.0) } else { (23, 0.0) };
+        let y = pix(f.bottom + 0.005 * LOWER.height() + TICK_LABEL_DY);
+        for (b, label) in labels.iter().enumerate() {
+            let x = pix(0.5 * (edges[b] + edges[b + 1]));
+            Latex::new(label, x, y, size * 2.0 / 3.0, 42, align).angle(angle).draw(&mut c, &LOWER.text);
+        }
+    }
+    let x_tick = 0.03 * (f.x1 - f.x0) / W * LOWER.height();
+    for &x in &edges {
+        c.line(x, f.bottom - x_tick, x, f.bottom, &black);
+    }
+    c.line(f.x0, f.bottom, f.x0, f.top, &black);
+    let y_tick = 0.03 * (f.bottom - f.top) / LOWER.height() * W;
+    for &v in &minors {
+        let on_major = majors.iter().any(|m| (m - v).abs() <= 1e-9 * (1.0 + v.abs()));
+        let y = scale.row(v);
+        c.line(f.x0 + if on_major { y_tick } else { 0.5 * y_tick }, y, f.x0, y, &black);
+    }
+    let unit = 10f64.powi(power);
+    for &v in &majors {
+        let text = number(v / unit);
+        Latex::new(&text, pix(RATIO_LABEL_RIGHT), pix(scale.row(v)), 0.055, 42, 32).draw(&mut c, &LOWER.text);
+    }
+    if power != 0 {
+        c.begin_clip(0.0, LOWER.top, W, LOWER.height());
+        let text = format!("#times10^{{{power}}}");
+        Latex::new(&text, pix(EXPONENT_X), pix(LOWER.top + 1.0), 0.055, 42, 11).draw(&mut c, &LOWER.text);
+        c.end_clip();
+    }
+    let middle = 0.5 * (f.top + f.bottom);
+    Latex::new("#frac{data}{bkg model}", pix(RATIO_TITLE_X), pix(middle), 0.07, 42, 22)
+        .angle(90.0)
+        .draw(&mut c, &LOWER.text);
+    draw_brackets(&mut c, &LOWER, &tiers, &labels);
+    Ok(c)
+}
+
+/// One legend row's symbol.
+enum Symbol {
+    Line,
+    Filled(Color),
+    Marker,
+    Hatched,
+}
+
+/// The legend (spec section 8): a white box, then each row's symbol and text, top to bottom.
+fn draw_key(c: &mut Canvas, ku: &Ku, input: &crate::stack::StackData, stacked: &Stacked, colors: &[Color]) {
+    let mut rows: Vec<(Symbol, String)> = vec![(Symbol::Line, "SM total".into())];
+    for (&k, &color) in stacked.order.iter().zip(colors) {
+        rows.push((Symbol::Filled(color), ku.label(&input.backgrounds[k].name)));
+    }
+    rows.push((Symbol::Marker, "Data".into()));
+    rows.push((Symbol::Hatched, "Bkg unc.".into()));
+
+    let grid = KeyGrid::new(stacked.order.len());
+    let (top_row, bottom_row) = (UPPER.y(KEY_TOP), UPPER.y(grid.bottom));
+    c.rect(KEY_LEFT * W, top_row, (KEY_RIGHT - KEY_LEFT) * W, bottom_row - top_row, Some(Color::WHITE), None);
+
+    let xm = (KEY_LEFT + KEY_SYMBOL / 2.0) * W;
+    let half = KEY_SYMBOL * 0.35 * W;
+    let (xl, xr) = (xm - half, xm + half);
+    let (dy, bar) = (grid.half_height(), grid.bar());
+    let text_x = pix((KEY_LEFT + KEY_SYMBOL) * W);
+    let black = thin(Color::BLACK);
+    for (j, (symbol, text)) in rows.iter().enumerate() {
+        let y = grid.middle(j);
+        match symbol {
+            Symbol::Line => c.line(xl, y, xr, y, &Stroke::solid(Color::RED, SUM_WIDTH)),
+            Symbol::Filled(color) => {
+                c.fill(&[(xl, y + dy), (xr, y + dy), (xr, y - dy), (xl, y - dy)], *color);
+                c.line(xl, y - dy, xr, y - dy, &black);
+                c.line(xl, y + dy, xr, y + dy, &black);
+                c.line(xr, y + dy, xr, y - dy, &black);
+                c.line(xl, y + dy, xl, y - dy, &black);
+            }
+            Symbol::Marker => {
+                c.line(xm, y - GAP, xm, y - bar, &black);
+                c.line(xm, y + GAP, xm, y + bar, &black);
+                c.circle(xm, y, DATA_RADIUS, Color::BLACK);
+            }
+            Symbol::Hatched => hatch(c, &UPPER, xl, y - dy, xr, y + dy),
+        }
+        if !text.is_empty() {
+            Latex::new(text, text_x, grid.baseline(j), 0.05, 132, 11).draw(c, &UPPER.text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
