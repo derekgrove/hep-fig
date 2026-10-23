@@ -127,10 +127,10 @@ impl HorizontalAxis<'_> {
     }
 }
 
-/// The whole pixel a text is anchored at. Brief: text.md, "Anchoring on whole pixels".
+/// The whole pixel a text is anchored at: the one at or below `v`, counting values a hair under a whole number as
+/// that number.
 pub fn pixel(v: f64) -> f64 {
-    let _ = v;
-    todo!("text.md: Anchoring on whole pixels")
+    (v + 5e-5).floor()
 }
 
 /// The text of a number as C's `printf("%.<prec>g")` writes it.
