@@ -52,8 +52,9 @@ unchanged, as data (no ROOT code is included):
                              NLO+NLL results of the LHC SUSY Cross Section Working Group,
                              https://twiki.cern.ch/twiki/bin/view/LHCPhysics/SUSYCrossSections
   src/styles/ku/processes.toml  the colours marked "ROOT 70xx" (ROOT colours 7000-7074) are the palette of
-                             RestFrames (src/RFPlot.cc, GPL-2.0-or-later); the start of the `fallback` list is the
-                             CMS colour set of M. Petroff (arXiv:2107.02270)
+                             RestFrames (src/RFPlot.cc, GPL-2.0-or-later); the `fallback` list is the CMS colour
+                             set of M. Petroff (arXiv:2107.02270, its first 20 entries) followed by RestFrames'
+                             colours 7000-7074 (the other 40)
 
 
 4. The KU style and CascadesCombine
