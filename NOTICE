@@ -95,7 +95,7 @@ Apache-2.0 for the files above.
 
 The KU style (src/styles/ku/) reproduces CascadesCombine's figures, so that hepfig's figures can be laid beside the
 framework's. Its code is hepfig's own, under hepfig's licence (apart from the ROOT-derived parts in section 1).
-So that the figures match, it carries data taken from CascadesCombine's output:
+So that the figures match, it carries data taken from CascadesCombine (its plotting tables and its figures):
 
   src/styles/ku/processes.toml  the process legend titles and fill colours
   src/styles/ku/impacts.rs      the parameter label tables and the nuisance group table of the custom impacts
