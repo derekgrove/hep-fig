@@ -3,7 +3,7 @@
 //!
 //! - a 900x800 TCanvas (896x772 pixels drawn, a 20 cm wide page), ROOT's default style;
 //! - upper pad (canvas 0.3-1, bottom margin 0.02, grid): the histogram as `E1` points (marker 20), x zoomed to
-//!   ±0.5·ceil(2·max |centre of a filled bin|) (whole bins, as `SetRangeUser` keeps them), y from 0 to 1.25 x the
+//!   ±0.5·ceil(2·max |centre of a filled bin|) (the whole bins that range overlaps), y from 0 to 1.25 x the
 //!   largest bin in that range; the Gaussian N/(σ√2π)·exp(-½((x-μ)/σ)²) in blue (width 3), μ and σ the histogram's
 //!   mean and standard deviation (`GetMean`, `GetStdDev`), N its integral x the bin width, drawn over the
 //!   histogram's whole x range with 100 points;
@@ -44,37 +44,6 @@ fn f32v(v: f64) -> f64 {
     v as f32 as f64
 }
 
-/// `TAxis::FindFixBin` for fixed bins.
-fn find_bin(h: &Histogram, x: f64) -> usize {
-    let (lo, hi, n) = (h.xaxis.min, h.xaxis.max, h.bins());
-    if x < lo {
-        0
-    } else if x >= hi {
-        n + 1
-    } else {
-        1 + (n as f64 * (x - lo) / (hi - lo)) as usize
-    }
-}
-
-/// The bins `TAxis::SetRangeUser(lo, hi)` keeps, as `TAxis::SetRange` stores them: a range reaching past the axis
-/// keeps the underflow (0) or overflow (bins + 1) bin; an empty one is reset to all bins.
-fn range_user(h: &Histogram, lo: f64, hi: f64) -> (usize, usize) {
-    let mut first = find_bin(h, lo) as i64;
-    let mut last = find_bin(h, hi) as i64;
-    if h.low_edge(first as usize) + h.width(first.max(1) as usize) <= lo {
-        first += 1;
-    }
-    if h.low_edge(last as usize) >= hi {
-        last -= 1;
-    }
-    let cells = h.bins() as i64 + 1;
-    if last < first || (first < 0 && last < 0) || (first > cells && last > cells) || (first == 0 && last == 0) {
-        (1, h.bins())
-    } else {
-        (first.max(0) as usize, last.min(cells) as usize)
-    }
-}
-
 fn dotted(c: &Canvas) -> Stroke {
     Stroke { color: Color::BLACK, width: c.line_unit(), dash: Some(vec![1.0 / PT, 2.0 / PT]) }
 }
@@ -94,7 +63,7 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     // the x zoom: symmetric about 0, out to the first half-integer at or beyond every filled bin's centre
     let reach = (1..=h.bins()).filter(|&i| h.content(i) > 0.0).map(|i| h.center(i).abs()).fold(0.0f64, f64::max);
     let half_width = (2.0 * reach).ceil() / 2.0;
-    let (first, last) = range_user(h, -half_width, half_width);
+    let (first, last) = hist::zoom_bins(h.bins(), |i| h.low_edge(i), -half_width, half_width);
     let ymax_hist = (first..=last).map(|i| h.content(i)).fold(-f64::MAX, f64::max) * 1.25;
     // THistPainter: minimum 0 and maximum set; equal limits become 0..1
     let (ymin_u, ymax_u) = if 0.0 >= ymax_hist { (0.0, 1.0) } else { (0.0, ymax_hist) };

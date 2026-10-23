@@ -35,6 +35,21 @@ pub fn pad_range(amin: f64, amax: f64, lo: f32, hi: f32) -> (f64, f64) {
     (amin - d * lo as f64, amax + d * hi as f64)
 }
 
+/// The bins an x zoom to [lo, hi] shows, as (first, last): every cell whose extent overlaps the open interval
+/// (lo, hi). The cells are the underflow 0 (everything below `edge(1)`), the bins 1..=n, and the overflow n + 1
+/// (everything from `edge(n + 1)` on), where `edge(i)` is the lower edge of bin i. A zoom that reaches no regular
+/// bin shows all of them.
+pub fn zoom_bins(n: usize, edge: impl Fn(usize) -> f64, lo: f64, hi: f64) -> (usize, usize) {
+    let below = |cell: usize| if cell == 0 { f64::NEG_INFINITY } else { edge(cell) };
+    let above = |cell: usize| if cell > n { f64::INFINITY } else { edge(cell + 1) };
+    let first = (0..=n + 1).find(|&cell| above(cell) > lo);
+    let last = (0..=n + 1).rev().find(|&cell| below(cell) < hi);
+    match (first, last) {
+        (Some(a), Some(b)) if a <= b && a <= n && b >= 1 => (a, b),
+        _ => (1, n),
+    }
+}
+
 /// A linear axis over the whole frame [amin, amax] (`ndiv` divisions) in a pad whose range along the axis is
 /// r1..r2. The ticks are those of [`axis::linear`] over the frame: ticks past the frame never show, so the pad
 /// range does not change anything.
@@ -171,6 +186,22 @@ mod tests {
         let (a, b) = pad_range(0.0, 8.0, 0.1, 0.1);
         assert!((a + 1.0).abs() < 1e-6 && (b - 9.0).abs() < 1e-6);
         assert_eq!(pad_linear(0.0, 5.0, 510, -1.0, 6.0), axis::linear(0.0, 5.0, 510));
+    }
+
+    #[test]
+    fn zooms() {
+        // ten bins of width 1 from -5 to 5
+        let edge = |i: usize| -6.0 + i as f64;
+        assert_eq!(zoom_bins(10, edge, -2.5, 2.5), (3, 8));
+        // a zoom ending on bin edges stops at them
+        assert_eq!(zoom_bins(10, edge, -2.0, 2.0), (4, 7));
+        // past the axis: underflow and overflow cells come in
+        assert_eq!(zoom_bins(10, edge, -7.0, 9.0), (0, 11));
+        // a point inside a bin shows that bin; a point on an edge, or a zoom outside the bins, shows them all
+        assert_eq!(zoom_bins(10, edge, 0.5, 0.5), (6, 6));
+        assert_eq!(zoom_bins(10, edge, 0.0, 0.0), (1, 10));
+        assert_eq!(zoom_bins(10, edge, -9.0, -8.0), (1, 10));
+        assert_eq!(zoom_bins(10, edge, 8.0, 9.0), (1, 10));
     }
 
     #[test]

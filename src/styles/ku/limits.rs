@@ -25,6 +25,7 @@ use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis
 use crate::render::colors;
 use crate::render::curve::smooth_curve;
 use crate::render::delaunay::Interpolator;
+use crate::render::hist;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::zaxis::{self, viridis, PaletteAxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
@@ -77,32 +78,9 @@ impl Axis {
     fn low(&self, bin: usize) -> f64 {
         self.min + (bin as f64 - 1.0) * self.width()
     }
-    fn find(&self, x: f64) -> usize {
-        if x < self.min {
-            0
-        } else if x >= self.max || x.is_nan() {
-            self.n + 1
-        } else {
-            1 + (self.n as f64 * (x - self.min) / (self.max - self.min)) as usize
-        }
-    }
-    /// `SetRangeUser` then `SetRange`: the first and last bins shown, which can be the underflow (0) and overflow
-    /// (n + 1) bins when the range reaches beyond the axis.
-    fn range_user(&self, lo: f64, hi: f64) -> (usize, usize) {
-        let mut first = self.find(lo) as i64;
-        let mut last = self.find(hi) as i64;
-        if self.low(first as usize + 1) <= lo {
-            first += 1;
-        }
-        if self.low(last as usize) >= hi {
-            last -= 1;
-        }
-        let cells = self.n as i64 + 1;
-        if last < first || (first < 0 && last < 0) || (first > cells && last > cells) || (first == 0 && last == 0) {
-            (1, self.n)
-        } else {
-            (first.max(0) as usize, last.min(cells) as usize)
-        }
+    /// The bins a zoom to [lo, hi] shows (see [`hist::zoom_bins`]).
+    fn zoom(&self, lo: f64, hi: f64) -> (usize, usize) {
+        hist::zoom_bins(self.n, |i| self.low(i), lo, hi)
     }
 }
 
@@ -525,8 +503,8 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits) -> Result<Vec<Figure>, String> {
     scale_by_xsec(&mut h);
     let view = View {
         hist: &h,
-        xr: h.x.range_user(100.0, 500.0),
-        yr: h.y.range_user(3.0, 150.0),
+        xr: h.x.zoom(100.0, 500.0),
+        yr: h.y.zoom(3.0, 150.0),
         xtitle: "m_{( \\~{\\chi}^{\\pm}_{1}, \\~{\\chi}^{0}_{2})} [GeV]",
         ytitle: "\\Delta m(\\~{\\chi}^{\\pm}_{1}, \\~{\\chi}^{0}_{1}) [GeV]",
         ztitle: "95% CL upper limit [fb]",

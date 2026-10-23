@@ -125,14 +125,14 @@ impl Frame {
         u >= self.ux_min() && u <= self.ux_max() && v >= self.uy_min() && v <= self.uy_max()
     }
 
-    /// The part of the segment (pad coordinates) inside the frame (`TPad::Clip`), if any.
+    /// The part of the segment (pad coordinates) inside the frame, if any.
     pub fn clip(&self, a: (f64, f64), b: (f64, f64)) -> Option<((f64, f64), (f64, f64))> {
         clip(a, b, (self.ux_min(), self.uy_min(), self.ux_max(), self.uy_max()))
     }
 }
 
-/// The part of segment `a`-`b` inside the box (xmin, ymin, xmax, ymax), as `TPad::Clip` cuts it (Cohen-Sutherland:
-/// the outside end moved onto the crossed edge).
+/// The part of segment `a`-`b` inside the box (xmin, ymin, xmax, ymax), by Cohen-Sutherland clipping: each end that
+/// lies outside is moved onto the edge the segment crosses.
 pub fn clip(a: (f64, f64), b: (f64, f64), bx: (f64, f64, f64, f64)) -> Option<((f64, f64), (f64, f64))> {
     let (xmin, ymin, xmax, ymax) = bx;
     let code = |p: (f64, f64)| -> u8 {

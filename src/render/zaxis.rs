@@ -16,21 +16,21 @@ pub const VIRIDIS_RED: [f64; 9] = [26.0, 51.0, 43.0, 33.0, 28.0, 35.0, 74.0, 144
 pub const VIRIDIS_GREEN: [f64; 9] = [9.0, 24.0, 55.0, 87.0, 118.0, 150.0, 180.0, 200.0, 222.0];
 pub const VIRIDIS_BLUE: [f64; 9] = [30.0, 96.0, 112.0, 114.0, 112.0, 101.0, 72.0, 35.0, 0.0];
 
-/// A palette of `ncolors` colours through the anchors (`stops` in 0..1, components in 0..1): each stretch between
-/// two anchors gets its share of the colours, running from the first anchor (included) towards the next (not
-/// included).
+/// A palette of `ncolors` colours through the anchors (`stops` in 0..1, components in 0..1). Anchor k sits at colour
+/// slot floor(ncolors x stops[k]); each slot takes the straight-line mix of the anchors on either side of it, so a
+/// stretch runs from its first anchor (included) towards the next (not included).
 pub fn gradient(stops: &[f64], red: &[f64], green: &[f64], blue: &[f64], ncolors: usize) -> Vec<Color> {
-    let n = ncolors as f64;
-    let mut out = Vec::with_capacity(ncolors);
-    for k in 1..stops.len() {
-        let count = (n * stops[k]).floor() as usize - (n * stops[k - 1]).floor() as usize;
-        let mix = |c: &[f64], t: f64| c[k - 1] + t * (c[k] - c[k - 1]);
-        for j in 0..count {
-            let t = j as f64 / count as f64;
-            out.push(Color(mix(red, t), mix(green, t), mix(blue, t)));
-        }
-    }
-    out
+    let slot: Vec<usize> = stops.iter().map(|s| (ncolors as f64 * s).floor() as usize).collect();
+    let (start, end) = (slot[0], slot[slot.len() - 1]);
+    (start..end)
+        .map(|i| {
+            // the anchor at or below slot i whose stretch holds it, and how far along that stretch i is
+            let k = slot.partition_point(|&a| a <= i) - 1;
+            let t = (i - slot[k]) as f64 / (slot[k + 1] - slot[k]) as f64;
+            let mix = |c: &[f64]| c[k] + t * (c[k + 1] - c[k]);
+            Color(mix(red), mix(green), mix(blue))
+        })
+        .collect()
 }
 
 /// The kViridis palette, 255 colours.
