@@ -10,7 +10,7 @@
 //! - the parent-mass axis starts at 0 with max(MP) + 2 bins up to max(MP) + 1 (`m_min_MP` is never set, so it stays
 //!   -1); the `can_MC` y axis has max(MP) + 1 - min(MC) bins from min(MC) + 1 to max(MC) + 1;
 //! - the colours are r x the TChiWZ cross section ([`super::xsec`], fb) on a log scale, palette kViridis, 20 levels;
-//!   `can_dM`'s colours come from the observed limits (the macro's "hack"), its contours from the expected ones;
+//!   `can_dM`'s colours come from the observed limits, its contours from the expected ones;
 //! - the contours are, row by row, the first bin from the left (then the last from the right, top down) where
 //!   r <= 1, drawn as smooth curves (`TGraph::Draw("C")`): expected solid (width 5), ±1σ dashed (width 4); colour
 //!   7043 (undefined in ROOT, so white) in `can_MC`, magenta in `can_dM`;
@@ -277,15 +277,11 @@ fn edges(h: &Hist, dm: bool) -> Vec<(f64, f64)> {
     out
 }
 
-/// r x the TChiWZ cross section in every filled bin (`Plot2DHist_*`).
+/// Turn r into a cross-section limit: every filled bin times the TChiWZ cross section at its parent mass.
 fn scale_by_xsec(h: &mut Hist) {
-    for ix in 0..h.x.n {
-        let xsec = xsec::tchiwz(h.x.center(ix));
-        for v in h.c[ix].iter_mut() {
-            if *v > 0.0 {
-                *v *= xsec;
-            }
-        }
+    for (ix, column) in h.c.iter_mut().enumerate() {
+        let sigma = xsec::tchiwz(h.x.center(ix));
+        column.iter_mut().filter(|v| **v > 0.0).for_each(|v| *v *= sigma);
     }
 }
 
@@ -545,11 +541,12 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits) -> Result<Vec<Figure>, String> {
         (plane.contour(Kind::Down, true), stroke(magenta1, 4.0, 7)),
     ];
     paint_contours(&mut c, &f, &lines);
-    let (exppos, lgap) = (0.25, 0.842 - 0.83);
-    ndc_latex(&mut c, &text, "expected #pm 1 #sigma", 0.23, exppos, 0.035, 12);
-    ndc_line(&mut c, 0.18, exppos, 0.22, exppos, &stroke(magenta, 2.0, 1));
-    ndc_line(&mut c, 0.18, exppos + lgap, 0.22, exppos + lgap, &stroke(magenta1, 2.0, 3));
-    ndc_line(&mut c, 0.18, exppos - lgap, 0.22, exppos - lgap, &stroke(magenta1, 2.0, 3));
+    // the key: a solid line for the expected contour with dotted ones just above and below it for ±1σ
+    ndc_latex(&mut c, &text, "expected #pm 1 #sigma", 0.23, 0.25, 0.035, 12);
+    ndc_line(&mut c, 0.18, 0.25, 0.22, 0.25, &stroke(magenta, 2.0, 1));
+    for y in [0.262, 0.238] {
+        ndc_line(&mut c, 0.18, y, 0.22, y, &stroke(magenta1, 2.0, 3));
+    }
     let can_dm = c;
 
     // the macro's names, <file>_can_MC and <file>_can_dM (no dots: the output extension is appended)

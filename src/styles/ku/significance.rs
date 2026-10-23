@@ -113,11 +113,11 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
             c.circle(ux(i as f64 + 1.0), uy(p.z), 1.1 * 4.0, Color::BLACK);
         }
     }
-    let dx = (umax - umin) * 0.02;
-    let dy = (vmax - vmin) * 0.02;
+    // each value printed up and to the right of its point, by 2% of the axis ranges
+    let nudge = ((umax - umin) * 0.02, (vmax - vmin) * 0.02);
     for (i, p) in set.points.iter().enumerate() {
-        let text = format!("{:.3}", p.z);
-        Latex::new(&text, pix(ux(i as f64 + 1.0 + dx)), pix(uy(p.z + dy)), 0.032, 42, 12).draw(&mut c, &pad);
+        let at = (ux(i as f64 + 1.0 + nudge.0), uy(p.z + nudge.1));
+        Latex::new(&format!("{:.3}", p.z), pix(at.0), pix(at.1), 0.032, 42, 12).draw(&mut c, &pad);
     }
 
     Latex::new("#bf{CMS} Simulation Preliminary", pix(0.085 * W), pix((1.0 - 0.938) * H), 0.04, 42, 11).draw(&mut c, &pad);

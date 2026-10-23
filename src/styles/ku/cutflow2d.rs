@@ -1,5 +1,5 @@
-//! The 2D yield tables of CascadesCombine's `PlotYields.x` (PlottingTools.h `MakeAndPlotCutflow2D` and
-//! `Plot_EventCount2D`, 60032a6, drawn by ROOT 6.30 as a `TH2D` with option `COLZ`).
+//! The 2D yield tables of CascadesCombine's `PlotYields.x` (60032a6), as ROOT 6.30 draws a `TH2D` with option
+//! `COLZ`.
 //!
 //! - a 1200x700 canvas, margins left and right 0.13, bottom 0.17, top 0.06, grid in x and y;
 //! - one cell per (bin, process), coloured with ROOT's default palette (kBird, 20 levels), logarithmic for the
@@ -29,18 +29,27 @@ const NDIVZ: i32 = 20;
 const BOX_LINE_PT: f64 = 0.4;
 
 fn z_title(mode: Mode, lumi: i64) -> String {
+    let scaled = format!("scaled to {lumi} fb^{{-1}}");
     match mode {
-        Mode::Yield => format!("N_{{events}} passing category scaled to {lumi} fb^{{-1}}"),
         Mode::Raw => "N_{events} passing category".into(),
-        Mode::SoB => format!("#frac{{N_{{events}}}}{{N_{{TOT BKG}}}} for process in category scaled to {lumi} fb^{{-1}}"),
-        Mode::SoverSqrtB => {
-            format!("#frac{{N_{{events}}}}{{#sqrt{{N_{{TOT BKG}}}}}} for process in category scaled to {lumi} fb^{{-1}}")
-        }
         Mode::Zbi => "Z_{bi} for signal in category".into(),
-        Mode::Effective => {
-            format!("Effective yield = yield^{{2}}/err^{{2}} for process in category scaled to {lumi} fb^{{-1}}")
-        }
+        Mode::Yield => format!("N_{{events}} passing category {scaled}"),
+        Mode::Effective => format!("Effective yield = yield^{{2}}/err^{{2}} for process in category {scaled}"),
+        Mode::SoB => format!("#frac{{N_{{events}}}}{{N_{{TOT BKG}}}} for process in category {scaled}"),
+        Mode::SoverSqrtB => format!("#frac{{N_{{events}}}}{{#sqrt{{N_{{TOT BKG}}}}}} for process in category {scaled}"),
     }
+}
+
+/// A text size that starts at `size` and loses `step` for every bin beyond `free`, never going below `floor`
+/// (worked in single precision, as ROOT stores text sizes).
+fn shrunk(size: f32, step: f32, free: usize, floor: f32, bins: usize) -> f64 {
+    let beyond = bins.saturating_sub(free) as f32;
+    (size - step * beyond).max(floor) as f64
+}
+
+/// A table entry as printed: two significant digits below 1, three from 1 up.
+fn printed(v: f64) -> String {
+    format_g(v, if v < 1.0 { 2 } else { 3 })
 }
 
 /// A filled box as ROOT's PDF draws it.
@@ -118,14 +127,7 @@ pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
 
     // ---- x axis: bin names, then a tick and a grid line at every bin edge
     c.line(x0, bottom, x1, bottom, &black);
-    let mut xlabel = 0.039f32;
-    if nx > 5 {
-        xlabel -= 0.001f32 * (nx as f32 - 5.0);
-    }
-    if xlabel < 0.015 {
-        xlabel = 0.015;
-    }
-    let xsize = xlabel as f64 * 0.66666;
+    let xsize = shrunk(0.039, 0.001, 5, 0.015, nx) * 0.66666;
     let bin_px = (x1 - x0) / nx as f64;
     let angle = if nx > 50 {
         90.0
@@ -244,32 +246,23 @@ pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
     let title = z_title(t.mode, lumi);
     Latex::new(&title, pix(px1 + 1.6 * 0.03 * 1.03 * W), pix(0.5 * (top + bottom)), 0.03, 42, 22).angle(90.0).draw(&mut c, &pad);
 
-    // ---- the numbers
-    let mut text_size = 0.04f32;
-    if nx > 10 {
-        text_size -= 0.0016f32 * (nx as f32 - 10.0);
-    }
-    if text_size < 0.01 {
-        text_size = 0.01;
-    }
-    let text_size = text_size as f64;
+    // ---- the numbers: red, centred in their cells; ratio tables print anything under 1e-5 as 0. In the Z_bi table
+    // the background totals are not significances: their cells are masked white (all but a rim 0.3% of a cell wide
+    // at the sides and 0.6% of a cell tall at the top and bottom) and the numbers written in black.
+    let size = shrunk(0.04, 0.0016, 10, 0.01, nx);
+    let counts = matches!(t.mode, Mode::Yield | Mode::Raw);
     for (iy, row) in t.rows.iter().enumerate() {
+        let masked = t.mode == Mode::Zbi && row.kind == Kind::Total;
+        let (below, above) = (iy as f64 + 0.5, iy as f64 + 1.5);
         for (ix, &v) in row.values.iter().enumerate() {
-            let mut val = v;
-            if val < 1e-5 && t.mode != Mode::Yield && t.mode != Mode::Raw {
-                val = 0.0;
+            let (left, right) = (ix as f64 + 0.5, ix as f64 + 1.5);
+            if masked {
+                cell(&mut c, ux(left + 0.003), uy(above - 0.006), ux(right - 0.003), uy(below + 0.006), Color::WHITE);
             }
-            let label = if val < 1.0 { format_g(val, 2) } else { format_g(val, 3) };
-            let (xl, xh) = (ix as f64 + 0.5, ix as f64 + 1.5);
-            let (yl, yh) = (iy as f64 + 0.5, iy as f64 + 1.5);
-            let color = if t.mode == Mode::Zbi && row.kind == Kind::Total {
-                let (xp, yp) = (0.003 * (xh - xl), 0.006 * (yh - yl));
-                cell(&mut c, ux(xl + xp), uy(yh - yp), ux(xh - xp), uy(yl + yp), Color::WHITE);
-                Color::BLACK
-            } else {
-                Color::RED
-            };
-            Latex::new(&label, pix(ux(0.5 * (xl + xh))), pix(uy(0.5 * (yl + yh))), text_size, 42, 22).color(color).draw(&mut c, &pad);
+            let text = printed(if !counts && v < 1e-5 { 0.0 } else { v });
+            let ink = if masked { Color::BLACK } else { Color::RED };
+            let (x, y) = (pix(ux(ix as f64 + 1.0)), pix(uy(iy as f64 + 1.0)));
+            Latex::new(&text, x, y, size, 42, 22).color(ink).draw(&mut c, &pad);
         }
     }
 

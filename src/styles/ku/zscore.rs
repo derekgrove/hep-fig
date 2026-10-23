@@ -32,9 +32,11 @@ const W: f64 = 896.0;
 const H: f64 = 772.0;
 /// Points per pixel: ROOT's PDF page is 20 cm wide.
 const PT: f64 = 566.929_133_858_267_7 / W;
-const TITLE: f64 = 0.045;
-const LABEL: f64 = 0.040;
-const LOWER: f64 = 0.045;
+/// Axis label and title sizes: upper pad, then lower pad.
+const UPPER_LABEL: f64 = 0.04;
+const UPPER_TITLE: f64 = 0.045;
+const LOWER_LABEL: f64 = 0.085;
+const LOWER_TITLE: f64 = 0.09;
 /// ROOT's default histogram line colour (602) of the lower pad's frame histogram.
 const HIST_LINE: Color = Color(0.0, 0.0, 0.6);
 
@@ -81,20 +83,18 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     if h.bins() == 0 {
         return Err(format!("{}: no bins", h.name));
     }
-    let (mu, emu, sigma, esigma) = (h.mean(), h.mean_error(), h.std_dev(), h.std_dev_error());
-    let bw = h.width(1);
-    let n = h.integral() * bw;
-    let amp = n / (sigma * (2.0 * PI).sqrt());
-    let gauss = |x: f64| {
-        let t = (x - mu) / sigma;
-        amp * (-0.5 * (t * t)).exp()
+    // the model: a normal density with the histogram's mean and spread, scaled to its area (events x bin width)
+    let (centre, spread) = (h.mean(), h.std_dev());
+    let height = h.integral() * h.width(1) / (spread * (2.0 * PI).sqrt());
+    let model = |x: f64| {
+        let z = (x - centre) / spread;
+        height * (-(z * z) / 2.0).exp()
     };
 
-    // the x zoom: whole bins around the largest |centre| of a filled bin
-    let max_abs = (1..=h.bins()).filter(|&i| h.content(i) > 0.0).map(|i| h.center(i).abs()).fold(0.0f64, f64::max);
-    let xmax = 0.5 * (2.0 * max_abs).ceil();
-    let xmin = -xmax;
-    let (first, last) = range_user(h, xmin, xmax);
+    // the x zoom: symmetric about 0, out to the first half-integer at or beyond every filled bin's centre
+    let reach = (1..=h.bins()).filter(|&i| h.content(i) > 0.0).map(|i| h.center(i).abs()).fold(0.0f64, f64::max);
+    let half_width = (2.0 * reach).ceil() / 2.0;
+    let (first, last) = range_user(h, -half_width, half_width);
     let ymax_hist = (first..=last).map(|i| h.content(i)).fold(-f64::MAX, f64::max) * 1.25;
     // THistPainter: minimum 0 and maximum set; equal limits become 0..1
     let (ymin_u, ymax_u) = if 0.0 >= ymax_hist { (0.0, 1.0) } else { (0.0, ymax_hist) };
@@ -151,16 +151,16 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
         divisions: &ydiv,
         log: false,
         tick_size: h.yaxis.tick_length,
-        label_size: f32v(LABEL),
+        label_size: f32v(UPPER_LABEL),
         label_offset: h.yaxis.label_offset,
         font: h.yaxis.label_font as u16,
         grid_to: None,
     }
     .draw(&mut c, &ut, &black, &grid);
-    y_title(&mut c, &f, &upper, "Fit bins / 0.25", f32v(TITLE), 1.0, h.yaxis.title_font as u16);
+    y_title(&mut c, &f, &upper, "Fit bins / 0.25", f32v(UPPER_TITLE), 1.0, h.yaxis.title_font as u16);
     // the Gaussian, over the histogram's whole range
     let blue = Stroke::solid(Color(0.0, 0.0, 1.0), 3.0 * c.line_unit());
-    hist::function(&mut c, &f, h.xaxis.min, h.xaxis.max, 100, &gauss, &blue);
+    hist::function(&mut c, &f, h.xaxis.min, h.xaxis.max, 100, &model, &blue);
     // legend
     let mut leg = Legend::new(0.133, 0.65, 0.42, 0.87);
     leg.text_size = f32v(0.033);
@@ -174,8 +174,8 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
             graph: true,
         },
         Entry { label: "Gaussian model".into(), option: "l".into(), line: Some((Color(0.0, 0.0, 1.0), 3.0)), fill: None, marker: None, graph: false },
-        Entry::text(&format!("#mu = {mu:.3} #pm {emu:.3}")),
-        Entry::text(&format!("#sigma = {sigma:.3} #pm {esigma:.3}")),
+        Entry::text(&format!("#mu = {centre:.3} #pm {:.3}", h.mean_error())),
+        Entry::text(&format!("#sigma = {spread:.3} #pm {:.3}", h.std_dev_error())),
     ];
     leg.draw(&mut c, &upper);
     let (left, top) = (f32v(0.1), 1.0 - f32v(0.1));
@@ -186,16 +186,16 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     let lower = PadRect::of_canvas(W, H, 0.0, 0.0, 1.0, 0.30);
     let lt = lower.text();
     c.root_box(lower.x, lower.y, lower.x + lower.w, lower.y + lower.h, Color::WHITE, 1.0);
-    // an empty histogram leaves xmin = xmax = 0: TPad::Range refuses that range, so the pad keeps its default
+    // an empty histogram zooms to [0, 0]: TPad::Range refuses that range, so the pad keeps its default
     // [0, 1] x [0, 1], the axes span the whole pad, and only the frame box uses the frame's own (empty) range
-    let degenerate = xmax <= xmin;
+    let degenerate = half_width <= 0.0;
     let (g, gxdiv, gydiv) = if degenerate {
         let g = lower.frame(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0);
         let box_ = Frame { x1: lower.x(0.0), top: lower.y(5.0), bottom: lower.y(-5.0), ..g };
         frame_box(&mut c, &box_, &black);
         (g, hist::pad_linear(0.0, 1.0, 510, 0.0, 1.0), hist::pad_linear(0.0, 1.0, 510, 0.0, 1.0))
     } else {
-        let g = lower.frame(f32v(0.1), f32v(0.1), f32v(0.30), f32v(0.04), xmin, xmax, -5.0, 5.0);
+        let g = lower.frame(f32v(0.1), f32v(0.1), f32v(0.30), f32v(0.04), -half_width, half_width, -5.0, 5.0);
         frame_box(&mut c, &g, &black);
         (g, pad_axis(g.xmin, g.xmax, 510, 0.1, 0.1), pad_axis(g.ymin, g.ymax, 510, 0.30, 0.04))
     };
@@ -207,7 +207,7 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
         c.line(g.x0, g.py(0.0), g.x1, g.py(0.0), &Stroke::solid(HIST_LINE, c.line_unit()));
     }
     let lower_axes = |c: &mut Canvas, labels: bool| {
-        let size = if labels { f32v(LABEL + LOWER) } else { 0.0 };
+        let size = if labels { f32v(LOWER_LABEL) } else { 0.0 };
         HorizontalAxis {
             y: g.bottom,
             left: g.x0,
@@ -225,8 +225,8 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
         }
         .draw(c, &lt, &black, &grid);
         if labels {
-            let ylabel = 1.6 * f32v(TITLE + LOWER) * 1.0 * lower.h;
-            Latex::new("Post-fit #it{Z}_{corr} scores", pix(0.5 * (g.x0 + g.x1)), pix(g.bottom + ylabel), f32v(TITLE + LOWER), 42, 22)
+            let ylabel = 1.6 * f32v(LOWER_TITLE) * 1.0 * lower.h;
+            Latex::new("Post-fit #it{Z}_{corr} scores", pix(0.5 * (g.x0 + g.x1)), pix(g.bottom + ylabel), f32v(LOWER_TITLE), 42, 22)
                 .draw(c, &lt);
         }
         VerticalAxis {
@@ -245,7 +245,7 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
         }
         .draw(c, &lt, &black, &grid);
         if labels {
-            y_title(c, &g, &lower, "#frac{Data - Model}{Error}", f32v(TITLE + LOWER), f32v(0.4), 42);
+            y_title(c, &g, &lower, "#frac{Data - Model}{Error}", f32v(LOWER_TITLE), f32v(0.4), 42);
         }
     };
     lower_axes(&mut c, true);
@@ -253,7 +253,7 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
         .filter(|&i| h.error(i) > 0.0)
         .map(|i| {
             let x = h.center(i);
-            Point { x, y: (h.content(i) - gauss(x)) / h.error(i), exl: 0.0, exh: 0.0, eyl: 1.0, eyh: 1.0 }
+            Point { x, y: (h.content(i) - model(x)) / h.error(i), exl: 0.0, exh: 0.0, eyl: 1.0, eyh: 1.0 }
         })
         .collect();
     let look = Look { marker_style: 20, marker_size: 1.0, marker_color: Color::BLACK, line_color: Color::BLACK, line_width: 1.0, end_error_size: 2.0 };

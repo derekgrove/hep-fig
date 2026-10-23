@@ -1,8 +1,7 @@
-//! The signal cross sections CascadesCombine's limit plots scale r to (src/XsecTool.cc `GetXsec_SMS`): the
-//! wino-like chargino-neutralino table (`C1N2_wino`, in fb) that "TChiWZ" maps to, interpolated exponentially
-//! between its points, 0 outside it.
+//! The signal cross section the KU limit plots scale r to: the published wino-like chargino-neutralino (C1N2)
+//! production cross sections at 13 TeV (LHC SUSY Cross Section Working Group, NLO+NLL), in fb, used for TChiWZ.
 
-/// (parent mass in GeV, cross section in fb), XsecTool's `Label2Mass`/`Label2Xsec["C1N2_wino"]`.
+/// (parent mass in GeV, cross section in fb).
 const C1N2_WINO: [(f64, f64); 57] = [
     (100.0, 22670.1),
     (125.0, 10034.8),
@@ -63,20 +62,18 @@ const C1N2_WINO: [(f64, f64); 57] = [
     (1500.0, 0.0813221),
 ];
 
-/// `XsecTool::GetXsec_SMS("TChiWZ", mp)` in fb.
-pub fn tchiwz(mp: f64) -> f64 {
-    let t = &C1N2_WINO;
-    if mp < t[0].0 || mp > t[t.len() - 1].0 {
+/// The TChiWZ (wino-like chargino-neutralino) cross section in fb at parent mass `mass` GeV: exponential (straight
+/// in log) between the two neighbouring table points, 0 off the table.
+pub fn tchiwz(mass: f64) -> f64 {
+    let (first, last) = (C1N2_WINO[0].0, C1N2_WINO[C1N2_WINO.len() - 1].0);
+    if !(first..=last).contains(&mass) {
         return 0.0;
     }
-    for i in 0..t.len() - 1 {
-        if mp <= t[i + 1].0 {
-            let (x1, x2, y1, y2) = (t[i].0, t[i + 1].0, t[i].1, t[i + 1].1);
-            let beta = (y1 / y2).ln() / (x2 - x1);
-            return y1 * (beta * (x1 - mp)).exp();
-        }
-    }
-    0.0
+    // the first point at or above `mass`, never the very first, and the one before it
+    let k = C1N2_WINO.partition_point(|&(m, _)| m < mass).max(1);
+    let ((m0, s0), (m1, s1)) = (C1N2_WINO[k - 1], C1N2_WINO[k]);
+    let falloff = (s0 / s1).ln() / (m1 - m0);
+    s0 * (-(falloff * (mass - m0))).exp()
 }
 
 #[cfg(test)]
@@ -89,5 +86,7 @@ mod tests {
         assert!((mid - (22670.1f64 * 10034.8).sqrt()).abs() < 1e-6);
         assert_eq!(super::tchiwz(99.9), 0.0);
         assert_eq!(super::tchiwz(1500.1), 0.0);
+        assert!((super::tchiwz(1500.0) - 0.0813221).abs() < 1e-12);
+        assert_eq!(super::tchiwz(f64::NAN), 0.0);
     }
 }
