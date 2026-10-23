@@ -281,8 +281,8 @@ Labels use ROOT's `#` syntax (`#mu`, `#pm`, `^{}`, `_{}`, `#frac{}{}`, `#bf{}`, 
 
 The style is one directory, `src/styles/ku/` (`mod.rs` stack plots, `significance.rs`, `cutflow2d.rs`, `impacts.rs`
 the custom impacts macro, `limits.rs` and `xsec.rs` PlotLimitJSON, `zscore.rs` PlotZscore). Removing it means
-deleting that directory and its line in `src/styles/mod.rs`; inputs, groups, tables and the drawing engine (ROOT's
-text layout, axes, palettes, graphs and legends in `src/render/`) do not depend on it. Combine's own impacts plot is
+deleting that directory and its line in `src/styles/mod.rs`; inputs, groups, tables and the drawing engine (text
+layout, axes, palettes, graphs and legends in `src/render/`) do not depend on it. Combine's own impacts plot is
 the `combine` style, `src/styles/combine/`, the default of `hepfig impacts`.
 
 ## How closely the figures match
@@ -349,32 +349,29 @@ fixed-point arithmetic, and anchors it on the whole pixel ROOT truncates to.
 | `src/stack.rs` | the histograms of one stack figure (framework merging rules) |
 | `src/significance.rs` | significance inputs: `Significance_datacards.txt`, cardfit / cascades_yields JSON, SIGNIFICANCE.md |
 | `src/cutflow.rs` | per-bin yields (`flattened.json` layout), groups and merges, the six tables |
-| `src/stats.rs` | ROOT's special functions (Cephes: incomplete beta and gamma, erfc), normal quantile, Z_bi |
+| `src/stats.rs` | special functions (incomplete beta and gamma, erfc), normal quantile, Z_bi |
 | `src/impacts.rs` | combineTool `impacts.json`, plotImpacts.py's pulls, ranking and PDG rounding |
 | `src/limits.rs` | CollectLimits / cardfit limits JSON, mass decoding |
 | `src/zscore.rs` | `Analysis.root` histograms with their stored statistics (TH1 reader on hep-root) |
 | `src/cmd/` | the `impacts`, `limits` and `zscore` subcommands, multi-page saving |
 | `src/styles/ku/` | the KU look: layouts of CascadesCombine's figures, channel order, brackets, header, process table, cross sections |
 | `src/styles/combine/` | Combine's plotImpacts.py look |
-| `src/render/` | SVG canvas saved as PDF (svg2pdf, multi-page with pdf-writer) / PNG (resvg) / SVG, fonts, ROOT TLatex layout, ROOT axes (TGaxis), pads and frames, graphs and markers, legends, histograms and TF1 curves, smooth curves, Delaunay interpolation, colour indices, kBird and kViridis palettes |
+| `src/render/` | SVG canvas saved as PDF (svg2pdf, multi-page with pdf-writer) / PNG (resvg) / SVG, fonts, `#` text layout, axes, pads and frames, graphs and markers, legends, histograms and function curves, smooth curves, Delaunay interpolation, colour indices, kBird and kViridis palettes |
 
 The canvas save path is adapted from cardfit's plot engine (`cardfit/src/plots/canvas.rs`).
 
 ## Licences
 
-hepfig is licensed under the LGPL, version 2.1 or (at your option) any later version (`LICENSE`). `NOTICE` lists
-everything in it that comes from elsewhere, and `hepfig licences` prints that list:
+hepfig is licensed under the MIT License (`LICENSE`). `NOTICE` lists what it carries from elsewhere, and `hepfig
+licences` prints the licence, that list, and the licences of the embedded fonts and metrics:
 
-- ROOT 6.30 (LGPL-2.1-or-later): the renderer's TLatex layout, axes, legends, markers, error bars, smooth curves,
-  colour tables and palettes, and the special functions (ROOT's Cephes code) are translations of ROOT's code, each
-  file headed with its ROOT sources.
-- Combine v10.3.1 (Apache-2.0, `LICENSE-APACHE`): the impacts arithmetic and PDG rounding (`src/impacts.rs`) and
-  the plotImpacts.py layout (`src/styles/combine/impacts.rs`). Combining it with LGPL code is possible because the
-  LGPL parts can be used under LGPL-3.0, which is compatible with Apache-2.0.
 - Fonts: TeX Gyre Heros and Termes (GUST Font License, i.e. LPPL-1.3c or later, `assets/fonts/LPPL-1.3c.txt`) and
   Liberation Sans for `<` and `>` (OFL-1.1), unmodified.
 - Text metrics: Adobe's core-14 AFM files (Adobe's AFM licence, `assets/metrics/readme.txt`), and measurements of
   ROOT's own font files, GNU FreeFont and URW's Symbol (`assets/metrics/rootfonts.txt`, numbers only, no outlines).
+- Colour values: ROOT's numbered colours and colour wheel, the anchors of its kBird palette, and viridis
+  (matplotlib's, CC0) as ROOT's kViridis samples it, kept as data so that colour indices and palettes give ROOT's
+  colours.
 - The C1N2 cross sections are the LHC SUSY Cross Section Working Group's published values.
 - The KU style is hepfig's own code that reproduces CascadesCombine's figures; its process titles and colours
   (`processes.toml`), custom-impacts labels and groups, and bin-label formats are taken from CascadesCombine's

@@ -22,7 +22,7 @@ usage:
   hepfig limits <input> [options]         expected limits over the mass plane (PlotLimitJSON.C)
   hepfig zscore <input> [options]         post-fit z-score distributions (PlotZscore.C)
   hepfig groups <groups file>             print a groups file (FDpattern .yaml or .toml) as TOML
-  hepfig licences                         the licences of hepfig and of the code, fonts and metrics it contains
+  hepfig licences                         the licence of hepfig and those of the fonts, metrics and data it carries
 
 `hepfig <figure> --help` shows that figure's inputs and options.
 
@@ -399,7 +399,18 @@ fn run(args: &[String]) -> Result<(), String> {
         _ => {}
     }
     if figure == "licences" || figure == "licenses" {
-        print!("{}\n\n{}", include_str!("../NOTICE"), include_str!("../assets/metrics/readme.txt"));
+        // what a copy of the binary must carry: hepfig's licence, NOTICE, and the licences of the embedded fonts and
+        // font metrics
+        for text in [
+            include_str!("../LICENSE"),
+            include_str!("../NOTICE"),
+            include_str!("../assets/fonts/GUST-FONT-LICENSE.txt"),
+            include_str!("../assets/fonts/LPPL-1.3c.txt"),
+            include_str!("../assets/fonts/LICENSE_LIBERATION"),
+            include_str!("../assets/metrics/readme.txt"),
+        ] {
+            print!("{}\n\n", text.trim_end());
+        }
         return Ok(());
     }
     if figure == "groups" {

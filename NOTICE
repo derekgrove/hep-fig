@@ -1,78 +1,27 @@
 hepfig
-Copyright (C) 2026 Derek Grove
+Copyright (c) 2026 Derek Grove
 
-hepfig is licensed under the GNU Lesser General Public License, version 2.1 or (at your option) any later version
-(LGPL-2.1-or-later; LICENSE). It contains code and data from the projects below, each under its own licence.
-
-
-1. Code derived from ROOT (LGPL-2.1-or-later)
-
-ROOT, https://root.cern ("Copyright (C) 1995-2000, Rene Brun and Fons Rademakers" and the ROOT contributors), is
-licensed under the LGPL, version 2.1 or any later version. The files below are translations into Rust of parts of
-the ROOT 6.30 (v6-30-00-patches) source files listed beside them. Each was modified for hepfig in 2026 (LGPL-2.1
-section 2a): translated from C++ to Rust, reduced to what hepfig's figures draw, and restructured. Each file's first
-lines name its ROOT sources.
-
-  src/render/axis.rs          graf2d/graf/src/TGaxis.cxx (PaintAxis), hist/hist/src/THLimitsFinder.cxx (Optimize)
-  src/render/colors.rs        core/base/src/TColor.cxx (InitializeColors, CreateColorWheel tables, HLS2RGB)
-  src/render/curve.rs         hist/histpainter/src/TGraphPainter.cxx (PaintGraph, Smooth), hist/hist/src/TGraph.cxx
-                              (Zero), graf2d/gpad/src/TPad.cxx (Clip, PaintPolyLine)
-  src/render/graph.rs         hist/histpainter/src/TGraphPainter.cxx (PaintGraphAsymmErrors)
-  src/render/hist.rs          hist/histpainter/src/THistPainter.cxx (PaintErrors), graf2d/graf/src/TGaxis.cxx
-  src/render/latex.rs         graf2d/graf/src/TLatex.cxx (Analyse, CheckLatexSyntax, PaintLatex1)
-  src/render/legend.rs        graf2d/graf/src/TLegend.cxx (PaintPrimitives)
-  src/render/marker.rs        graf2d/postscript/src/TPDF.cxx (DrawPolyMarker), hist/histpainter/src/TGraphPainter.cxx
-                              (the cxx/cyy tables)
-  src/render/palette.rs       core/base/src/TColor.cxx (kBird, CreateGradientColorTable)
-  src/render/zaxis.rs         hist/histpainter/src/TPaletteAxis.cxx (Paint), hist/hist/src/TH1.cxx (SetContour),
-                              core/base/src/TColor.cxx (kViridis, CreateGradientColorTable)
-  src/stats.rs                math/mathcore/src/SpecFuncCephes.cxx and SpecFuncCephes.h: the Cephes Math Library,
-                              Copyright 1984, 1985, 1987, 1995, 2000 Stephen L. Moshier, as distributed in ROOT
-  src/styles/ku/cutflow2d.rs  the colour levels and palette: hist/histpainter/src/THistPainter.cxx
-                              (PaintColorLevels), hist/histpainter/src/TPaletteAxis.cxx, hist/hist/src/TH1.cxx
-  src/styles/ku/limits.rs     the cell colours: hist/histpainter/src/THistPainter.cxx (PaintColorLevels)
-
-The colour tables (ROOT's colours 0-50, the colour wheel, the kBird and kViridis palettes; viridis itself is
-matplotlib's, CC0), the marker shapes and tables, and the TLatex command tables in these files are ROOT data under
-the same licence.
+hepfig is licensed under the MIT License (LICENSE). Its code is hepfig's own. It carries fonts, font metrics and
+data from the projects below, each under its own terms.
 
 
-2. Code derived from Combine (Apache-2.0)
+1. Fonts and font metrics
 
-Combine (HiggsAnalysis-CombinedLimit) v10.3.1, https://github.com/cms-analysis/HiggsAnalysis-CombinedLimit, is
-licensed under the Apache License, version 2.0 (LICENSE-APACHE). Combine has no NOTICE file at v10.3.1. These files
-are translations into Rust of parts of the Combine files beside them, modified for hepfig in 2026 (translated from
-Python, reduced to what hepfig draws, restructured); each file's first lines say so.
-
-  src/impacts.rs                 scripts/plotImpacts.py (the per-parameter pulls, constraints and impacts;
-                                 GetRounded), python/calculate_pulls.py (diffPull, diffPullAsym),
-                                 python/tool_base/rounding.py (roundUnc, matchPrec, PDGRoundAsym, downgradePrec;
-                                 "Written by andre.david@cern.ch")
-  src/styles/combine/impacts.rs  scripts/plotImpacts.py (pages, row bands, fit and pull points, impact boxes,
-                                 colours)
-
-Licence compatibility. These files stay under Apache-2.0. Apache-2.0 is not compatible with LGPL-2.1 alone, but it
-is compatible with version 3 of the (L)GPL. Because hepfig and the ROOT-derived code are licensed under the LGPL
-"version 2.1 or any later version", the combined work can be distributed under LGPL-3.0-or-later terms together with
-Apache-2.0 for the files above.
-
-
-3. Fonts and font metrics
+These are compiled into the hepfig binary, so `hepfig licences` prints this file and their licences.
 
   assets/fonts/texgyreheros-{regular,bold,italic,bolditalic}.otf, assets/fonts/texgyretermes-regular.otf
       TeX Gyre Heros and TeX Gyre Termes 2.004, "Copyright 2006, 2009 for TeX Gyre extensions by B. Jackowski and
       J.M. Nowacki (on behalf of TeX users groups)", https://www.gust.org.pl/projects/e-foundry/tex-gyre.
       Unmodified, unrenamed files from the TeX Gyre 2.004 distribution. GUST Font License
-      (assets/fonts/GUST-FONT-LICENSE.txt): the LaTeX Project Public License 1.3c or any later version
-      (assets/fonts/LPPL-1.3c.txt), with a non-binding request to rename modified fonts.
+      (assets/fonts/GUST-FONT-LICENSE.txt): the LaTeX Project Public License 1.3c or any later version, whose full
+      text is assets/fonts/LPPL-1.3c.txt, with a non-binding request to rename modified fonts.
   assets/fonts/LiberationSans-Regular.ttf
       Liberation Sans 2.1.5, digitized data Copyright 2010 Google Corporation, Copyright 2012 Red Hat, Inc.
       Unmodified. SIL Open Font License 1.1 (assets/fonts/LICENSE_LIBERATION).
   assets/metrics/{Helvetica,Helvetica-Bold,Helvetica-Oblique,Times-Roman,Symbol}.afm
       Adobe's core-14 font metrics, Copyright 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated,
       unmodified, as distributed with matplotlib 3.8.0. Adobe's AFM licence (SPDX APAFML) is
-      assets/metrics/readme.txt, which must accompany them. The AFMs are compiled into the hepfig binary, so
-      `hepfig licences` prints this file and that readme.
+      assets/metrics/readme.txt, which must accompany them.
   assets/metrics/rootfonts.txt
       Advance widths, control boxes and units per em measured from the font files of ROOT v6-30-06: FreeSans,
       FreeSansBold, FreeSansOblique, FreeSansBoldOblique and FreeSerif (GNU FreeFont 0412.2268, Copyright 2002-2012
@@ -81,7 +30,20 @@ Apache-2.0 for the files above.
       file states no licence). Only measured numbers are included, no outlines or hinting.
 
 
-4. Other data
+2. Colour values from ROOT
+
+ROOT, https://root.cern ("Copyright (C) 1995-2000, Rene Brun and Fons Rademakers" and the ROOT contributors),
+defines the colours its colour indices and palettes stand for. So that a colour index or palette in hepfig gives
+the colour ROOT users know, these values are kept, unchanged, as data tables (no ROOT code is included):
+
+  src/render/colors.rs   the colour values of ROOT's colours 0-50 and of its colour wheel (kRed, kOrange+2, ...)
+                         and the wheel's base indices, as ROOT 6.30 defines them
+  src/render/palette.rs  the anchor positions and colours of ROOT's default palette, kBird
+  src/render/zaxis.rs    the anchor positions and colours with which ROOT's kViridis samples viridis, which is
+                         matplotlib's (Stefan van der Walt, Nathaniel Smith, Eric Firing; CC0)
+
+
+3. Other data
 
   src/styles/ku/xsec.rs      the 13 TeV wino-like chargino-neutralino (C1N2) cross sections are the published
                              NNLO+NNLL results of the LHC SUSY Cross Section Working Group,
@@ -91,11 +53,11 @@ Apache-2.0 for the files above.
                              of M. Petroff (arXiv:2107.02270)
 
 
-5. The KU style and CascadesCombine
+4. The KU style and CascadesCombine
 
 The KU style (src/styles/ku/) reproduces CascadesCombine's figures, so that hepfig's figures can be laid beside the
-framework's. Its code is hepfig's own, under hepfig's licence (apart from the ROOT-derived parts in section 1).
-So that the figures match, it carries data taken from CascadesCombine (its plotting tables and its figures):
+framework's. Its code is hepfig's own, under hepfig's licence. So that the figures match, it carries data taken
+from CascadesCombine (its plotting tables and its figures):
 
   src/styles/ku/processes.toml  the process legend titles and fill colours
   src/styles/ku/impacts.rs      the parameter label tables and the nuisance group table of the custom impacts
@@ -103,7 +65,7 @@ So that the figures match, it carries data taken from CascadesCombine (its plott
   src/styles/ku/bins.rs         the formats of the bin labels (tick labels, tier labels)
 
 
-6. Rust dependencies
+5. Rust dependencies
 
 The crates hepfig builds against are not part of this source. All are under permissive licences that are
 compatible with the above (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, BSL-1.0, Unlicense, 0BSD,
