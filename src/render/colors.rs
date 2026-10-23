@@ -1,7 +1,7 @@
 //! Numbered colours: the classic table 0-50, the hues 51-99 and the colour wheel (`kRed+2`, `kOrange-3`, ...).
 //!
 //! The tables below are data: ROOT's colour values, kept so that colour indices give the colours ROOT users know
-//! (see NOTICE). The lookup is to be rewritten from the behaviour brief `colour.md`.
+//! (see NOTICE).
 
 use super::canvas::Color;
 
@@ -173,10 +173,40 @@ pub const RECTANGLES: [(i32, [u8; 60]); 6] = [
     ),
 ];
 
-/// The colour of colour index `i`, if it is defined. Brief: colour.md, "Numbered colours".
+/// The fully saturated colour (HSL saturation 1, lightness 1/2) of hue `h` degrees.
+fn saturated(h: f64) -> Color {
+    // each channel peaks over a third of the circle and ramps over the sixths either side of it
+    let channel = |centre: f64| {
+        let d = ((h - centre).rem_euclid(360.0) - 180.0).abs(); // 180 at the centre, 0 opposite
+        ((d - 60.0) / 60.0).clamp(0.0, 1.0)
+    };
+    Color(channel(0.0), channel(120.0), channel(240.0))
+}
+
+/// The colour of colour index `i`, if it is defined: the classic table (0-50), a hue scale from violet to red
+/// (51-99), or a colour of the wheel (`kRed+2`, `kAzure-5`, ...).
 pub fn root(i: i32) -> Option<Color> {
-    let _ = i;
-    todo!("colour.md: Numbered colours")
+    if let Some(&(_, r, g, b)) = CLASSIC.iter().find(|e| e.0 == i) {
+        return Some(Color(r, g, b));
+    }
+    if (51..=99).contains(&i) {
+        return Some(saturated(280.0 - 5.6 * (i - 50) as f64));
+    }
+    let byte = |bytes: &[u8], k: usize| {
+        let b = &bytes[3 * k..3 * k + 3];
+        Color(b[0] as f64 / 255.0, b[1] as f64 / 255.0, b[2] as f64 / 255.0)
+    };
+    for (base, bytes) in CIRCLES {
+        if (base - 10..=base + 4).contains(&i) {
+            return Some(byte(&bytes, (i - base + 10) as usize));
+        }
+    }
+    for (base, bytes) in RECTANGLES {
+        if (base - 9..=base + 10).contains(&i) {
+            return Some(byte(&bytes, (i - base + 9) as usize));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -191,6 +221,18 @@ mod tests {
         assert_eq!(root(K_RED), Some(Color(1.0, 0.0, 0.0)));
         assert_eq!(root(K_ORANGE - 3), Some(Color(1.0, 153.0 / 255.0, 0.0)));
         assert_eq!(root(K_AZURE - 5), Some(Color(51.0 / 255.0, 102.0 / 255.0, 204.0 / 255.0)));
-        assert!(root(51).is_some() && root(99).is_some());
+        let near = |c: Color, r: f64, g: f64, b: f64| (c.0 - r).abs() < 1e-3 && (c.1 - g).abs() < 1e-3 && (c.2 - b).abs() < 1e-3;
+        assert!(near(root(51).unwrap(), 0.573, 0.0, 1.0));
+        assert!(near(root(60).unwrap(), 0.0, 0.267, 1.0));
+        assert!(near(root(75).unwrap(), 0.0, 1.0, 0.333));
+        assert!(near(root(99).unwrap(), 1.0, 0.093, 0.0));
+        assert_eq!(root(K_RED + 2), Some(Color(0.6, 0.0, 0.0)));
+        assert_eq!(root(K_GREEN + 1), Some(Color(0.0, 0.8, 0.0)));
+        assert_eq!(root(K_MAGENTA + 1), Some(Color(0.8, 0.0, 0.8)));
+        assert_eq!(root(K_BLUE - 10), Some(Color(0.8, 0.8, 1.0)));
+        assert_eq!(root(K_BLUE + 4), Some(Color(0.0, 0.0, 0.2)));
+        assert_eq!(root(K_PINK + 10), Some(Color(1.0, 0.0, 0.6)));
+        assert_eq!(root(100), None);
+        assert_eq!(root(7043), None);
     }
 }

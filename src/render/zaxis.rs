@@ -1,11 +1,14 @@
 //! Gradient palettes (kViridis), the colour of a cell, and the colour bar (z axis) drawn beside a 2D map: the
 //! colour boxes, its axis with labels, and its title.
 //!
-//! The viridis anchor colours below are data (matplotlib's viridis, CC0, as ROOT samples it; see NOTICE). The
-//! functions are to be rewritten from the behaviour brief `colour.md`.
+//! The viridis anchor colours below are data (matplotlib's viridis, CC0, as ROOT samples it; see NOTICE).
+//!
+//! A map is coloured in levels: its scale is cut into `ndivz` equal steps (equal in log10 on a log scale), and each
+//! step takes a colour spread evenly over the palette.
 
-use super::canvas::{Canvas, Color};
-use super::latex::Pad;
+use super::axis::{self, pixel, Side, VerticalAxis};
+use super::canvas::{Canvas, Color, Stroke};
+use super::latex::{Latex, Pad};
 
 /// kViridis's anchor positions and colours (0..255 per component).
 pub const VIRIDIS_STOPS: [f64; 9] = [0.0000, 0.1250, 0.2500, 0.3750, 0.5000, 0.6250, 0.7500, 0.8750, 1.0000];
@@ -13,23 +16,66 @@ pub const VIRIDIS_RED: [f64; 9] = [26.0, 51.0, 43.0, 33.0, 28.0, 35.0, 74.0, 144
 pub const VIRIDIS_GREEN: [f64; 9] = [9.0, 24.0, 55.0, 87.0, 118.0, 150.0, 180.0, 200.0, 222.0];
 pub const VIRIDIS_BLUE: [f64; 9] = [30.0, 96.0, 112.0, 114.0, 112.0, 101.0, 72.0, 35.0, 0.0];
 
-/// A palette of `ncolors` colours through the anchors (`stops` in 0..1, components in 0..1). Brief: colour.md,
-/// "Palettes".
+/// A palette of `ncolors` colours through the anchors (`stops` in 0..1, components in 0..1): each stretch between
+/// two anchors gets its share of the colours, running from the first anchor (included) towards the next (not
+/// included).
 pub fn gradient(stops: &[f64], red: &[f64], green: &[f64], blue: &[f64], ncolors: usize) -> Vec<Color> {
-    let _ = (stops, red, green, blue, ncolors);
-    todo!("colour.md: Palettes")
+    let n = ncolors as f64;
+    let mut out = Vec::with_capacity(ncolors);
+    for k in 1..stops.len() {
+        let count = (n * stops[k]).floor() as usize - (n * stops[k - 1]).floor() as usize;
+        let mix = |c: &[f64], t: f64| c[k - 1] + t * (c[k] - c[k - 1]);
+        for j in 0..count {
+            let t = j as f64 / count as f64;
+            out.push(Color(mix(red, t), mix(green, t), mix(blue, t)));
+        }
+    }
+    out
 }
 
-/// The kViridis palette, 255 colours. Brief: colour.md, "Palettes".
+/// The kViridis palette, 255 colours.
 pub fn viridis() -> Vec<Color> {
-    todo!("colour.md: Palettes")
+    let unit = |c: [f64; 9]| c.map(|v| v / 255.0);
+    gradient(&VIRIDIS_STOPS, &unit(VIRIDIS_RED), &unit(VIRIDIS_GREEN), &unit(VIRIDIS_BLUE), 255)
 }
 
-/// The palette index of contour level `level` of `ndivz` in a palette of `ncolors`. Brief: colour.md, "Colour
-/// levels".
+/// The palette index of level `level` of `ndivz` in a palette of `ncolors`: the levels sit evenly over the palette,
+/// each at the top end of its share, and anything past the last level takes the last colour.
 pub fn level_index(level: i32, ndivz: i32, ncolors: usize) -> usize {
-    let _ = (level, ndivz, ncolors);
-    todo!("colour.md: Colour levels")
+    let at = (level as f64 + 0.99) * ncolors as f64 / ndivz.max(1) as f64;
+    (at.max(0.0) as usize).min(ncolors.saturating_sub(1))
+}
+
+/// The level of value `z` on the scale [lo, hi] cut into `ndivz` steps (log10 of all three on a log scale). The
+/// top of the scale gives `ndivz`, which [`level_index`] turns into the top colour.
+pub fn level_of(z: f64, lo: f64, hi: f64, log: bool, ndivz: i32) -> i32 {
+    let f = |v: f64| if log { v.log10() } else { v };
+    (0.01 + (f(z) - f(lo)) * ndivz as f64 / (f(hi) - f(lo))).floor() as i32
+}
+
+/// A colour scale from [hmin, hmax]: an empty range widened by 10% each way, a log scale's minimum at or below 0
+/// moved to min(hmax / 1000, 1); none when the result is not a usable range.
+pub fn scale(hmin: f64, hmax: f64, log: bool) -> Option<(f64, f64)> {
+    let (mut lo, mut hi) = (hmin, hmax);
+    if hi <= lo {
+        let d = if lo == 0.0 { 0.1 } else { 0.1 * lo.abs() };
+        (lo, hi) = (lo - d, hi + d);
+    }
+    if log && lo <= 0.0 {
+        lo = (0.001 * hi).min(1.0);
+    }
+    let usable = lo.is_finite() && hi.is_finite() && hi > lo && (!log || lo > 0.0);
+    usable.then_some((lo, hi))
+}
+
+/// The bar's boxes: `ndivz` equal boxes from `bottom` up to `top` between `x1` and `x2`, each in its level's colour.
+pub fn paint_boxes(c: &mut Canvas, (x1, x2): (f64, f64), (bottom, top): (f64, f64), colors: &[Color], ndivz: i32) {
+    let step = (bottom - top) / ndivz as f64;
+    for l in 0..ndivz {
+        let colour = colors[level_index(l, ndivz, colors.len())];
+        let y0 = bottom - l as f64 * step;
+        c.root_box(x1, y0 - step, x2, y0, colour, 1.0);
+    }
 }
 
 /// A colour bar beside a frame.
@@ -57,11 +103,37 @@ pub struct PaletteAxis<'a> {
 }
 
 impl PaletteAxis<'_> {
-    /// The boxes, then the axis (labels on the right, ticks to the left), then the title. Brief: colour.md, "The
-    /// colour bar".
+    /// The boxes, then the axis (labels on the right, ticks to the left), then the title.
     pub fn draw(&self, c: &mut Canvas, pad: &Pad) {
-        let _ = (c, pad);
-        todo!("colour.md: The colour bar")
+        let Some((lo, hi)) = scale(self.hmin, self.hmax, self.log) else { return };
+        if self.colors.is_empty() || self.ndivz < 1 {
+            return;
+        }
+        paint_boxes(c, (self.x1, self.x2), (self.bottom, self.top), self.colors, self.ndivz);
+        let (w, h) = self.canvas;
+        let divisions =
+            if self.log { axis::log(lo, hi, 10, (self.bottom - self.top) / h) } else { axis::linear(lo, hi, 510) };
+        let line = Stroke::solid(Color::BLACK, c.line_unit());
+        VerticalAxis {
+            x: self.x2,
+            bottom: self.bottom,
+            top: self.top,
+            canvas: self.canvas,
+            side: Side::Right,
+            divisions: &divisions,
+            log: self.log,
+            tick_size: self.tick_size,
+            label_size: self.label_size,
+            label_offset: self.label_offset,
+            font: self.font,
+            grid_to: None,
+        }
+        .draw(c, pad, &line, &line);
+        if !self.title.is_empty() {
+            let x = self.x2 + 1.6 * self.title_size * self.title_offset * w;
+            let y = 0.5 * (self.bottom + self.top);
+            Latex::new(self.title, pixel(x), pixel(y), self.title_size, self.font, 22).angle(90.0).draw(c, pad);
+        }
     }
 }
 
@@ -77,5 +149,14 @@ mod tests {
         let near = |c: Color, r: f64, g: f64, b: f64| (c.0 - r).abs() < 1e-5 && (c.1 - g).abs() < 1e-5 && (c.2 - b).abs() < 1e-5;
         assert!(near(v[level_index(0, 20, 255)], 0.139911, 0.0580645, 0.217837));
         assert!(near(v[level_index(19, 20, 255)], 0.952206, 0.867892, 0.00428922));
+        let levels: Vec<usize> = (0..20).map(|l| level_index(l, 20, 255)).collect();
+        assert_eq!(levels[..4], [12, 25, 38, 50]);
+        assert_eq!(levels[19], 254);
+        assert_eq!(level_index(20, 20, 255), 254);
+        assert_eq!(level_of(10.0, 1.0, 100.0, true, 20), 10);
+        assert_eq!(level_of(100.0, 1.0, 100.0, true, 20), 20);
+        assert_eq!(scale(0.0, 0.0, false), Some((-0.1, 0.1)));
+        assert_eq!(scale(-1.0, 50.0, true), Some((0.05, 50.0)));
+        assert_eq!(scale(0.0, -1.0, true), None);
     }
 }

@@ -26,7 +26,7 @@ use crate::render::colors;
 use crate::render::curve::smooth_curve;
 use crate::render::delaunay::Interpolator;
 use crate::render::pad::{Frame, PadRect};
-use crate::render::zaxis::{viridis, PaletteAxis};
+use crate::render::zaxis::{self, viridis, PaletteAxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 use crate::styles::Figure;
 
@@ -394,9 +394,9 @@ fn paint_hist(v: &View) -> (Canvas, Frame) {
     (c, f)
 }
 
-/// The cells of the bins `xr` x `yr` (1-based, inclusive) on a log colour scale in 20 levels of `palette`, each
-/// clipped to the frame; returns the scale's (minimum, maximum), or none when nothing is positive and no cell is
-/// drawn. Brief: colour.md, "Limit planes".
+/// The cells of the bins `xr` x `yr` (1-based, inclusive; bins 0 and n + 1 are empty) on a log colour scale in
+/// 20 levels of `palette`, each clipped to the frame; returns the scale's (minimum, maximum), or none when nothing
+/// is positive and no cell is drawn.
 fn paint_cells(
     c: &mut Canvas,
     f: &Frame,
@@ -405,8 +405,36 @@ fn paint_cells(
     yr: (usize, usize),
     palette: &[Color],
 ) -> Option<(f64, f64)> {
-    let _ = (c, f, h, xr, yr, palette);
-    todo!("colour.md: Limit planes")
+    let content = |ix: usize, iy: usize| {
+        let inside = (1..=h.x.n).contains(&ix) && (1..=h.y.n).contains(&iy);
+        if inside { h.c[ix - 1][iy - 1] } else { 0.0 }
+    };
+    let shown = || (xr.0..=xr.1).flat_map(move |ix| (yr.0..=yr.1).map(move |iy| (ix, iy, content(ix, iy))));
+    let (mut lo, hi) = shown().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, _, v)| (lo.min(v), hi.max(v)));
+    if hi.is_nan() || hi <= 0.0 {
+        return None;
+    }
+    if lo <= 0.0 || lo >= hi {
+        lo = (0.001 * hi).min(1.0);
+    }
+    let clamp_x = |x: f64| f.px(f.ux(x).clamp(f.ux_min(), f.ux_max()));
+    let clamp_y = |y: f64| f.py(f.uy(y).clamp(f.uy_min(), f.uy_max()));
+    for (ix, iy, v) in shown() {
+        let level = if v == 0.0 || (v > 0.0 && v < lo) {
+            continue;
+        } else if v < 0.0 {
+            0
+        } else {
+            zaxis::level_of(v, lo, hi, true, NDIVZ)
+        };
+        let colour = palette[zaxis::level_index(level, NDIVZ, palette.len())];
+        let (x1, x2) = (clamp_x(h.x.low(ix)), clamp_x(h.x.low(ix + 1)));
+        let (y1, y2) = (clamp_y(h.y.low(iy)), clamp_y(h.y.low(iy + 1)));
+        if x1 != x2 && y1 != y2 {
+            c.root_box(x1, y2, x2, y1, colour, 1.0);
+        }
+    }
+    Some((lo, hi))
 }
 
 /// The contours (`TGraph::Draw("same C")`) and the legend's lines.

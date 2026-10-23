@@ -13,7 +13,8 @@
 //! - the palette on the right with the table's title, and "#bf{CMS} Preliminary" at (0.13, 0.947).
 
 use crate::cutflow::{Kind, Mode, Table};
-use crate::render::axis::{self, format_g};
+use crate::render::axis::{self, format_g, Side, VerticalAxis};
+use crate::render::{palette, zaxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
 use super::{dotted, pix, thin, Ku, H, PT, W};
@@ -149,18 +150,81 @@ pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
     Ok(c)
 }
 
-/// The cells' colours: the table's colour scale (`t.z_range`, else its smallest and largest value; logarithmic for
-/// `t.mode.log()`) in 20 levels of the kBird palette, each cell a box drawn with [`cell`]; `frame` is (x0, x1, top,
-/// bottom) in canvas pixels. Brief: colour.md, "2D tables".
-fn paint_cells(c: &mut Canvas, t: &Table, frame: (f64, f64, f64, f64)) {
-    let _ = (c, t, frame);
-    todo!("colour.md: 2D tables")
+/// Levels of the colour scale.
+const LEVELS: i32 = 20;
+
+/// The table's colour scale: the range the framework fixes, else the smallest and largest value; a log table with
+/// values at or below 0 starts at a thousandth of the largest (at most 1); equal ends are moved 10% apart each way.
+fn z_scale(t: &Table) -> (f64, f64) {
+    let (mut lo, mut hi) = t.z_range.unwrap_or_else(|| {
+        let values = t.rows.iter().flat_map(|r| r.values.iter().copied());
+        values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)))
+    });
+    if t.mode.log() && t.z_range.is_none() && lo <= 0.0 && hi > 0.0 {
+        lo = (0.001 * hi).min(1.0);
+    }
+    if lo == hi {
+        let d = if lo == 0.0 { 0.1 } else { 0.1 * lo.abs() };
+        (lo, hi) = (lo - d, hi + d);
+    }
+    (lo, hi)
+}
+
+/// The cells' colours: the table's colour scale (logarithmic for `t.mode.log()`) in 20 levels of the kBird palette,
+/// each cell a box drawn with [`cell`]; `frame` is (x0, x1, top, bottom) in canvas pixels. Cells left white: empty
+/// ones (unless a linear scale reaches below 0) and those below the scale; on a log scale negative cells take the
+/// lowest colour.
+fn paint_cells(c: &mut Canvas, t: &Table, (x0, x1, top, bottom): (f64, f64, f64, f64)) {
+    let (lo, hi) = z_scale(t);
+    let log = t.mode.log();
+    if !(lo.is_finite() && hi.is_finite()) || (log && lo <= 0.0) {
+        return;
+    }
+    let (dx, dy) = ((x1 - x0) / t.bins.len() as f64, (bottom - top) / t.rows.len() as f64);
+    for (j, row) in t.rows.iter().enumerate() {
+        for (i, &v) in row.values.iter().enumerate() {
+            let level = if v == 0.0 && (lo >= 0.0 || log) {
+                continue;
+            } else if log && v < 0.0 {
+                0
+            } else if v < lo {
+                continue;
+            } else {
+                zaxis::level_of(v, lo, hi, log, LEVELS)
+            };
+            let (left, base) = (x0 + i as f64 * dx, bottom - j as f64 * dy);
+            cell(c, left, base - dy, left + dx, base, palette::level_color(level, LEVELS));
+        }
+    }
 }
 
 /// The colour bar right of the frame: boxes from `x` = (left, right) over the frame's height `y` = (top, bottom),
-/// its axis (labels on the right, size 0.03) and, on a linear scale, the power of ten of its labels. Brief:
-/// colour.md, "The colour bar" and "2D tables".
-fn paint_palette(c: &mut Canvas, pad: &Pad, t: &Table, x: (f64, f64), y: (f64, f64)) {
-    let _ = (c, pad, t, x, y);
-    todo!("colour.md: The colour bar")
+/// its axis (labels on the right, size 0.03) and, on a linear scale, the power of ten of its labels.
+fn paint_palette(c: &mut Canvas, pad: &Pad, t: &Table, x: (f64, f64), (top, bottom): (f64, f64)) {
+    let log = t.mode.log();
+    let (lo, hi) = z_scale(t);
+    let Some((lo, hi)) = zaxis::scale(lo, hi, log) else { return };
+    let colours: Vec<Color> = (0..palette::NCOLORS).map(palette::bird).collect();
+    zaxis::paint_boxes(c, x, (bottom, top), &colours, LEVELS);
+    let divisions = if log { axis::log(lo, hi, 10, (bottom - top) / H) } else { axis::linear(lo, hi, 10) };
+    let black = thin(Color::BLACK);
+    VerticalAxis {
+        x: x.1,
+        bottom,
+        top,
+        canvas: (W, H),
+        side: Side::Right,
+        divisions: &divisions,
+        log,
+        tick_size: 0.03,
+        label_size: 0.03,
+        label_offset: 0.005,
+        font: 42,
+        grid_to: None,
+    }
+    .draw(c, pad, &black, &black);
+    if !log && divisions.exponent != 0 {
+        let text = format!("#times10^{{{}}}", divisions.exponent);
+        Latex::new(&text, pix(x.1 + 0.005 * W), pix(top - 0.003 * H), 0.03, 42, 11).draw(c, pad);
+    }
 }
