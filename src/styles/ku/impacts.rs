@@ -17,6 +17,9 @@
 //! - points (marker 20, size 0.95) with their errors, a dashed line at 1 when any point is a scale factor and at 0
 //!   when any is a pull, "CMS Preliminary" (CMS bold italic), and, when any label is shorter than its raw name, the
 //!   raw names in a column at the left edge (TLatex size 0.023, aligned top-left, at 0.12 + 0.78 (N - i - 0.5)/(N + 1)).
+//!
+//! The parts taken from the macro are clean-room stubs. Their behaviour specification, `custom_impacts.md`, is kept
+//! outside the repository because it lists the macro's label and group tables.
 
 use std::collections::HashMap;
 
@@ -25,20 +28,13 @@ use crate::impacts::{Impacts, Param};
 use crate::render::axis::{self, pixel as pix, Side, VerticalAxis};
 use crate::render::graph::{self, Look, Point};
 use crate::render::pad::{clip, PadRect};
-use crate::render::{Canvas, Color, Latex, Stroke};
+use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 use crate::styles::{Figure, ImpactsOptions};
 
-/// One `NUISANCE_GROUPS` entry: name, substrings (empty: every parameter), sort by name.
-const GROUPS: [(&str, &[&str], bool); 8] = [
-    ("Btag", &["Btag"], false),
-    ("PTISR", &["_PTISR"], false),
-    ("LepCat", &["SameSign", "OSOF", "LepHemi"], false),
-    ("LepID", &["IDISO", "SIP3D"], false),
-    ("tnp", &["tnp"], false),
-    ("scale_rateParams", &["scale_"], false),
-    ("all_name", &[], true),
-    ("all_impact", &[], false),
-];
+/// Clean-room stub (the nuisance groups: name, substrings, sort by name): custom_impacts.md section 5.
+fn groups() -> &'static [(&'static str, &'static [&'static str], bool)] {
+    todo!("clean-room rewrite: custom_impacts.md")
+}
 
 /// How a point is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,285 +57,29 @@ pub struct Entry {
     pub mode: Mode,
 }
 
-/// Python's `re.search(r'[-+]?\d*\.\d+|[-+]?\d+', s)`: the first number in `s`.
-fn first_number(s: &str) -> Option<f64> {
-    let b = s.as_bytes();
-    let digits = |mut i: usize| {
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        i
-    };
-    for start in 0..b.len() {
-        let mut i = start;
-        if b[i] == b'+' || b[i] == b'-' {
-            i += 1;
-        }
-        // [-+]?\d*\.\d+
-        let after = digits(i);
-        if after < b.len() && b[after] == b'.' {
-            let end = digits(after + 1);
-            if end > after + 1 {
-                return s[start..end].parse().ok();
-            }
-        }
-        // [-+]?\d+
-        if after > i {
-            return s[start..after].parse().ok();
-        }
-    }
-    None
+/// Clean-room stub (the first number in a text): custom_impacts.md section 1.
+fn first_number(_s: &str) -> Option<f64> {
+    todo!("clean-room rewrite: custom_impacts.md")
 }
 
-/// Every number in `s`, as `float_re.findall` finds them.
-fn all_numbers(s: &str) -> Vec<f64> {
-    let mut out = Vec::new();
-    let mut rest = s;
-    while !rest.is_empty() {
-        let b = rest.as_bytes();
-        let mut found = None;
-        for start in 0..b.len() {
-            let mut i = start;
-            if b[i] == b'+' || b[i] == b'-' {
-                i += 1;
-            }
-            let mut after = i;
-            while after < b.len() && b[after].is_ascii_digit() {
-                after += 1;
-            }
-            if after < b.len() && b[after] == b'.' {
-                let mut end = after + 1;
-                while end < b.len() && b[end].is_ascii_digit() {
-                    end += 1;
-                }
-                if end > after + 1 {
-                    found = Some((start, end));
-                    break;
-                }
-            }
-            if after > i {
-                found = Some((start, after));
-                break;
-            }
-        }
-        match found {
-            Some((a, e)) => {
-                if let Ok(v) = rest[a..e].parse() {
-                    out.push(v);
-                }
-                rest = &rest[e..];
-            }
-            None => break,
-        }
-    }
-    out
+/// Clean-room stub (every number in a text): custom_impacts.md section 1.
+fn all_numbers(_s: &str) -> Vec<f64> {
+    todo!("clean-room rewrite: custom_impacts.md")
 }
 
-/// The value farthest from 1 (the first of equals, as Python's stable sort keeps them).
-fn farthest_from_one(v: &[f64]) -> Option<f64> {
-    let mut best: Option<f64> = None;
-    for &x in v {
-        if best.is_none_or(|b| (x - 1.0).abs() > (b - 1.0).abs()) {
-            best = Some(x);
-        }
-    }
-    best
+/// Clean-room stub (lnN values and shape flags of a datacard): custom_impacts.md section 2.
+pub fn parse_datacard(_text: &str) -> (HashMap<String, f64>, HashMap<String, bool>) {
+    todo!("clean-room rewrite: custom_impacts.md")
 }
 
-/// `parse_datacard_for_lnN_and_shape`: per nuisance, the representative lnN value and whether it is a shape.
-pub fn parse_datacard(text: &str) -> (HashMap<String, f64>, HashMap<String, bool>) {
-    let mut lnn = HashMap::new();
-    let mut shape: HashMap<String, bool> = HashMap::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.len() < 2 {
-            continue;
-        }
-        let name = tokens[0];
-        let kind = tokens[1].to_lowercase();
-        let lower = line.to_lowercase();
-        let is_shape = kind.contains("shape") || lower.contains("shape");
-        let prev = shape.get(name).copied().unwrap_or(false);
-        shape.insert(name.to_string(), is_shape || prev);
-        if kind.contains("lnn") || lower.contains("lnn") {
-            let mut floats = Vec::new();
-            for tok in &tokens[2..] {
-                for p in tok.split('/') {
-                    let p = p.trim();
-                    if ["-", "0", "0.0", "1", "1.0"].contains(&p) {
-                        continue;
-                    }
-                    if let Some(v) = first_number(p) {
-                        floats.push(v);
-                    }
-                }
-            }
-            if floats.is_empty() {
-                floats = all_numbers(line);
-            }
-            if let Some(v) = farthest_from_one(&floats) {
-                lnn.insert(name.to_string(), v);
-            }
-        }
-    }
-    (lnn, shape)
+/// Clean-room stub (the plotted value of a parameter): custom_impacts.md section 3.
+fn plot_value(_p: &Param, _lnn: &HashMap<String, f64>, _shape: &HashMap<String, bool>, _absolute: bool) -> Entry {
+    todo!("clean-room rewrite: custom_impacts.md")
 }
 
-/// `compute_plot_values`.
-fn plot_value(p: &Param, lnn: &HashMap<String, f64>, shape: &HashMap<String, bool>, absolute: bool) -> Entry {
-    let [low, cen, high] = p.fit;
-    let err_lo = (cen - low).max(0.0);
-    let err_hi = (high - cen).max(0.0);
-    let kind = p.kind.to_lowercase();
-    let entry = |value, err_lo, err_hi, mode| Entry { name: p.name.clone(), value, err_lo, err_hi, mode };
-    if kind == "unconstrained" || kind == "rateparam" {
-        return entry(cen, err_lo, err_hi, Mode::RateParam);
-    }
-    if shape.get(&p.name).copied().unwrap_or(false) {
-        return entry(cen, err_lo, err_hi, Mode::Pull);
-    }
-    if absolute && kind == "gaussian" {
-        if let Some(&k) = lnn.get(&p.name) {
-            if k <= 0.0 {
-                return entry(cen, err_lo, err_hi, Mode::Pull);
-            }
-            let val = k.powf(cen);
-            let val_hi = k.powf(cen + err_hi);
-            let val_lo = k.powf(cen - err_lo);
-            return entry(val, (val - val_lo).max(0.0), (val_hi - val).max(0.0), Mode::Absolute);
-        }
-    }
-    entry(cen, err_lo, err_hi, Mode::Pull)
-}
-
-/// `LABEL_OVERRIDES`, then `parse_nuisance_name`, then the raw name (`get_display_label`).
-pub fn display_label(name: &str) -> String {
-    const OVERRIDES: [(&str, &str); 12] = [
-        ("scale_triboson", "#kappa_{tri-boson}"),
-        ("MuR", "#kappa_{#mu_{R}}"),
-        ("MuF", "#kappa_{#mu_{F}}"),
-        ("PDF", "#kappa_{PDF}"),
-        ("PileUp", "#kappa_{Pileup}"),
-        ("Prefire", "#kappa_{Prefire}"),
-        ("METtrig", "#kappa_{MET trig}"),
-        ("METUncer_UnClust", "#kappa_{MET unclust.}"),
-        ("JesUncer_CMS_scale_j_Total", "#kappa_{JES}"),
-        ("JerUncertaintySetTotal", "#kappa_{JER}"),
-        ("BtagLF", "#kappa_{b-tag}^{LF}"),
-        ("BtagHF", "#kappa_{b-tag}^{HF}"),
-    ];
-    if let Some((_, l)) = OVERRIDES.iter().find(|(n, _)| *n == name) {
-        return l.to_string();
-    }
-    parse_name(name).unwrap_or_else(|| name.to_string())
-}
-
-/// Python's `\w`: letters, digits, underscore (ASCII here; the names are ASCII).
-fn word(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
-}
-
-/// `parse_nuisance_name`.
-fn parse_name(name: &str) -> Option<String> {
-    let run = |s: &str| -> Option<(String, String)> {
-        // (Run\d)_
-        let b = s.as_bytes();
-        if s.len() >= 5 && s.starts_with("Run") && b[3].is_ascii_digit() && b[4] == b'_' {
-            Some((s[..4].to_string(), s[5..].to_string()))
-        } else {
-            None
-        }
-    };
-    // scale_FAKES_<Run\d>_<LF|HF><Elec|Muon>
-    if let Some(rest) = name.strip_prefix("scale_FAKES_") {
-        if let Some((era, tail)) = run(rest) {
-            for hf in ["LF", "HF"] {
-                for (flav, f) in [("Elec", "e"), ("Muon", "#mu")] {
-                    if tail == format!("{hf}{flav}") {
-                        return Some(format!("#theta_{{Fakes}}^{{{},{hf}{f}}}", era.replace("Run", "Run-")));
-                    }
-                }
-            }
-        }
-    }
-    // tnp_(el|mu)(.+)
-    for (prefix, flav) in [("tnp_el", "e"), ("tnp_mu", "#mu")] {
-        if let Some(desc) = name.strip_prefix(prefix) {
-            if !desc.is_empty() {
-                let label = match desc {
-                    "ISO_over_ID" => "ISO/ID",
-                    "ID_over_BLP" => "ID/BLP",
-                    "BLP_over_COL" => "BLP/COL",
-                    "NOT_ID_nor_ISO" => "not ID nor ISO",
-                    "NOT_Prompt_ISOID" => "not Prompt ISOID",
-                    "Prompt_ISOID" => "Prompt ISOID",
-                    _ => return None,
-                };
-                return Some(format!("#kappa_{{TnP {flav}}}^{{{label}}}"));
-            }
-        }
-    }
-    // scale_(\w+)
-    if let Some(bkg) = name.strip_prefix("scale_") {
-        if word(bkg) {
-            return Some(format!("#theta_{{{}}}", bkg.replace("diboson", "di-boson").replace("triboson", "tri-boson")));
-        }
-    }
-    // (Run\d)_(.+)
-    let (era, rest) = run(name)?;
-    if rest.is_empty() {
-        return None;
-    }
-    let era = era.replace("Run", "Run-");
-    let tokens: Vec<&str> = rest.split('_').collect();
-    let (category, remainder) = (tokens[0], &tokens[1..]);
-    let token = |t: &str| -> String {
-        match t {
-            "lPTISR" => "-ISR",
-            "hPTISR" => "+ISR",
-            "Silver" => "Silver",
-            "LFElec" => "LFe",
-            "HFElec" => "HFe",
-            "LFMuon" => "LF#mu",
-            "HFMuon" => "HF#mu",
-            "Elec" => "e",
-            "Muon" => "#mu",
-            other => other,
-        }
-        .to_string()
-    };
-    if (category == "IDISO" || category == "SIP3D") && !remainder.is_empty() {
-        let flav_token = remainder.join("_");
-        let flav = if flav_token.contains("Elec") { "e" } else { "#mu" };
-        return Some(format!("#kappa_{{{category}}}^{{{era},{flav}}}"));
-    }
-    if category == "4L" && remainder.first() == Some(&"LepHemi") {
-        return Some(format!("#kappa_{{LepHemi}}^{{{era},4L}}"));
-    }
-    let cat = match category {
-        "Btag" => "B-tag",
-        "PTISR" => "p_{T}^{ISR}",
-        "OSOF" => "OSOF",
-        "SameSign" => "SS",
-        _ => return None,
-    };
-    let sub: Vec<String> = remainder.iter().map(|t| token(t)).collect();
-    let sub = sub.join(",");
-    Some(if cat.contains('^') {
-        if sub.is_empty() {
-            format!("#kappa^{{{era}}}_{{{cat}}}")
-        } else {
-            format!("#kappa^{{{era},{sub}}}_{{{cat}}}")
-        }
-    } else if sub.is_empty() {
-        format!("#kappa_{{{cat}}}^{{{era}}}")
-    } else {
-        format!("#kappa_{{{cat}}}^{{{era},{sub}}}")
-    })
+/// Clean-room stub (the display label of a parameter): custom_impacts.md section 4.
+pub fn display_label(_name: &str) -> String {
+    todo!("clean-room rewrite: custom_impacts.md")
 }
 
 /// `shorten_label(s, 45)`.
@@ -381,22 +121,10 @@ pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Ve
     };
     let wanted = |g: &str| o.groups.is_empty() || o.groups.iter().any(|w| crate::groups::wildcard(w, g));
     let mut figures = Vec::new();
-    for (name, subs, by_name) in GROUPS.iter().filter(|g| wanted(g.0)) {
-        let params: Vec<&Param> = if subs.is_empty() {
-            impacts.params.iter().filter(|p| !p.name.starts_with("prop_")).collect()
-        } else {
-            impacts.params.iter().filter(|p| subs.iter().any(|s| p.name.contains(s))).collect()
-        };
-        if params.is_empty() {
+    for (name, subs, by_name) in groups().iter().filter(|g| wanted(g.0)) {
+        let entries = group_entries(impacts, subs, *by_name, &lnn, &shape, absolute);
+        if entries.is_empty() {
             continue;
-        }
-        let mut entries: Vec<Entry> = params.iter().map(|p| plot_value(p, &lnn, &shape, absolute)).collect();
-        if *by_name {
-            entries.sort_by(|a, b| a.name.cmp(&b.name));
-        } else {
-            // by impact_r, largest first (the first parameter of that name, 0 without one)
-            let impact = |n: &str| params.iter().find(|p| p.name == n).and_then(|p| p.impact("r")).unwrap_or(0.0);
-            entries.sort_by(|a, b| impact(&b.name).total_cmp(&impact(&a.name)));
         }
         figures.push(Figure { name: (*name).into(), pages: vec![draw_group(&entries)] });
     }
@@ -410,15 +138,11 @@ pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Ve
 fn draw_group(entries: &[Entry]) -> Canvas {
     let n = entries.len();
     let nf = n as f64;
-    // y range
-    let ymin0 = entries.iter().map(|e| e.value - e.err_lo).fold(f64::INFINITY, f64::min);
-    let ymax0 = entries.iter().map(|e| e.value + e.err_hi).fold(f64::NEG_INFINITY, f64::max);
-    let close = (ymin0 - ymax0).abs() <= 1e-9 * ymin0.abs().max(ymax0.abs());
-    let delta = if close { ymax0.abs() * 0.2 + 0.5 } else { 0.12 * if ymax0 - ymin0 != 0.0 { ymax0 - ymin0 } else { 1.0 } };
-    let (ymin, ymax) = (ymin0 - delta, ymax0 + delta);
+    let (ymin, ymax) = y_range(entries);
     // TH1::SetMinimum/SetMaximum keep doubles; the canvas is ww - 4 by wh - 28 pixels
-    let cw = 1000.0f64.max(20.0 * nf + 600.0) - 4.0;
-    let ch = 600.0f64.max(20.0 * nf + 200.0) - 28.0;
+    let (ww, wh) = canvas_request(n);
+    let cw = ww - 4.0;
+    let ch = wh - 28.0;
     let pt = 566.929_133_858_267_7 / cw;
     let mut c = Canvas::new(cw, ch, pt);
     c.set_page((cw * pt).round(), (ch * pt).round());
@@ -444,8 +168,7 @@ fn draw_group(entries: &[Entry]) -> Canvas {
 
     // x axis: the vertical bin labels, then a tick at every bin edge
     let labels: Vec<String> = entries.iter().map(|e| shorten(&display_label(&e.name), 45)).collect();
-    let xfrac = ((nf - 10.0) / (70.0 - 10.0)).max(0.0);
-    let label_size = f32v((0.065 - (0.065 - 0.01) * xfrac.powf(0.37)).max(0.015));
+    let label_size = f32v(x_label_size(n));
     let x_axis = |c: &mut Canvas, with_labels: bool| {
         c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
         if with_labels {
@@ -524,18 +247,44 @@ fn draw_group(entries: &[Entry]) -> Canvas {
         reference(&mut c, 1.0);
     }
     Latex::new("#bf{#it{CMS}} Preliminary", pix(pad.x(0.07)), pix(pad.y(0.96)), f32v(0.036), 42, 11).draw(&mut c, &text);
-    // the raw names at the left edge when a label is shorter than its name
-    if labels.iter().zip(entries).any(|(l, e)| l.chars().count() < e.name.chars().count()) {
-        for (i, e) in entries.iter().enumerate() {
-            let y = nf - i as f64 - 0.5;
-            let v = 0.12 + 0.78 * (y / (nf + 1.0));
-            Latex::new(&e.name, pix(pad.x(0.01)), pix(pad.y(v)), f32v(0.023), 42, 13).draw(&mut c, &text);
-        }
-    }
+    draw_name_column(&mut c, &pad, &text, entries, &labels);
     // RedrawAxis: the axes again, without labels
     x_axis(&mut c, false);
     y_axis(&mut c, 0.0);
     c
+}
+
+/// Clean-room stub (the points of one group, in drawing order): custom_impacts.md sections 3 and 5.
+#[allow(clippy::too_many_arguments)]
+fn group_entries(
+    _impacts: &Impacts,
+    _substrings: &[&str],
+    _by_name: bool,
+    _lnn: &HashMap<String, f64>,
+    _shape: &HashMap<String, bool>,
+    _absolute: bool,
+) -> Vec<Entry> {
+    todo!("clean-room rewrite: custom_impacts.md")
+}
+
+/// Clean-room stub (the y range of a group figure): custom_impacts.md section 6.
+fn y_range(_entries: &[Entry]) -> (f64, f64) {
+    todo!("clean-room rewrite: custom_impacts.md")
+}
+
+/// Clean-room stub (the TCanvas size requested for n points): custom_impacts.md section 6.
+fn canvas_request(_n: usize) -> (f64, f64) {
+    todo!("clean-room rewrite: custom_impacts.md")
+}
+
+/// Clean-room stub (the x label size for n points): custom_impacts.md section 6.
+fn x_label_size(_n: usize) -> f64 {
+    todo!("clean-room rewrite: custom_impacts.md")
+}
+
+/// Clean-room stub (the raw names at the left edge): custom_impacts.md section 6.
+fn draw_name_column(_c: &mut Canvas, _pad: &PadRect, _text: &Pad, _entries: &[Entry], _labels: &[String]) {
+    todo!("clean-room rewrite: custom_impacts.md")
 }
 
 #[cfg(test)]

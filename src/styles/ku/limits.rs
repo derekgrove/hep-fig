@@ -134,13 +134,9 @@ struct Plane<'a> {
 }
 
 impl<'a> Plane<'a> {
-    fn new(points: &'a [Point]) -> Plane<'a> {
-        let max_mp = points.iter().map(|p| p.mp).max().unwrap_or(-1);
-        let min_mc = points.iter().map(|p| p.mc).min().unwrap_or(-1);
-        let max_mc = points.iter().map(|p| p.mc).max().unwrap_or(-1);
-        let min_dm = points.iter().map(|p| p.mp - p.mc).min().unwrap_or(-1);
-        let max_dm = points.iter().map(|p| p.mp - p.mc).max().unwrap_or(-1);
-        Plane { points, max_mp, min_mc, max_mc, min_dm, max_dm }
+    /// Clean-room stub (the mass extremes of the points): `docs/cleanroom/limits_contours.md` section 2.
+    fn new(_points: &'a [Point]) -> Plane<'a> {
+        todo!("clean-room rewrite: docs/cleanroom/limits_contours.md")
     }
 
     /// The TGraph2D of 1/r (r where r <= 0) over (MP, y(point)).
@@ -156,108 +152,14 @@ impl<'a> Plane<'a> {
         Interpolator::new(&xs, &ys, &zs)
     }
 
-    /// `Get2DHist_MCvMP` / `Get2DHist_dMvMP`.
-    fn hist(&self, k: Kind, dm: bool) -> Hist {
-        // m_min_MP stays -1
-        let x = Axis { n: (self.max_mp + 2).max(1) as usize, min: 0.0, max: (self.max_mp + 1) as f64 };
-        let y = if dm {
-            Axis { n: (self.max_dm + 1 - self.min_dm).max(1) as usize, min: (self.min_dm + 1) as f64, max: (self.max_dm + 1) as f64 }
-        } else {
-            Axis { n: (self.max_mp + 1 - self.min_mc).max(1) as usize, min: (self.min_mc + 1) as f64, max: (self.max_mc + 1) as f64 }
-        };
-        let g = if dm { self.graph(k, |p| (p.mp - p.mc) as f64) } else { self.graph(k, |p| p.mc as f64) };
-        let mut c = vec![vec![0.0; y.n]; x.n];
-        for (ix, col) in c.iter_mut().enumerate() {
-            let mp = x.center(ix);
-            for (iy, v) in col.iter_mut().enumerate() {
-                let yy = y.center(iy);
-                if !dm && mp - yy < self.min_dm as f64 {
-                    break;
-                }
-                *v = g.interpolate(mp, yy);
-            }
-        }
-        // fill in missing entries: from the right, rows from the top; then from above
-        for ix in 0..x.n {
-            let mut filled = false;
-            for iy in (0..y.n).rev() {
-                if c[ix][iy] > 0.0 {
-                    filled = true;
-                }
-                if c[ix][iy] <= 0.0 && filled {
-                    if let Some(v) = (ix + 1..x.n).map(|xx| c[xx][iy]).find(|v| *v > 0.0) {
-                        c[ix][iy] = v;
-                    }
-                }
-            }
-        }
-        for iy in 0..y.n {
-            let mut filled = false;
-            for col in c.iter_mut() {
-                if col[iy] > 0.0 {
-                    filled = true;
-                }
-                if col[iy] <= 0.0 && filled {
-                    if let Some(v) = (iy + 1..y.n).map(|yy| col[yy]).find(|v| *v > 0.0) {
-                        col[iy] = v;
-                    }
-                }
-            }
-        }
-        for col in c.iter_mut() {
-            for v in col.iter_mut() {
-                if *v > 0.0 {
-                    *v = 1.0 / *v;
-                }
-            }
-        }
-        Hist { x, y, c }
+    /// Clean-room stub (the r grid of one limit kind and plane): `docs/cleanroom/limits_contours.md` section 3.
+    fn hist(&self, _k: Kind, _dm: bool) -> Hist {
+        todo!("clean-room rewrite: docs/cleanroom/limits_contours.md")
     }
 
-    /// `Get2DContour_MCvMP` / `Get2DContour_dMvMP`: the contour's points.
-    fn contour(&self, k: Kind, dm: bool) -> Vec<(f64, f64)> {
-        let h = self.hist(k, dm);
-        let (nx, ny) = (h.x.n, h.y.n);
-        let mut pts = Vec::new();
-        for iy in 0..ny {
-            let (mut b_zero, mut b_on) = (false, false);
-            for ix in 0..nx {
-                let v = h.c[ix][iy];
-                if v <= 0.0 {
-                    b_zero = true;
-                    b_on = false;
-                }
-                if v > 0.0 && b_zero {
-                    if v <= 1.0 {
-                        // the MC plane keeps this point, the dM plane does not
-                        if !dm {
-                            pts.push((h.x.center(ix), h.y.center(iy)));
-                        }
-                        break;
-                    }
-                    b_zero = false;
-                    b_on = true;
-                }
-                if v <= 1.0 && b_on {
-                    pts.push((h.x.center(ix), h.y.center(iy)));
-                    break;
-                }
-            }
-        }
-        for iy in (0..ny).rev() {
-            let mut b_on = false;
-            for ix in (0..nx).rev() {
-                let v = h.c[ix][iy];
-                if v > 1.0 {
-                    b_on = true;
-                }
-                if v <= 1.0 && v > 0.0 && b_on {
-                    pts.push((h.x.center(ix), h.y.center(iy)));
-                    break;
-                }
-            }
-        }
-        pts
+    /// Clean-room stub (the contour's points): `docs/cleanroom/limits_contours.md` section 4.
+    fn contour(&self, _k: Kind, _dm: bool) -> Vec<(f64, f64)> {
+        todo!("clean-room rewrite: docs/cleanroom/limits_contours.md")
     }
 }
 

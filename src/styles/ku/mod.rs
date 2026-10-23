@@ -246,44 +246,19 @@ fn file_name(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect()
 }
 
-/// PlottingHelpers.h `makeSMSChiTitle`: "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1} m1, m2, m3" from a name
-/// ending in `_<m1>_<m3>` (m2 = m1, or the mean for "Sandwich" models). The framework divides the masses by 100
-/// (its signal names carry masses x100, `UnquantizeMass`); names with plain GeV masses (a parent below 10000, as in
-/// cascades_yields and older CascadesCombine runs) are shown as they are.
-fn sms_title(key: &str) -> String {
-    let model = if key.contains("TChiWZ") {
-        "TChiWZ"
-    } else if key.contains("TChiHZ") {
-        "TChiHZ"
-    } else if key.contains("TChipmWW") || key.contains("TChiWW") {
-        "TChipmWW"
-    } else {
-        "Unknown"
-    };
-    let particles = match model {
-        "TChiWZ" | "TChiHZ" => "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1}",
-        "TChipmWW" => "#tilde{#chi}^{#pm}_{1} #tilde{#chi}^{#mp}_{1}",
-        _ => "#tilde{#chi} #tilde{#chi}",
-    };
-    let mut parts = key.rsplit('_');
-    let (Some(m3), Some(m1)) = (parts.next(), parts.next()) else { return "Invalid".into() };
-    // std::stoi: leading digits
-    let stoi = |s: &str| -> Option<i64> {
-        let t = s.trim_start();
-        let n: String = t.chars().enumerate().take_while(|(i, c)| c.is_ascii_digit() || (*i == 0 && (*c == '-' || *c == '+'))).map(|(_, c)| c).collect();
-        n.parse().ok()
-    };
-    let (Some(m1), Some(m3)) = (stoi(m1), stoi(m3)) else { return "Invalid".into() };
-    let m2 = if key.contains("Sandwich") && model != "TChipmWW" { (m1 + m3) / 2 } else { m1 };
-    let unquantize = |m: i64| if m1 >= 10000 { ((m as f32) / 100.0) as i64 } else { m };
-    let mut extra = String::new();
-    if key.contains("preUL") {
-        extra += "preUL ";
-    }
-    if key.contains("TEST") {
-        extra += "TEST ";
-    }
-    format!("{extra}{particles} {}, {}, {}", unquantize(m1), unquantize(m2), unquantize(m3))
+/// Clean-room stub (a signal's label, from its name): `docs/cleanroom/bins_and_brackets.md` section 10.
+fn sms_title(_key: &str) -> String {
+    todo!("clean-room rewrite: docs/cleanroom/bins_and_brackets.md")
+}
+
+/// Clean-room stub (vertical tick labels?, tick-label size; n bins): `docs/cleanroom/bins_and_brackets.md` section 8.
+fn tick_label_layout(_n: usize) -> (bool, f64) {
+    todo!("clean-room rewrite: docs/cleanroom/bins_and_brackets.md")
+}
+
+/// Clean-room stub (bracket tiers under the ratio pad): `docs/cleanroom/bins_and_brackets.md` section 9.
+fn draw_brackets(_c: &mut Canvas, _pad: &PadBox, _tiers: &bins::Tiers, _tick_labels: &[String]) {
+    todo!("clean-room rewrite: docs/cleanroom/bins_and_brackets.md")
 }
 
 /// Major and minor tick values of a linear axis over [lo, hi] with ROOT divisions `n1` (primary) and `n2`.
@@ -655,9 +630,7 @@ impl Style for Ku {
         c.line(fr.x0, fr.bottom, fr.x1, fr.bottom, &black);
         let labels: Vec<String> = order.iter().map(|b| bins::short_label(b)).collect();
         let all_same = labels.iter().all(|l| *l == labels[0]);
-        let bin_ndc = (1.0 - RIGHT - LEFT) / n as f64;
-        let vertical = n > 30;
-        let label_size = 0.090f64.min(0.085f64.max(bin_ndc * 4.0));
+        let (vertical, label_size) = tick_label_layout(n);
         if !all_same {
             for (i, l) in labels.iter().enumerate() {
                 let x = 0.5 * (xe(i) + xe(i + 1));
@@ -696,60 +669,8 @@ impl Style for Ku {
             .angle(90.0)
             .draw(&mut c, &ratio_pad.text);
 
-        // ---- bracketed tiers under the ratio pad (DrawBinAxisBrackets, ratio-pad NDC)
-        let n_tiers = tiers.tiers.len();
-        if n_tiers > 0 {
-            let pad_bot = 0.35;
-            let clearance = if all_same {
-                0.005
-            } else if vertical {
-                let max_chars = labels.iter().map(|l| l.len()).max().unwrap_or(1).max(1) as f64;
-                (0.005 + label_size * max_chars * 0.55 + 0.01).min(0.5 * pad_bot)
-            } else {
-                (0.005 + label_size * 1.01 + 0.001).min(0.5 * pad_bot)
-            };
-            let zone_top = pad_bot - clearance;
-            let mut tier_h = 0.95 * zone_top / n_tiers as f64;
-            if zone_top - n_tiers as f64 * tier_h < 0.0 {
-                tier_h = zone_top / n_tiers as f64;
-            }
-            let gray = thin(GRAY2);
-            for (t, spans) in tiers.tiers.iter().enumerate() {
-                let y_top = zone_top - t as f64 * tier_h;
-                let y_bot = y_top - tier_h;
-                let y_line = y_top - 0.12 * tier_h;
-                let y_tick = y_line + 0.30 * tier_h;
-                let suppress = all_same && t == 0;
-                for sp in spans {
-                    let xl = LEFT + (sp.first as f64 - 1.0) * bin_ndc + 0.004;
-                    let xr = LEFT + sp.last as f64 * bin_ndc - 0.004;
-                    let xm = 0.5 * (xl + xr);
-                    if !suppress {
-                        let (yl, yk) = (ratio_pad.y(y_line), ratio_pad.y(y_tick));
-                        c.line(xl * W, yl, xr * W, yl, &gray);
-                        c.line(xl * W, yl, xl * W, yk, &gray);
-                        c.line(xr * W, yl, xr * W, yk, &gray);
-                    }
-                    let pad_scale = if sp.label.contains('^') || sp.label.contains('_') { 0.13 } else { 0.08 };
-                    let label_pad = pad_scale * tier_h;
-                    let size = if suppress {
-                        0.1f64.min(0.03f64.max(bin_ndc * 0.8))
-                    } else {
-                        let mut s = 0.02f64.max(0.1f64.min((xr - xl) * 0.65));
-                        s += 0.004 * t as f64;
-                        s = s.max(0.1f64.min(0.04f64.max(bin_ndc * 0.8)));
-                        s = s.min(0.02f64.max(y_line - y_bot - 2.0 * label_pad));
-                        s.min(0.1)
-                    };
-                    let y_text = if suppress { 0.5 * (y_top + y_bot) } else { 0.5 * (y_line + y_bot) - 0.001 };
-                    Latex::new(&sp.label, pix(xm * W), pix(ratio_pad.y(y_text)), size, 42, 22).draw(&mut c, &ratio_pad.text);
-                    if !sp.side.is_empty() {
-                        Latex::new(&sp.side, pix((LEFT - 0.01) * W), pix(ratio_pad.y(y_text)), size, 42, 32)
-                            .draw(&mut c, &ratio_pad.text);
-                    }
-                }
-            }
-        }
+        // ---- bracketed tiers under the ratio pad
+        draw_brackets(&mut c, &ratio_pad, &tiers, &labels);
         Ok(c)
     }
 }
