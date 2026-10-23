@@ -131,54 +131,30 @@ impl Frame {
     }
 }
 
-/// The part of segment `a`-`b` inside the box (xmin, ymin, xmax, ymax), by Cohen-Sutherland clipping: each end that
-/// lies outside is moved onto the edge the segment crosses.
+/// The part of segment `a`-`b` inside the box (xmin, ymin, xmax, ymax), edges included. The segment is read as
+/// a + t (b - a) for t in [0, 1], and each side of the box narrows that window to where the segment is on its inner
+/// side (Liang and Barsky's parametric clipping).
 pub fn clip(a: (f64, f64), b: (f64, f64), bx: (f64, f64, f64, f64)) -> Option<((f64, f64), (f64, f64))> {
     let (xmin, ymin, xmax, ymax) = bx;
-    let code = |p: (f64, f64)| -> u8 {
-        let mut c = 0;
-        if p.0 < xmin {
-            c |= 1;
-        }
-        if p.0 > xmax {
-            c |= 2;
-        }
-        if p.1 < ymin {
-            c |= 4;
-        }
-        if p.1 > ymax {
-            c |= 8;
-        }
-        c
-    };
-    let (mut p, mut q) = (a, b);
-    let (mut cp, mut cq) = (code(p), code(q));
-    for _ in 0..8 {
-        if cp == 0 && cq == 0 {
-            return Some((p, q));
-        }
-        if cp & cq != 0 {
-            return None;
-        }
-        let out = if cp != 0 { cp } else { cq };
-        let (x, y) = if out & 1 != 0 {
-            (xmin, p.1 + (q.1 - p.1) * (xmin - p.0) / (q.0 - p.0))
-        } else if out & 2 != 0 {
-            (xmax, p.1 + (q.1 - p.1) * (xmax - p.0) / (q.0 - p.0))
-        } else if out & 4 != 0 {
-            (p.0 + (q.0 - p.0) * (ymin - p.1) / (q.1 - p.1), ymin)
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut from, mut to) = (0.0f64, 1.0f64);
+    // per side: how fast the segment heads out through it, and how far `a` is from it on the inner side
+    for (outward, room) in [(-dx, a.0 - xmin), (dx, xmax - a.0), (-dy, a.1 - ymin), (dy, ymax - a.1)] {
+        if outward == 0.0 {
+            if room < 0.0 {
+                return None;
+            }
+        } else if outward < 0.0 {
+            from = from.max(room / outward);
         } else {
-            (p.0 + (q.0 - p.0) * (ymax - p.1) / (q.1 - p.1), ymax)
-        };
-        if out == cp {
-            p = (x, y);
-            cp = code(p);
-        } else {
-            q = (x, y);
-            cq = code(q);
+            to = to.min(room / outward);
         }
     }
-    None
+    if from > to {
+        return None;
+    }
+    let at = |t: f64| ((a.0 + t * dx).clamp(xmin, xmax), (a.1 + t * dy).clamp(ymin, ymax));
+    Some((if from > 0.0 { at(from) } else { a }, if to < 1.0 { at(to) } else { b }))
 }
 
 #[cfg(test)]
@@ -191,6 +167,9 @@ mod tests {
         assert_eq!(clip((0.5, 0.5), (2.0, 0.5), b), Some(((0.5, 0.5), (1.0, 0.5))));
         assert_eq!(clip((-1.0, 2.0), (2.0, 2.0), b), None);
         assert_eq!(clip((-1.0, 0.5), (2.0, 0.5), b), Some(((0.0, 0.5), (1.0, 0.5))));
+        assert_eq!(clip((-1.0, -1.0), (2.0, 2.0), b), Some(((0.0, 0.0), (1.0, 1.0))));
+        assert_eq!(clip((0.2, 0.3), (0.2, 0.3), b), Some(((0.2, 0.3), (0.2, 0.3))));
+        assert_eq!(clip((1.5, 0.0), (2.0, 1.0), b), None);
     }
 
     #[test]

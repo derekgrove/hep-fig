@@ -375,8 +375,8 @@ licences` prints the licence, that list, and the licences of the embedded fonts 
 - The C1N2 cross sections are the LHC SUSY Cross Section Working Group's published NLO+NLL values.
 - The KU style is hepfig's own code that reproduces CascadesCombine's figures; its process titles and colours
   (`processes.toml`), custom-impacts labels and groups, and bin-label formats are taken from CascadesCombine's
-  output so the figures match. The colours in `processes.toml` are RestFrames' palette (ROOT colours 7000-7074,
-  GPL-2.0-or-later) and M. Petroff's CMS colour set (arXiv:2107.02270).
+  output so the figures match. In `processes.toml` the colours marked "ROOT 70xx" are RestFrames' palette (ROOT
+  colours 7000-7074, GPL-2.0-or-later) and the start of `fallback` is M. Petroff's CMS colour set (arXiv:2107.02270).
 - The Combine style is hepfig's own code that reproduces Combine's `plotImpacts.py` figure (Apache-2.0); it keeps
   that figure's layout numbers, colours, axis titles and PDG rounding rule so the figures match.
 - Rust dependencies are under permissive licences (MIT, Apache-2.0, BSD, Zlib, BSL-1.0, Unlicense, 0BSD,

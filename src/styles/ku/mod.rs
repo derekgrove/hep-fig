@@ -28,7 +28,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::render::axis::optimize;
+use crate::render::axis::linear;
 use crate::render::latex::LINE_UNIT;
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
@@ -381,29 +381,17 @@ fn draw_brackets(c: &mut Canvas, pad: &PadBox, tiers: &[bins::Tier], tick_labels
     }
 }
 
-/// Major and minor tick values of a linear axis over [lo, hi] with ROOT divisions `n1` (primary) and `n2`.
+/// Major and minor tick values of a linear axis over [lo, hi]: about `n1` labelled steps, each split in about `n2`
+/// (the minor list holds every tick, majors included). A tick must lie inside the range itself, up to rounding: a
+/// zero just below a range starting at 0.01 is left out.
 fn linear_ticks(lo: f64, hi: f64, n1: i32, n2: i32) -> (Vec<f64>, Vec<f64>) {
-    let (mut bl, mut bh, mut nb, bw) = optimize(lo, hi, n1);
-    let eps = 1e-5;
-    if lo - bl > eps {
-        bl += bw;
-        nb -= 1;
-    }
-    if bh - hi > eps {
-        bh -= bw;
-        nb -= 1;
-    }
-    let _ = bh;
-    let (_, _, nb2, bw2) = optimize(bl, bl + bw, n2);
-    let step = bw / nb2.max(1) as f64;
-    let majors: Vec<f64> = (0..=nb.max(0)).map(|i| bl + i as f64 * bw).filter(|v| *v <= hi + eps * bw).collect();
-    let _ = bw2;
-    let mut minors = Vec::new();
-    let k0 = ((lo - bl) / step).ceil() as i64;
-    let k1 = ((hi - bl) / step).floor() as i64;
-    for k in k0..=k1 {
-        minors.push(bl + k as f64 * step);
-    }
+    let axis = linear(lo, hi, 100 * n2 + n1);
+    let labelled = axis.labels.len();
+    let step = if labelled > 1 { (axis.high - axis.low) / (labelled - 1) as f64 } else { hi - lo };
+    let slack = 1e-9 * (hi - lo);
+    let inside = |v: &f64| *v >= lo - slack && *v <= hi + slack;
+    let majors = (0..labelled).map(|i| axis.low + i as f64 * step).filter(inside).collect();
+    let minors = axis.ticks.iter().map(|t| lo + t.at * (hi - lo)).filter(inside).collect();
     (majors, minors)
 }
 

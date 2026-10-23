@@ -19,9 +19,9 @@ These are compiled into the hepfig binary, so `hepfig licences` prints this file
       Liberation Sans 2.1.5, digitized data Copyright 2010 Google Corporation, Copyright 2012 Red Hat, Inc.
       Unmodified. SIL Open Font License 1.1 (assets/fonts/LICENSE_LIBERATION).
   assets/metrics/{Helvetica,Helvetica-Bold,Helvetica-Oblique,Times-Roman,Symbol}.afm
-      Adobe's core-14 font metrics, Copyright 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated,
-      unmodified, as distributed with matplotlib 3.8.0. Adobe's AFM licence (SPDX APAFML) is
-      assets/metrics/readme.txt, which must accompany them.
+      Adobe's core-14 font metrics, Copyright 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated
+      (Times-Roman.afm: 1985, 1987, 1989, 1990, 1993, 1997), unmodified, as distributed with matplotlib 3.8.0.
+      Adobe's AFM licence (SPDX APAFML) is assets/metrics/readme.txt, which must accompany them.
   assets/metrics/rootfonts.txt
       Advance widths, control boxes and units per em measured from the font files of ROOT v6-30-06: FreeSans,
       FreeSansBold, FreeSansOblique, FreeSansBoldOblique and FreeSerif (GNU FreeFont 0412.2268, Copyright 2002-2012
@@ -51,9 +51,9 @@ unchanged, as data (no ROOT code is included):
   src/styles/ku/xsec.rs      the 13 TeV wino-like chargino-neutralino (C1N2) cross sections are the published
                              NLO+NLL results of the LHC SUSY Cross Section Working Group,
                              https://twiki.cern.ch/twiki/bin/view/LHCPhysics/SUSYCrossSections
-  src/styles/ku/processes.toml  the "rf_" colours (ROOT colours 7000-7074) are the palette of RestFrames
-                             (src/RFPlot.cc, GPL-2.0-or-later); the "cms" colours (8001-8011) are the CMS colour set
-                             of M. Petroff (arXiv:2107.02270)
+  src/styles/ku/processes.toml  the colours marked "ROOT 70xx" (ROOT colours 7000-7074) are the palette of
+                             RestFrames (src/RFPlot.cc, GPL-2.0-or-later); the start of the `fallback` list is the
+                             CMS colour set of M. Petroff (arXiv:2107.02270)
 
 
 4. The KU style and CascadesCombine
