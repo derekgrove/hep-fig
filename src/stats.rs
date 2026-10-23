@@ -1,5 +1,5 @@
 //! The few special functions figures need: the regularised incomplete beta function, the normal quantile, and
-//! the Z_bi significance CascadesCombine prints in its Cutflow2D tables (PlottingHelpers.h `CalculateZbi`).
+//! the Z_Bi significance of the 2D yield tables.
 
 /// ln Γ(x) for x > 0 (Lanczos, g = 7, 9 terms; ~1e-15 relative).
 #[allow(clippy::excessive_precision)]
@@ -183,20 +183,23 @@ fn normal_quantile_approx(p: f64) -> f64 {
     }
 }
 
-/// CascadesCombine's `CalculateZbi(Nsig, Nbkg, deltaNbkg)`: the Z_bi significance of `s` signal events over `b`
-/// background events with a relative background uncertainty `unc` (a fraction, or a percentage when >= 1);
-/// 0 when the result is not a number.
-pub fn zbi(s: f64, b: f64, unc: f64) -> f64 {
-    let unc = if unc >= 1.0 { unc / 100.0 } else { unc };
-    let n_obs = s + b;
-    let tau = 1.0 / b / (unc * unc);
-    let aux = b * tau;
-    let p = beta_incomplete(1.0 / (1.0 + tau), n_obs, aux + 1.0);
-    let sigma = std::f64::consts::SQRT_2 * erfc_inverse(p * 2.0);
-    if sigma.is_nan() {
-        0.0
-    } else {
-        sigma
+/// The Z_Bi significance of Cousins, Linnemann and Tucker (NIM A 595 (2008) 480) for `s` expected signal events
+/// over `b` expected background events known to a relative uncertainty `rel` (0.03 for 3%).
+///
+/// The background is read as a Poisson count in a sideband τ = 1/(b·rel²) times the signal region, holding
+/// n_off = τ·b = 1/rel² events; the p-value of n_on = s + b is the binomial tail I_{1/(1+τ)}(n_on, n_off + 1),
+/// reported as the one-sided Gaussian significance -Φ⁻¹(p). It is 0 without signal, without background (p = 0,
+/// whose quantile is taken as 0, as ROOT does) and for a negative background. It is also 0 when p is so small
+/// (subnormal) that [`normal_quantile`]'s refinement steps overflow and give no number.
+pub fn z_bi(s: f64, b: f64, rel: f64) -> f64 {
+    if !(s > 0.0 && b > 0.0) {
+        return 0.0;
+    }
+    let tau = 1.0 / (b * rel * rel);
+    let p = beta_incomplete(1.0 / (1.0 + tau), s + b, 1.0 / (rel * rel) + 1.0);
+    match -normal_quantile(p) {
+        z if z.is_nan() => 0.0,
+        z => z,
     }
 }
 
@@ -220,15 +223,23 @@ mod tests {
     }
 
     #[test]
-    fn zbi_like_the_framework() {
-        // CascadesCombine A1_P200_350_R70_80 Zbi table (3% background uncertainty): S=0.0139969... in a bin with
-        // B ~ 118 prints 0.0094; a larger signal is larger
-        let z = zbi(0.9, 118.0, 3.0);
+    fn z_bi_values() {
+        // a 3% background uncertainty: a small signal over ~118 background events is a small positive Z_Bi, and
+        // more signal gives more
+        let z = z_bi(0.9, 118.0, 0.03);
         assert!(z > 0.0 && z < 0.1, "{z}");
-        assert!(zbi(2.0, 118.0, 3.0) > z);
-        // no background: ROOT's NormQuantile(0) is 0, so Z_bi is 0 (not infinite)
-        assert_eq!(zbi(0.0114545, 0.0, 3.0), 0.0);
-        // a small background gives a negative Z_bi, as the framework prints
-        assert!(zbi(0.0245, 0.2233, 3.0) < 0.0);
+        assert!(z_bi(2.0, 118.0, 0.03) > z);
+        // with a large sideband (tiny uncertainty) Z_Bi approaches the Poisson significance
+        let below: f64 = (0..20).map(|k| (k as f64 * 10f64.ln() - 10.0 - ln_gamma(k as f64 + 1.0)).exp()).sum();
+        let poisson = -normal_quantile(1.0 - below);
+        assert!((z_bi(10.0, 10.0, 1e-4) - poisson).abs() < 0.01);
+        // no background, no signal or a negative background: 0
+        assert_eq!(z_bi(0.0114545, 0.0, 0.03), 0.0);
+        assert_eq!(z_bi(0.0, 5.0, 0.03), 0.0);
+        assert_eq!(z_bi(1.0, -5.0, 0.03), 0.0);
+        // 57 signal events over 5e-5 background: p ~ 1e-320, beyond the quantile
+        assert_eq!(z_bi(57.0, 5.221e-5, 0.03), 0.0);
+        // a background below one event gives a negative Z_Bi
+        assert!(z_bi(0.0245, 0.2233, 0.03) < 0.0);
     }
 }

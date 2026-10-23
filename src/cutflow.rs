@@ -1,5 +1,5 @@
-//! Per-bin, per-process yields and the 2D yield tables CascadesCombine's `PlotYields.x` draws for each channel
-//! group (PlottingTools.h `MakeAndPlotCutflow2D`, PlottingHelpers.h `BuildMergedJsonCutflow`; 60032a6).
+//! Per-bin, per-process yields and the 2D yield tables CascadesCombine's `PlotYields.x` (60032a6) draws for each
+//! channel group.
 //!
 //! The input is the framework's `flattened.json` layout, which cascades_yields also writes (`yields_<Run>.json`):
 //! `{"<bin>": {"<process>": {"nominal": [raw events, weighted yield, stat error], "systematics": {..}}}}`.
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::groups::Groups;
-use crate::stats::zbi;
+use crate::stats::z_bi;
 
 /// One process in one bin.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -104,8 +104,8 @@ pub struct Table {
     pub z_range: Option<(f64, f64)>,
 }
 
-/// The CascadesCombine relative background uncertainty of its Z_bi tables (3%).
-pub const ZBI_UNCERTAINTY: f64 = 3.0;
+/// The relative background uncertainty of the Z_bi tables (3%).
+pub const ZBI_UNCERTAINTY: f64 = 0.03;
 
 /// The yields file behind an input path, and (for a CascadesCombine run directory) its FDpattern and the
 /// luminosity PlotYields was given.
@@ -287,128 +287,101 @@ fn merge(bin: &BTreeMap<String, Yield>, groups: &Groups) -> BTreeMap<String, Yie
     out
 }
 
+/// `num / den`, or 0 unless `den` is positive.
+fn ratio(num: f64, den: f64) -> f64 {
+    if den > 0.0 {
+        num / den
+    } else {
+        0.0
+    }
+}
+
+/// The effective number of unweighted events, (y/σ)², or 0 without a usable error.
+fn effective(y: f64, sigma: f64) -> f64 {
+    let r = y / sigma;
+    if sigma > 0.0 && r.is_finite() {
+        r * r
+    } else {
+        0.0
+    }
+}
+
+impl Mode {
+    /// What a table of this kind shows for a row of `kind` with yield `y` (error `sigma`) in a bin whose background
+    /// total is `b`.
+    fn entry(self, kind: Kind, y: f64, sigma: f64, b: f64) -> f64 {
+        match (self, kind) {
+            (Mode::Yield | Mode::Raw, _) | (Mode::Zbi, Kind::Total) | (Mode::SoverSqrtB, Kind::Data) => y,
+            (Mode::SoB, _) => ratio(y, b),
+            (Mode::SoverSqrtB, Kind::Total) => y.max(0.0).sqrt(),
+            (Mode::SoverSqrtB, _) => ratio(y, b.sqrt()),
+            (Mode::Effective, _) => effective(y, sigma),
+            (Mode::Zbi, _) => z_bi(y, b, ZBI_UNCERTAINTY),
+        }
+    }
+}
+
 impl Group {
     /// The table of one mode, or `None` when the framework makes none (Z_bi with data in the input).
     pub fn table(&self, mode: Mode, has_data: bool) -> Option<Table> {
         if mode == Mode::Zbi && has_data {
             return None;
         }
-        let nx = self.bins.len();
-        let (mut sigs, mut data, mut bkgs) = (Vec::new(), Vec::new(), Vec::new());
-        for name in self.processes.keys() {
-            match kind(name) {
-                Kind::Signal => sigs.push(name),
-                Kind::Data => data.push(name),
-                _ => bkgs.push(name),
-            }
-        }
-        if !data.is_empty() {
-            sigs.clear();
-        }
-        let get = |p: &str, i: usize| -> Yield {
+        // (shown yield, error) of a process in bin i
+        let cell = |p: &str, i: usize| {
             let y = self.processes[p][i];
-            if mode == Mode::Raw {
-                Yield { value: y.raw, ..y }
-            } else {
-                y
-            }
+            (if mode == Mode::Raw { y.raw } else { y.value }, y.error)
         };
-        let total: Vec<f64> = (0..nx).map(|i| bkgs.iter().map(|b| get(b, i).value).sum()).collect();
-        let total_err: Vec<f64> = (0..nx)
+        let named = |k: Kind| -> Vec<&str> {
+            self.processes.keys().map(String::as_str).filter(|n| kind(n) == k).collect()
+        };
+        let (data, backgrounds) = (named(Kind::Data), named(Kind::Background));
+        let signals = if data.is_empty() { named(Kind::Signal) } else { Vec::new() };
+
+        // per bin: the background total and its error (finite errors in quadrature)
+        let totals: Vec<(f64, f64)> = (0..self.bins.len())
             .map(|i| {
-                let s: f64 = bkgs.iter().map(|b| get(b, i).error).filter(|e| e.is_finite()).map(|e| e * e).sum();
-                if s > 0.0 {
-                    s.sqrt()
-                } else {
-                    0.0
-                }
+                let cells: Vec<(f64, f64)> = backgrounds.iter().map(|p| cell(p, i)).collect();
+                let sum: f64 = cells.iter().map(|c| c.0).sum();
+                let var: f64 = cells.iter().map(|c| c.1).filter(|e| e.is_finite()).map(|e| e * e).sum();
+                (sum, var.sqrt())
             })
             .collect();
-        let effective = |v: f64, e: f64| if e > 0.0 && e.is_finite() { v * v / (e * e) } else { 0.0 };
-        let row = |p: &str, k: Kind| -> Row {
-            let values = (0..nx)
-                .map(|i| {
-                    let (b, sb, y) = (total[i], total[i].max(0.0).sqrt(), get(p, i));
-                    let sqrt_b = if total[i] > 0.0 { sb } else { 0.0 };
-                    match (mode, k) {
-                        (Mode::SoB, _) => {
-                            if b > 0.0 {
-                                y.value / b
-                            } else {
-                                0.0
-                            }
-                        }
-                        (Mode::SoverSqrtB, Kind::Data) => y.value,
-                        (Mode::SoverSqrtB, _) => {
-                            if sqrt_b > 0.0 {
-                                y.value / sqrt_b
-                            } else {
-                                0.0
-                            }
-                        }
-                        (Mode::Effective, _) => effective(y.value, y.error),
-                        (Mode::Zbi, _) => {
-                            if y.value > 0.0 && b >= 0.0 {
-                                zbi(y.value, b, ZBI_UNCERTAINTY)
-                            } else {
-                                0.0
-                            }
-                        }
-                        _ => y.value,
-                    }
+        let row = |name: &str, k: Kind| {
+            let values = totals
+                .iter()
+                .enumerate()
+                .map(|(i, &(b, b_err))| {
+                    let (y, sigma) = if k == Kind::Total { (b, b_err) } else { cell(name, i) };
+                    mode.entry(k, y, sigma, b)
                 })
                 .collect();
-            Row { name: p.to_string(), kind: k, values }
+            Row { name: name.to_string(), kind: k, values }
         };
-        let total_row = Row {
-            name: "Total Bkg".into(),
-            kind: Kind::Total,
-            values: (0..nx)
-                .map(|i| {
-                    let b = total[i];
-                    match mode {
-                        Mode::SoB => {
-                            if b > 0.0 {
-                                1.0
-                            } else {
-                                0.0
-                            }
-                        }
-                        Mode::SoverSqrtB => {
-                            if b > 0.0 {
-                                b.sqrt()
-                            } else {
-                                0.0
-                            }
-                        }
-                        Mode::Effective => effective(b, total_err[i]),
-                        _ => b,
-                    }
-                })
-                .collect(),
-        };
-        let mut rows = Vec::new();
+
+        let mut order: Vec<(&str, Kind)> = Vec::new();
         if mode == Mode::Zbi {
-            rows.push(total_row);
-            rows.extend(sigs.iter().map(|s| row(s, Kind::Signal)));
+            order.push(("Total Bkg", Kind::Total));
+            order.extend(signals.iter().map(|&s| (s, Kind::Signal)));
         } else {
-            rows.extend(sigs.iter().map(|s| row(s, Kind::Signal)));
-            rows.extend(data.iter().map(|d| row(d, Kind::Data)));
-            rows.push(total_row);
-            rows.extend(bkgs.iter().map(|b| row(b, Kind::Background)));
+            order.extend(signals.iter().map(|&s| (s, Kind::Signal)));
+            order.extend(data.iter().map(|&d| (d, Kind::Data)));
+            order.push(("Total Bkg", Kind::Total));
+            order.extend(backgrounds.iter().map(|&b| (b, Kind::Background)));
         }
-        let z_range = if mode == Mode::Zbi {
-            let zs: Vec<f64> =
-                rows.iter().filter(|r| r.kind == Kind::Signal).flat_map(|r| r.values.iter().copied()).filter(|v| *v > 0.0).collect();
-            let (lo, hi) = zs.iter().fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-            (!zs.is_empty()).then(|| {
-                let lo = (0.9 * lo).max(0.0);
-                let hi = if 1.1 * hi <= lo { lo + 1e-6 } else { 1.1 * hi };
-                (lo, hi)
+        let rows: Vec<Row> = order.into_iter().map(|(n, k)| row(n, k)).collect();
+
+        // Z_bi: the colour scale runs from 0.9 x the smallest to 1.1 x the largest positive signal value
+        let z_range = (mode == Mode::Zbi)
+            .then(|| {
+                let positive = rows.iter().filter(|r| r.kind == Kind::Signal).flat_map(|r| r.values.iter().copied());
+                positive.filter(|&v| v > 0.0).fold(None, |acc: Option<(f64, f64)>, v| match acc {
+                    None => Some((v, v)),
+                    Some((lo, hi)) => Some((lo.min(v), hi.max(v))),
+                })
             })
-        } else {
-            None
-        };
+            .flatten()
+            .map(|(lo, hi)| (0.9 * lo, 1.1 * hi));
         Some(Table { group: self.name.clone(), mode, bins: self.bins.clone(), rows, z_range })
     }
 }
