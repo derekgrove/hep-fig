@@ -1,3 +1,7 @@
+// The colour levels and the palette are derived from ROOT 6.30 hist/histpainter/src/THistPainter.cxx,
+// hist/histpainter/src/TPaletteAxis.cxx and hist/hist/src/TH1.cxx (LGPL-2.1-or-later);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! The 2D yield tables of CascadesCombine's `PlotYields.x` (60032a6), as ROOT 6.30 draws a `TH2D` with option
 //! `COLZ`.
 //!

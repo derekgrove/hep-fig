@@ -1,3 +1,6 @@
+// Derived from ROOT 6.30 hist/histpainter/src/TPaletteAxis.cxx, hist/hist/src/TH1.cxx and
+// core/base/src/TColor.cxx (LGPL-2.1-or-later); translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! Colour maps beyond kBird and the palette (z axis) THistPainter draws beside a `COLZ` histogram:
 //! `TColor::CreateGradientColorTable` palettes (kViridis), the colour of a cell (`PaintColorLevels`), and
 //! `TPaletteAxis::Paint` (the colour boxes, the axis with its labels, the title).
@@ -19,7 +22,8 @@ pub fn gradient(stops: &[f64], red: &[f64], green: &[f64], blue: &[f64], ncolors
     out
 }
 
-/// ROOT's `kViridis` palette (`TColor::SetPalette(kViridis)`, 255 colours).
+/// ROOT's `kViridis` palette (`TColor::SetPalette(kViridis)`, 255 colours; ROOT's stops and RGB of matplotlib's
+/// viridis, which is CC0).
 pub fn viridis() -> Vec<Color> {
     let stops = [0.0000, 0.1250, 0.2500, 0.3750, 0.5000, 0.6250, 0.7500, 0.8750, 1.0000];
     let s = |v: [f64; 9]| v.map(|x| x / 255.0);

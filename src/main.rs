@@ -22,6 +22,7 @@ usage:
   hepfig limits <input> [options]         expected limits over the mass plane (PlotLimitJSON.C)
   hepfig zscore <input> [options]         post-fit z-score distributions (PlotZscore.C)
   hepfig groups <groups file>             print a groups file (FDpattern .yaml or .toml) as TOML
+  hepfig licences                         the licences of hepfig and of the code, fonts and metrics it contains
 
 `hepfig <figure> --help` shows that figure's inputs and options.
 
@@ -396,6 +397,10 @@ fn run(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         _ => {}
+    }
+    if figure == "licences" || figure == "licenses" {
+        print!("{}\n\n{}", include_str!("../NOTICE"), include_str!("../assets/metrics/readme.txt"));
+        return Ok(());
     }
     if figure == "groups" {
         let [file] = rest else { return Err("usage: hepfig groups <FDpattern.yaml or groups.toml>".into()) };

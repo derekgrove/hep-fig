@@ -1,3 +1,6 @@
+// Derived from ROOT 6.30 graf2d/graf/src/TLegend.cxx (LGPL-2.1-or-later);
+// translated to Rust and modified for hepfig, 2026. See NOTICE.
+
 //! `TLegend` as ROOT 6.30 paints it (`TLegend::PaintPrimitives`): rows of entries in one or more columns, a symbol
 //! in the left `margin` of each column, the label after it; with text size 0 the size is chosen to fit, from the
 //! labels' TLatex extents.
