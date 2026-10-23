@@ -1,6 +1,9 @@
-//! CascadesCombine's `macro/PlotLimitJSON.C` (60032a6, ROOT 6.30) for TChiWZ without the observed contour, as
-//! `launchCollectLimits.sh` runs it: two canvases, `can_MC` (LSP mass against parent mass) and `can_dM` (mass
-//! splitting against parent mass).
+// The cell colours (the z range and the colour levels) are derived from ROOT 6.30 hist/histpainter/src/THistPainter.cxx
+// (LGPL-2.1-or-later); translated to Rust and modified for hepfig, 2026. See NOTICE.
+
+//! The limit figures of CascadesCombine's `macro/PlotLimitJSON.C` (60032a6, ROOT 6.30) for TChiWZ without the
+//! observed contour, as `launchCollectLimits.sh` runs it: two canvases, `can_MC` (LSP mass against parent mass)
+//! and `can_dM` (mass splitting against parent mass).
 //!
 //! What the macro does, quirks included:
 //! - each plane is a TH2D of 1/r interpolated from the points as `TGraph2D::Interpolate` does (linear in Delaunay

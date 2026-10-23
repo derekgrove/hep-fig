@@ -376,3 +376,6 @@ everything in it that comes from elsewhere, and `hepfig licences` prints that li
 - Text metrics: Adobe's core-14 AFM files (Adobe's AFM licence, `assets/metrics/readme.txt`), and measurements of
   ROOT's own font files, GNU FreeFont and URW's Symbol (`assets/metrics/rootfonts.txt`, numbers only, no outlines).
 - The C1N2 cross sections are the LHC SUSY Cross Section Working Group's published values.
+- The KU style is hepfig's own code that reproduces CascadesCombine's figures; its process titles and colours
+  (`processes.toml`), custom-impacts labels and groups, and bin-label formats are taken from CascadesCombine's
+  output so the figures match.

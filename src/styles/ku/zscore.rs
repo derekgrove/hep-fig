@@ -1,5 +1,5 @@
-//! CascadesCombine's `macro/PlotZscore.C` (60032a6, ROOT 6.30): one figure per z-score histogram of
-//! `Analysis.root`, written `<histogram>.pdf`.
+//! The z-score figures of CascadesCombine's `macro/PlotZscore.C` (60032a6, ROOT 6.30): one figure per z-score
+//! histogram of `Analysis.root`, written `<histogram>.pdf`.
 //!
 //! - a 900x800 TCanvas (896x772 pixels drawn, a 20 cm wide page), ROOT's default style;
 //! - upper pad (canvas 0.3-1, bottom margin 0.02, grid): the histogram as `E1` points (marker 20), x zoomed to

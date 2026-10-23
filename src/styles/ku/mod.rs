@@ -1,8 +1,9 @@
-//! The KU look: the figures CascadesCombine (60032a6) draws with ROOT 6.30. This file holds the stack plots of
-//! `PlotFitDiagnostics.x` (PlottingTools.h `Plot_Stack`, PlottingHelpers.h) and the shared pieces (process titles,
-//! colours, canvas size); `significance.rs` is `PlotSignificances.x`, `cutflow2d.rs` is `PlotYields.x`.
+//! The KU look: hepfig's reproduction of the figures CascadesCombine (60032a6) draws with ROOT 6.30. This file holds
+//! the shared pieces (process titles, colours, canvas size); `stack_figure.rs` draws the stack plots of
+//! `PlotFitDiagnostics.x`, `significance.rs` the figure of `PlotSignificances.x`, `cutflow2d.rs` the tables of
+//! `PlotYields.x`.
 //!
-//! The stack plots reproduce what that code does, including its quirks, so the figures match the framework's:
+//! The stack plots match the framework's, quirks included:
 //! - a 1200x700 TCanvas (1196x672 pixels drawn, a 20 cm wide PDF page); top pad 0.5-1, ratio pad 0.05-0.5;
 //! - backgrounds sorted by yield, largest on top; every bin floored to the smallest positive content of the
 //!   figure (`hmin`); the red "SM total" is the sum of the floored processes;

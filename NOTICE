@@ -91,7 +91,19 @@ Apache-2.0 for the files above.
                              of M. Petroff (arXiv:2107.02270)
 
 
-5. Rust dependencies
+5. The KU style and CascadesCombine
+
+The KU style (src/styles/ku/) reproduces CascadesCombine's figures, so that hepfig's figures can be laid beside the
+framework's. Its code is hepfig's own, under hepfig's licence (apart from the ROOT-derived parts in section 1).
+So that the figures match, it carries data taken from CascadesCombine's output:
+
+  src/styles/ku/processes.toml  the process legend titles and fill colours
+  src/styles/ku/impacts.rs      the parameter label tables and the nuisance group table of the custom impacts
+                                figures
+  src/styles/ku/bins.rs         the formats of the bin labels (tick labels, tier labels)
+
+
+6. Rust dependencies
 
 The crates hepfig builds against are not part of this source. All are under permissive licences that are
 compatible with the above (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, BSL-1.0, Unlicense, 0BSD,
