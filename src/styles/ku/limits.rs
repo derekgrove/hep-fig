@@ -134,9 +134,21 @@ struct Plane<'a> {
 }
 
 impl<'a> Plane<'a> {
-    /// Clean-room stub (the mass extremes of the points): `docs/cleanroom/limits_contours.md` section 2.
-    fn new(_points: &'a [Point]) -> Plane<'a> {
-        todo!("clean-room rewrite: docs/cleanroom/limits_contours.md")
+    /// The mass extremes over all points, whichever limits they have (`docs/cleanroom/limits_contours.md` section 2);
+    /// -1 each without points.
+    fn new(points: &'a [Point]) -> Plane<'a> {
+        let extreme = |f: fn(&Point) -> i64, largest: bool| {
+            let values = points.iter().map(f);
+            if largest { values.max() } else { values.min() }.unwrap_or(-1)
+        };
+        Plane {
+            points,
+            max_mp: extreme(|p| p.mp, true),
+            min_mc: extreme(|p| p.mc, false),
+            max_mc: extreme(|p| p.mc, true),
+            min_dm: extreme(|p| p.mp - p.mc, false),
+            max_dm: extreme(|p| p.mp - p.mc, true),
+        }
     }
 
     /// The TGraph2D of 1/r (r where r <= 0) over (MP, y(point)).
@@ -152,15 +164,117 @@ impl<'a> Plane<'a> {
         Interpolator::new(&xs, &ys, &zs)
     }
 
-    /// Clean-room stub (the r grid of one limit kind and plane): `docs/cleanroom/limits_contours.md` section 3.
-    fn hist(&self, _k: Kind, _dm: bool) -> Hist {
-        todo!("clean-room rewrite: docs/cleanroom/limits_contours.md")
+    /// The r grid of one limit kind on the MC plane or (`dm`) the dM plane (`docs/cleanroom/limits_contours.md`
+    /// section 3): 1/r interpolated at the cell centres, empty cells filled from the right then from above, and
+    /// turned back into r.
+    fn hist(&self, k: Kind, dm: bool) -> Hist {
+        let axis = |bins: i64, min: i64, max: i64| Axis { n: bins.max(1) as usize, min: min as f64, max: max as f64 };
+        let x = axis(self.max_mp + 2, 0, self.max_mp + 1);
+        let y = if dm {
+            axis(self.max_dm + 1 - self.min_dm, self.min_dm + 1, self.max_dm + 1)
+        } else {
+            axis(self.max_mp + 1 - self.min_mc, self.min_mc + 1, self.max_mc + 1)
+        };
+        let surface = self.graph(k, |p| if dm { (p.mp - p.mc) as f64 } else { p.mc as f64 });
+        let mut c: Vec<Vec<f64>> = (0..x.n)
+            .map(|i| {
+                let cx = x.center(i);
+                (0..y.n)
+                    .map(|j| {
+                        let cy = y.center(j);
+                        if !dm && cx - cy < self.min_dm as f64 {
+                            0.0
+                        } else {
+                            surface.interpolate(cx, cy)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        // from the right: columns left to right, each top down, once the column has had a covered cell
+        for i in 0..x.n {
+            let (left, right) = c.split_at_mut(i + 1);
+            let column = &mut left[i];
+            let mut covered = false;
+            for j in (0..y.n).rev() {
+                if column[j] > 0.0 {
+                    covered = true;
+                } else if covered {
+                    if let Some(v) = right.iter().map(|r| r[j]).find(|&v| v > 0.0) {
+                        column[j] = v;
+                    }
+                }
+            }
+        }
+        // from above: rows bottom up, each left to right, once the row has had a covered cell
+        for j in 0..y.n {
+            let mut covered = false;
+            for column in c.iter_mut() {
+                if column[j] > 0.0 {
+                    covered = true;
+                } else if covered {
+                    if let Some(&v) = column[j + 1..].iter().find(|&&v| v > 0.0) {
+                        column[j] = v;
+                    }
+                }
+            }
+        }
+        for v in c.iter_mut().flatten() {
+            if *v > 0.0 {
+                *v = 1.0 / *v;
+            }
+        }
+        Hist { x, y, c }
     }
 
-    /// Clean-room stub (the contour's points): `docs/cleanroom/limits_contours.md` section 4.
-    fn contour(&self, _k: Kind, _dm: bool) -> Vec<(f64, f64)> {
-        todo!("clean-room rewrite: docs/cleanroom/limits_contours.md")
+    /// The contour points of one limit kind on one plane (`docs/cleanroom/limits_contours.md` section 4).
+    fn contour(&self, k: Kind, dm: bool) -> Vec<(f64, f64)> {
+        edges(&self.hist(k, dm), dm)
     }
+}
+
+/// The contour of a grid (`docs/cleanroom/limits_contours.md` section 4): the left edges of the excluded region
+/// (rows bottom up), then its right edges (rows top down), as cell centres. On the dM plane (`dm`) a stretch that
+/// opens on an excluded cell records nothing.
+fn edges(h: &Hist, dm: bool) -> Vec<(f64, f64)> {
+    let (nx, ny) = (h.x.n, h.y.n);
+    let at = |i: usize, j: usize| (h.x.center(i), h.y.center(j));
+    let excluded = |v: f64| v > 0.0 && v <= 1.0;
+    let mut out = Vec::new();
+    for j in 0..ny {
+        // after_empty: the previous cell was empty; open: inside a stretch that opened on an allowed cell
+        let (mut after_empty, mut open) = (false, false);
+        for i in 0..nx {
+            let v = h.c[i][j];
+            if v <= 0.0 {
+                (after_empty, open) = (true, false);
+                continue;
+            }
+            if open || after_empty {
+                if excluded(v) {
+                    if open || !dm {
+                        out.push(at(i, j));
+                    }
+                    break;
+                }
+                open = true;
+            }
+            after_empty = false;
+        }
+    }
+    for j in (0..ny).rev() {
+        let mut allowed_right = false;
+        for i in (0..nx).rev() {
+            let v = h.c[i][j];
+            if v > 1.0 {
+                allowed_right = true;
+            } else if excluded(v) && allowed_right {
+                out.push(at(i, j));
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// r x the TChiWZ cross section in every filled bin (`Plot2DHist_*`).
@@ -444,4 +558,139 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits) -> Result<Vec<Figure>, String> {
         Figure { name: format!("{stem}_can_MC").into(), pages: vec![can_mc] },
         Figure { name: format!("{stem}_can_dM").into(), pages: vec![can_dm] },
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A grid given top row first, as in `docs/cleanroom/limits_contours.md` section 4.1.
+    fn grid(nx: usize, xmax: f64, rows_top_first: &[&[f64]]) -> Hist {
+        let ny = rows_top_first.len();
+        let c = (0..nx).map(|i| (0..ny).map(|j| rows_top_first[ny - 1 - j][i]).collect()).collect();
+        Hist { x: Axis { n: nx, min: 0.0, max: xmax }, y: Axis { n: ny, min: 1.0, max: 1.0 + 2.0 * ny as f64 }, c }
+    }
+
+    #[test]
+    fn contours_of_grids_spec_section_4() {
+        type Points = Vec<(f64, f64)>;
+        let cases: [(Hist, Points, Points); 6] = [
+            (
+                grid(3, 30.0, &[&[1.0, 1.35, 0.45], &[0.0, 2.01, 0.94]]),
+                vec![(25.0, 2.0), (5.0, 4.0)],
+                vec![(25.0, 2.0), (5.0, 4.0)],
+            ),
+            (
+                grid(5, 50.0, &[&[2.05, 1.0, 0.0, 1.83, 0.51], &[1.57, 1.0, 2.28, 0.0, 1.0]]),
+                vec![(45.0, 2.0), (45.0, 4.0), (15.0, 4.0), (15.0, 2.0)],
+                vec![(45.0, 4.0), (15.0, 4.0), (15.0, 2.0)],
+            ),
+            (
+                grid(6, 60.0, &[&[0.0, 0.0, 0.78, 1.74, -0.5, 0.0], &[0.0, 0.7, 0.0, 0.03, 1.82, 0.84]]),
+                vec![(15.0, 2.0), (25.0, 4.0), (25.0, 4.0), (35.0, 2.0)],
+                vec![(25.0, 4.0), (35.0, 2.0)],
+            ),
+            (
+                grid(3, 30.0, &[&[1.45, 1.65, 2.01], &[0.0, 2.01, -0.5], &[1.0, 0.26, 2.31]]),
+                vec![(15.0, 2.0)],
+                vec![(15.0, 2.0)],
+            ),
+            (
+                grid(
+                    6,
+                    60.0,
+                    &[
+                        &[0.0, 0.49, 0.89, 0.6, 1.0, 1.61],
+                        &[1.46, 0.37, 0.0, 0.0, 0.33, 0.0],
+                        &[0.59, 2.28, 1.67, 0.01, 1.78, 1.2],
+                    ],
+                ),
+                vec![(45.0, 4.0), (15.0, 6.0), (45.0, 6.0), (35.0, 2.0)],
+                vec![(45.0, 6.0), (35.0, 2.0)],
+            ),
+            (
+                grid(
+                    7,
+                    70.0,
+                    &[
+                        &[0.88, 0.0, 0.0, 1.08, 0.98, 0.0, 2.29],
+                        &[0.28, 0.0, 1.29, 1.53, 1.0, 0.0, 0.57],
+                        &[0.77, 1.08, 1.14, 0.29, 0.42, 0.66, 0.27],
+                    ],
+                ),
+                vec![(45.0, 4.0), (45.0, 6.0), (45.0, 6.0), (5.0, 4.0), (5.0, 2.0)],
+                vec![(45.0, 4.0), (45.0, 6.0), (45.0, 6.0), (5.0, 4.0), (5.0, 2.0)],
+            ),
+        ];
+        for (i, (h, mc, dm)) in cases.iter().enumerate() {
+            assert_eq!(&edges(h, false), mc, "grid {i}, MC plane");
+            assert_eq!(&edges(h, true), dm, "grid {i}, dM plane");
+        }
+    }
+
+    fn point(mp: i64, mc: i64, r: [f64; 4]) -> Point {
+        Point {
+            key: String::new(),
+            mp,
+            mc,
+            exp0: Some(r[0]),
+            exp_up: Some(r[1]),
+            exp_down: Some(r[2]),
+            obs: Some(r[3]),
+        }
+    }
+
+    /// `small_grid` of section 5: five parent masses, four LSP masses each.
+    fn small_grid() -> Vec<Point> {
+        let exp0 = [
+            0.26, 0.32, 0.38, 0.44, 0.51, 0.57, 0.63, 0.69, 0.76, 0.82, 0.88, 0.94, 1.01, 1.07, 1.13, 1.19, 1.26, 1.32,
+            1.38, 1.44,
+        ];
+        (0..20)
+            .map(|i| {
+                let mp = 10 + 5 * (i as i64 / 4);
+                let r = exp0[i];
+                point(mp, mp - 2 - 2 * (i as i64 % 4), [r, 1.4 * r, 0.7 * r, 1.1 * r])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn planes_spec_section_5() {
+        let points = small_grid();
+        let plane = Plane::new(&points);
+        assert_eq!([plane.max_mp, plane.min_mc, plane.max_mc, plane.min_dm, plane.max_dm], [30, 2, 28, 2, 8]);
+        let h = plane.hist(Kind::Exp, false);
+        assert_eq!((h.x.n, h.x.min, h.x.max, h.y.n, h.y.min, h.y.max), (32, 0.0, 31.0, 29, 3.0, 29.0));
+        assert_eq!(h.c.iter().flatten().filter(|v| **v != 0.0).count(), 347);
+        let h = plane.hist(Kind::Exp, true);
+        assert_eq!((h.y.n, h.y.min, h.y.max), (7, 3.0, 9.0));
+        assert_eq!(h.c.iter().flatten().filter(|v| **v != 0.0).count(), 126);
+        assert!((h.c[10][5] - 0.437045).abs() < 1e-6 && (h.c[30][0] - 1.275634).abs() < 1e-6);
+        let near = |got: Vec<(f64, f64)>, want: &[(f64, f64)]| {
+            got.len() == want.len()
+                && got.iter().zip(want).all(|(a, b)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9)
+        };
+        let dm_exp =
+            [(20.828125, 7.714285714286), (21.796875, 6.857142857143), (21.796875, 6.0), (22.765625, 5.142857142857)];
+        let dm_exp = [&dm_exp[..], &[(22.765625, 4.285714285714), (23.734375, 3.428571428571)]].concat();
+        assert!(near(plane.contour(Kind::Exp, true), &dm_exp));
+        let dm_obs =
+            [(18.890625, 7.714285714286), (19.859375, 6.857142857143), (19.859375, 6.0), (20.828125, 5.142857142857)];
+        let dm_obs = [&dm_obs[..], &[(21.796875, 4.285714285714), (21.796875, 3.428571428571)]].concat();
+        assert!(near(plane.contour(Kind::Obs, true), &dm_obs));
+        let mc = plane.contour(Kind::Exp, false);
+        assert_eq!(mc.len(), 42);
+        assert!(near(mc[..2].to_vec(), &[(10.171875, 3.448275862069), (10.171875, 4.344827586207)]));
+        assert!(near(mc[40..].to_vec(), &[(20.828125, 4.344827586207), (20.828125, 3.448275862069)]));
+
+        // one point (no triangles): an empty plane; no points: every extreme -1
+        let one = [point(12, 9, [0.5; 4])];
+        let plane = Plane::new(&one);
+        let h = plane.hist(Kind::Exp, false);
+        assert_eq!((h.x.n, h.y.n, h.y.min, h.y.max), (14, 4, 10.0, 10.0));
+        assert!(h.c.iter().flatten().all(|v| *v == 0.0) && plane.contour(Kind::Exp, true).is_empty());
+        let none = Plane::new(&[]);
+        assert_eq!([none.max_mp, none.min_mc, none.max_mc, none.min_dm, none.max_dm], [-1; 5]);
+    }
 }
