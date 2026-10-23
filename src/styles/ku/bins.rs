@@ -6,52 +6,34 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use crate::groups::Pattern;
 
-/// The first number after `prefix` in `s` (`regex_search(s, prefix(\d+))`).
-fn number_after(s: &str, prefix: &str) -> Option<(usize, String)> {
-    let mut from = 0;
-    while let Some(p) = s[from..].find(prefix) {
-        let at = from + p + prefix.len();
-        let digits: String = s[at..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        if !digits.is_empty() {
-            return Some((at, digits));
-        }
-        from += p + 1;
-    }
-    None
+/// Every place in `s` where `marker` (which starts with `_`, so two of them never overlap) is directly followed by
+/// at least one digit, left to right: the byte offset of the marker and the whole digit run after it.
+fn tagged<'a>(s: &'a str, marker: &'a str) -> impl Iterator<Item = (usize, &'a str)> + 'a {
+    s.match_indices(marker).filter_map(move |(at, _)| {
+        let tail = &s[at + marker.len()..];
+        let len = tail.bytes().take_while(u8::is_ascii_digit).count();
+        (len > 0).then(|| (at, &tail[..len]))
+    })
 }
 
-/// `_R(\d{n})(?:[^\d]|$)`: an R token with exactly `n` digits.
-fn r_token(s: &str, n: usize) -> Option<i32> {
-    let mut from = 0;
-    while let Some(p) = s[from..].find("_R") {
-        let at = from + p + 2;
-        let digits: String = s[at..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        if digits.len() == n {
-            return digits.parse().ok();
-        }
-        from += p + 1;
-    }
-    None
+/// The digits of the first `marker` in `s` that has any.
+fn first_tagged<'a>(s: &'a str, marker: &'a str) -> Option<&'a str> {
+    tagged(s, marker).next().map(|(_, digits)| digits)
 }
 
-/// Every `_R<digits>` token (followed by a non-digit or the end) in `s`: (start, end, value).
-fn r_tokens(s: &str) -> Vec<(usize, usize, i32)> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(p) = s[from..].find("_R") {
-        let at = from + p + 2;
-        let digits: String = s[at..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        if !digits.is_empty() {
-            out.push((from + p, at + digits.len(), digits.parse().unwrap_or(0)));
-            from = at + digits.len();
-        } else {
-            from += p + 1;
-        }
-    }
-    out
+/// The R tokens of `s` (section 1): `_R` and its digits, as numbers (0 when they do not fit).
+fn r_values(s: &str) -> impl Iterator<Item = i32> + '_ {
+    tagged(s, "_R").map(|(_, digits)| digits.parse().unwrap_or(0))
+}
+
+/// RISR of a name (section 1): the first two-digit R token, else ten times the first one-digit one.
+fn risr_of(s: &str) -> Option<i64> {
+    let with_len = |len: usize| tagged(s, "_R").map(|(_, d)| d).find(|d| d.len() == len)?.parse::<i64>().ok();
+    with_len(2).or_else(|| with_len(1).map(|v| 10 * v))
 }
 
 /// Stand-ins for attributes a name does not carry: larger than every real value, so such names order last.
@@ -84,23 +66,19 @@ fn mperp_of(s: &str) -> f64 {
     if s.contains("Btag") {
         return MPERP_BTAG;
     }
-    if number_after(s, "_Mlt").is_some() {
+    if first_tagged(s, "_Mlt").is_some() {
         return 0.0;
     }
     let mut ending = None;
-    let mut from = 0;
-    while let Some((at, digits)) = number_after(&s[from..], "_M") {
-        let rest = &s[from + at + digits.len()..];
+    for (at, digits) in tagged(s, "_M") {
         let value: f64 = digits.parse().unwrap_or(0.0);
-        let mut chars = rest.chars();
-        let next = chars.next();
-        if next == Some('_') && chars.next().is_some_and(|c| c.is_ascii_digit()) {
-            return value;
+        match &s.as_bytes()[at + 2 + digits.len()..] {
+            [b'_', d, ..] if d.is_ascii_digit() => return value,
+            [] | [b'_', ..] => {
+                ending.get_or_insert(value);
+            }
+            _ => {}
         }
-        if ending.is_none() && (next.is_none() || next == Some('_')) {
-            ending = Some(value);
-        }
-        from += at;
     }
     ending.unwrap_or(MPERP_NONE)
 }
@@ -129,8 +107,8 @@ impl Attrs {
         let lep = lepton_digit(name, false).map(|d| d - 2);
         let quality = first_of(&["Bronze", "Silver", "Gold"]);
         let jets = first_of(&["0J", "1J"]).unwrap_or(2);
-        let ptisr = number_after(name, "_P").map(|(_, d)| d.parse().unwrap_or(i64::MAX));
-        let risr = r_token(name, 2).or_else(|| r_token(name, 1).map(|v| 10 * v)).map(i64::from);
+        let ptisr = first_tagged(name, "_P").map(|d| d.parse().unwrap_or(i64::MAX));
+        let risr = risr_of(name);
         let levels = [
             run.unwrap_or(NO_CLASS) as f64,
             lep.unwrap_or(NO_CLASS) as f64,
@@ -216,61 +194,74 @@ pub fn g6(v: f64) -> String {
     }
 }
 
-/// One span of bins under one bracket (1-based, inclusive).
+/// One bracket drawn under the ratio pad.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Span {
-    pub first: usize,
-    pub last: usize,
-    pub label: String,
-    pub side: String,
+pub struct Bracket {
+    /// The bins it covers, counting the leftmost bin of the figure as bin 1.
+    pub bins: RangeInclusive<usize>,
+    /// The text centred under it.
+    pub text: String,
+    /// The variable's name, written left of the axis; only on the leftmost bracket of a tier, and not always there.
+    pub caption: String,
 }
 
-/// The bracket tiers, innermost (M-perp) first, and which variable each one is.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Tiers {
-    pub tiers: Vec<Vec<Span>>,
-    pub names: Vec<&'static str>,
+/// One row of brackets and the tier variable (a name from [`VARIABLES`]) that it shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tier {
+    pub variable: &'static str,
+    pub brackets: Vec<Bracket>,
 }
 
-/// The RISR neighbour table (section 5): for every include pattern of every group with an R token, its shape (each
-/// `_R<digits>` made `_R{X}`) maps to the value of its first R token (single digits times ten).
-pub fn risr_neighbours(groups: &[Pattern]) -> BTreeMap<String, BTreeSet<i32>> {
-    let mut table: BTreeMap<String, BTreeSet<i32>> = BTreeMap::new();
+/// An include pattern cut apart at its R tokens: the literal text before, between and after them. Two patterns
+/// have the same shape (section 5) exactly when these pieces are equal.
+fn shape(pattern: &str) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut piece_start = 0;
+    for (at, digits) in tagged(pattern, "_R") {
+        pieces.push(pattern[piece_start..at].to_string());
+        piece_start = at + 2 + digits.len();
+    }
+    pieces.push(pattern[piece_start..].to_string());
+    pieces
+}
+
+/// The RISR values the include patterns of all groups offer, collected per pattern shape (section 5).
+#[derive(Debug, Clone, Default)]
+pub struct RisrNeighbours {
+    by_shape: BTreeMap<Vec<String>, BTreeSet<i32>>,
+}
+
+impl RisrNeighbours {
+    /// Every value the patterns of `group` that have an R token share a shape with.
+    fn for_group(&self, group: &Pattern) -> BTreeSet<i32> {
+        let shapes = group.include.iter().map(|p| shape(p)).filter(|pieces| pieces.len() > 1);
+        shapes.filter_map(|s| self.by_shape.get(&s)).flatten().copied().collect()
+    }
+}
+
+/// The neighbour table (section 5): each include pattern with an R token puts the value of its first R token (ten
+/// times a single digit) under its shape.
+pub fn risr_neighbours(groups: &[Pattern]) -> RisrNeighbours {
+    let mut table = RisrNeighbours::default();
     for pattern in groups.iter().flat_map(|g| &g.include) {
-        if let Some(&(_, _, v)) = r_tokens(pattern).first() {
-            table.entry(r_shape(pattern)).or_default().insert(if v < 10 { 10 * v } else { v });
+        if let Some(v) = r_values(pattern).next() {
+            let value = if v < 10 { 10 * v } else { v };
+            table.by_shape.entry(shape(pattern)).or_default().insert(value);
         }
     }
     table
 }
 
-fn r_shape(s: &str) -> String {
-    let mut out = String::new();
-    let mut last = 0;
-    for (a, b, _) in r_tokens(s) {
-        out.push_str(&s[last..a]);
-        out.push_str("_R{X}");
-        last = b;
+/// The raw spans of a context (section 4.1), as bin numbers counted from 1: the stretches of neighbouring bins in
+/// which every bin agrees with the one before it on the first `shared` levels.
+fn raw_spans(attrs: &[Attrs], shared: usize) -> Vec<RangeInclusive<usize>> {
+    let mut before = 0;
+    let mut spans = Vec::new();
+    for stretch in attrs.chunk_by(|a, b| a.agree(b, shared)) {
+        spans.push(before + 1..=before + stretch.len());
+        before += stretch.len();
     }
-    out.push_str(&s[last..]);
-    out
-}
-
-fn all_same(spans: &[Span]) -> bool {
-    spans.len() <= 1 || spans.iter().all(|s| s.label == spans[0].label)
-}
-
-/// Consecutive runs of bins for which `same(i-1, i)` holds: (first, last) 1-based.
-fn runs(n: usize, same: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    for i in 1..=n {
-        if i == n || !same(i - 1, i) {
-            out.push((start + 1, i));
-            start = i;
-        }
-    }
-    out
+    spans
 }
 
 /// The tier variables, innermost first: recorded name, side label, and how many levels a span's bins share.
@@ -306,8 +297,8 @@ impl Figure<'_> {
 
     /// The label of span `j` of the raw spans `raw` of the variable at `index` in [`VARIABLES`], or None when the
     /// span is dropped.
-    fn label(&self, index: usize, raw: &[(usize, usize)], j: usize) -> Option<String> {
-        let head = raw[j].0 - 1;
+    fn label(&self, index: usize, raw: &[RangeInclusive<usize>], j: usize) -> Option<String> {
+        let head = raw[j].start() - 1;
         let h = &self.bins[head];
         let label = match index {
             0 => {
@@ -336,7 +327,7 @@ impl Figure<'_> {
                 if !h.has_ptisr() {
                     return None;
                 }
-                let next = raw.get(j + 1).map(|&(first, _)| &self.bins[first - 1]);
+                let next = raw.get(j + 1).map(|span| &self.bins[span.start() - 1]);
                 match next.filter(|b| b.has_ptisr() && b.agree(h, PTISR)) {
                     Some(b) => format!("[{},{}]", h.level(PTISR), b.level(PTISR)),
                     None => format!(" > {}", h.level(PTISR)),
@@ -351,46 +342,39 @@ impl Figure<'_> {
     }
 }
 
-/// The bracket tiers of a figure (section 4), innermost first; a tier is kept when it has two or more spans and
-/// not all of them read the same.
-pub fn tiers(bins: &[String], group: &Pattern, neighbours: &BTreeMap<String, BTreeSet<i32>>) -> Tiers {
+/// The bracket tiers of a figure (section 4), from the axis outwards. A tier is kept when its brackets carry at
+/// least two different texts (which needs at least two brackets).
+pub fn tiers(bins: &[String], group: &Pattern, neighbours: &RisrNeighbours) -> Vec<Tier> {
     let attrs: Vec<Attrs> = bins.iter().map(|b| Attrs::of(b)).collect();
-    let risr_table: BTreeSet<i32> = group
-        .include
-        .iter()
-        .filter(|p| !r_tokens(p).is_empty())
-        .filter_map(|p| neighbours.get(&r_shape(p)))
-        .flatten()
-        .copied()
-        .collect();
+    let risr_table = neighbours.for_group(group);
     let figure = Figure { bins: &attrs, risr_table: &risr_table };
-    let mut out = Tiers::default();
-    for (index, &(name, side, shared)) in VARIABLES.iter().enumerate() {
-        let raw = runs(bins.len(), |a, b| attrs[a].agree(&attrs[b], shared));
-        let spans: Vec<Span> = (0..raw.len())
-            .filter_map(|j| {
-                let label = figure.label(index, &raw, j)?;
-                let side = if j == 0 { side } else { "" };
-                Some(Span { first: raw[j].0, last: raw[j].1, label, side: side.to_string() })
-            })
-            .collect();
-        if !all_same(&spans) {
-            out.tiers.push(spans);
-            out.names.push(name);
+    let mut kept = Vec::new();
+    for (index, &(variable, caption, shared)) in VARIABLES.iter().enumerate() {
+        let raw = raw_spans(&attrs, shared);
+        let mut brackets = Vec::new();
+        for (j, span) in raw.iter().enumerate() {
+            if let Some(text) = figure.label(index, &raw, j) {
+                let caption = if j == 0 { caption } else { "" }.to_string();
+                brackets.push(Bracket { bins: span.clone(), text, caption });
+            }
+        }
+        let texts: BTreeSet<&str> = brackets.iter().map(|b| b.text.as_str()).collect();
+        if texts.len() > 1 {
+            kept.push(Tier { variable, brackets });
         }
     }
-    out
+    kept
 }
 
 /// A group's PTISR boundary: the number after `_P` in the first of its include patterns that has one.
 fn ptisr_boundary(group: &Pattern) -> Option<i64> {
-    group.include.iter().find_map(|p| number_after(p, "_P")).map(|(_, d)| d.parse().unwrap_or(i64::MAX))
+    group.include.iter().find_map(|p| first_tagged(p, "_P")).map(|d| d.parse().unwrap_or(i64::MAX))
 }
 
 /// The figure header (section 6): run, leptons, quality, jets, PTISR, RISR (each unless a tier shows it), b-tag.
-pub fn title(group: &Pattern, all: &[Pattern], tiers: &Tiers, bins: &[String]) -> String {
+pub fn title(group: &Pattern, all: &[Pattern], tiers: &[Tier], bins: &[String]) -> String {
     let name = group.name.as_str();
-    let shown = |tier: &str| !tiers.names.contains(&tier);
+    let shown = |variable: &str| tiers.iter().all(|t| t.variable != variable);
     let mut parts: Vec<String> = Vec::new();
     if shown("Run") {
         if name.contains("Run3") {
@@ -437,7 +421,7 @@ pub fn title(group: &Pattern, all: &[Pattern], tiers: &Tiers, bins: &[String]) -
         }
     }
     if shown("RISR") {
-        let values: BTreeSet<i32> = group.include.iter().flat_map(|p| r_tokens(p)).map(|(_, _, v)| v).collect();
+        let values: BTreeSet<i32> = group.include.iter().flat_map(|p| r_values(p)).collect();
         if let [v] = values.iter().copied().collect::<Vec<_>>()[..] {
             let x = if v >= 10 { f64::from(v) / 100.0 } else { f64::from(v) / 10.0 };
             parts.push(format!("R_{{ISR}} > {}", g6(x)));
@@ -568,31 +552,31 @@ mod tests {
             pattern("o", &["*Run2*2L_N_P250_R8_R95_*", "*Run2*2L_N_P250_R9*", "*Run2*2L_N_P250_R07_*", "*x*"]),
         ];
         let table = risr_neighbours(&groups);
-        let want: BTreeMap<String, BTreeSet<i32>> = [
-            ("*Run2*2L_N_P250_R{X}*", vec![90]),
-            ("*Run2*2L_N_P250_R{X}_*", vec![70]),
-            ("*Run2*2L_N_P250_R{X}_R{X}_*", vec![80]),
+        let want: BTreeMap<Vec<String>, BTreeSet<i32>> = [
+            (&["*Run2*2L_N_P250", "*"][..], vec![90]),
+            (&["*Run2*2L_N_P250", "_*"][..], vec![70]),
+            (&["*Run2*2L_N_P250", "", "_*"][..], vec![80]),
         ]
         .into_iter()
-        .map(|(k, v)| (k.to_string(), v.into_iter().collect()))
+        .map(|(k, v)| (strings(k), v.into_iter().collect()))
         .collect();
-        assert_eq!(table, want);
+        assert_eq!(table.by_shape, want);
+        assert_eq!(table.for_group(&groups[0]), [70].into_iter().collect());
     }
 
     /// `first-last label [side]` per span, one string per tier, prefixed by the tier's name.
-    fn render(t: &Tiers) -> Vec<String> {
-        t.tiers
-            .iter()
-            .zip(&t.names)
-            .map(|(spans, name)| {
-                let spans: Vec<String> = spans
+    fn render(t: &[Tier]) -> Vec<String> {
+        t.iter()
+            .map(|tier| {
+                let spans: Vec<String> = tier
+                    .brackets
                     .iter()
-                    .map(|s| {
-                        let side = if s.side.is_empty() { String::new() } else { format!(" side {}", s.side) };
-                        format!("{}-{} {}{side}", s.first, s.last, s.label)
+                    .map(|b| {
+                        let side = if b.caption.is_empty() { String::new() } else { format!(" side {}", b.caption) };
+                        format!("{}-{} {}{side}", b.bins.start(), b.bins.end(), b.text)
                     })
                     .collect();
-                format!("{name}: {}", spans.join("; "))
+                format!("{}: {}", tier.variable, spans.join("; "))
             })
             .collect()
     }

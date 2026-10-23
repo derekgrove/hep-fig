@@ -227,7 +227,7 @@ have an M-perp strictly greater than m. These bins can be anywhere in the figure
 RISR: spans whose first bin has no RISR are dropped. Let r be the first bin's RISR. The upper edge is the smallest
 RISR among the other bins of the figure that agree with the first bin on run, lepton class, quality, jets and PTISR
 and have a present RISR greater than r, divided by 100. If there is none, the upper edge comes from the neighbour
-table: take the union of the value sets stored under the shapes (section 5) of those include patterns of the
+table: take the union of the value sets stored for the shapes (section 5) of those include patterns of the
 figure's group that contain at least one R token. The smallest value greater than r, divided by 100, is the upper
 edge. If there is none, the upper edge is 1. The label is `[a,b]` with a = r / 100 and b = the upper edge, both in
 `g6` format (`[0.8,0.85]`, `[0.95,1]`).
@@ -259,19 +259,28 @@ bins has no tiers.
 
 ## 5. Neighbour table (`bins::risr_neighbours`)
 
-The table is built from *all* groups of the groups file, not only the ones that are drawn. For each include pattern
-that contains at least one R token (section 1, any number of digits), the pattern's *shape* is the pattern with every
-`_R<digits>` replaced by `_R{X}`. The table maps each shape to a set of integers. For each such pattern, the value of
-its *first* R token is added to its shape's set, multiplied by ten when it is below 10.
+The table is built from *all* groups of the groups file, not only the ones that are drawn. It only matters through
+the RISR rule of section 4.2, which asks which values are stored for patterns *of the same shape* as the figure's
+group patterns.
 
-| case | groups file includes | neighbour table |
+Two include patterns have the *same shape* when both contain at least one R token (section 1, any number of digits)
+and they become equal once each of their R tokens (the `_R` together with its digit run) is taken out and the text
+pieces before, between and after the tokens are compared piece by piece. So the patterns must have the same number of
+R tokens and the same text around them; the digits themselves do not matter (`R8` and `R95` match, `R07` and `R7`
+match). A pattern without an R token has no shape and stores nothing.
+
+For each include pattern that has a shape, the value of its *first* R token, multiplied by ten when it is below 10,
+is stored for its shape. The values stored for a shape form a set.
+
+| case | groups file includes | patterns of one shape -> values stored for that shape |
 |---|---|---|
-| risr_upper_from_yaml | `*Run2*2L_Bronze_0J_P250_R8_*`<br>`*Run2*2L_Bronze_0J_P250_R85_*`<br>`*Run2*2L_Bronze_0J_P350_R8_*`<br>`*Run2*2L_Bronze_0J_P250_R9_*`<br>`*Run2*2L_Bronze_0J_P250_R95_*` | `*Run2*2L_Bronze_0J_P250_R{X}_*` -> [80, 85, 90, 95]<br>`*Run2*2L_Bronze_0J_P350_R{X}_*` -> [80] |
-| risr_three_values_yaml_neighbour | `*Run2*2L_Bronze_0J_P250_R6_*`<br>`*Run2*2L_Bronze_0J_P250_R65_*`<br>`*Run2*2L_Bronze_0J_P250_R7_*`<br>`*Run2*2L_Bronze_0J_P250_R75_*`<br>`*Run2*2L_Bronze_0J_P250_R85_*`<br>`*Run2*2L_Bronze_0J_Q250_R85_*` | `*Run2*2L_Bronze_0J_P250_R{X}_*` -> [60, 65, 70, 75, 85]<br>`*Run2*2L_Bronze_0J_Q250_R{X}_*` -> [85] |
-| neighbour_first_token_only_and_single_digit | `*Run2*2L_N_P250_R7_*`<br>`*Run2*2L_N_P250_R8_R95_*`<br>`*Run2*2L_N_P250_R9*`<br>`*Run2*2L_N_P250_R07_*` | `*Run2*2L_N_P250_R{X}*` -> [90]<br>`*Run2*2L_N_P250_R{X}_*` -> [70]<br>`*Run2*2L_N_P250_R{X}_R{X}_*` -> [80] |
-| title_same_name_lookup_first_match | `*Run2*2L_P150_R8_*`<br>`*Run2*2L_P250_R8_*`<br>`*Run2*2L_P100_R8_*` | `*Run2*2L_P100_R{X}_*` -> [80]<br>`*Run2*2L_P150_R{X}_*` -> [80]<br>`*Run2*2L_P250_R{X}_*` -> [80] |
+| risr_upper_from_yaml | `*Run2*2L_Bronze_0J_P250_R8_*`<br>`*Run2*2L_Bronze_0J_P250_R85_*`<br>`*Run2*2L_Bronze_0J_P350_R8_*`<br>`*Run2*2L_Bronze_0J_P250_R9_*`<br>`*Run2*2L_Bronze_0J_P250_R95_*` | the four `P250` patterns -> [80, 85, 90, 95]<br>`*Run2*2L_Bronze_0J_P350_R8_*` -> [80] |
+| risr_three_values_yaml_neighbour | `*Run2*2L_Bronze_0J_P250_R6_*`<br>`*Run2*2L_Bronze_0J_P250_R65_*`<br>`*Run2*2L_Bronze_0J_P250_R7_*`<br>`*Run2*2L_Bronze_0J_P250_R75_*`<br>`*Run2*2L_Bronze_0J_P250_R85_*`<br>`*Run2*2L_Bronze_0J_Q250_R85_*` | the five `P250` patterns -> [60, 65, 70, 75, 85]<br>`*Run2*2L_Bronze_0J_Q250_R85_*` -> [85] |
+| neighbour_first_token_only_and_single_digit | `*Run2*2L_N_P250_R7_*`<br>`*Run2*2L_N_P250_R8_R95_*`<br>`*Run2*2L_N_P250_R9*`<br>`*Run2*2L_N_P250_R07_*` | `*Run2*2L_N_P250_R9*` -> [90]<br>`*Run2*2L_N_P250_R7_*` and `*Run2*2L_N_P250_R07_*` -> [70]<br>`*Run2*2L_N_P250_R8_R95_*` -> [80] |
+| title_same_name_lookup_first_match | `*Run2*2L_P150_R8_*`<br>`*Run2*2L_P250_R8_*`<br>`*Run2*2L_P100_R8_*` | each pattern alone -> [80] |
 
-The neighbour table of the real run's groups file is in `bins_vectors.json` → `real_neighbours`.
+The table of the real run's groups file is in `bins_vectors.json` → `real_neighbours`. Its keys write a shape as its
+text pieces joined by a fixed marker; the marker is only notation and is not part of the behaviour.
 
 ## 6. Figure header (`bins::title`)
 

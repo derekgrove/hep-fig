@@ -298,6 +298,11 @@ fn tick_label_layout(n: usize) -> (bool, f64) {
     (n > 30, (4.0 * bin).clamp(0.085, 0.09))
 }
 
+/// Whether the bins' tick labels are drawn: only when they are not all the same.
+fn tick_labels_differ(labels: &[String]) -> bool {
+    labels.windows(2).any(|pair| pair[0] != pair[1])
+}
+
 /// One mark of the bracket tiers: x in canvas-width fractions, y in ratio-pad fractions from its bottom edge.
 #[derive(Debug, Clone, PartialEq)]
 enum Mark {
@@ -308,15 +313,15 @@ enum Mark {
 }
 
 /// The bracket tiers under the ratio pad (`docs/cleanroom/bins_and_brackets.md` section 9), in drawing order.
-fn bracket_marks(tiers: &bins::Tiers, tick_labels: &[String]) -> Vec<Mark> {
+fn bracket_marks(tiers: &[bins::Tier], tick_labels: &[String]) -> Vec<Mark> {
     let mut marks = Vec::new();
-    let k = tiers.tiers.len();
+    let k = tiers.len();
     if k == 0 || tick_labels.is_empty() {
         return marks;
     }
     let n = tick_labels.len();
     let bin = 0.81 / n as f64;
-    let ticks_drawn = tick_labels.iter().any(|l| *l != tick_labels[0]);
+    let ticks_drawn = tick_labels_differ(tick_labels);
     let (vertical, tick_size) = tick_label_layout(n);
     // the room the tick labels take below the axis
     let clearance = if !ticks_drawn {
@@ -329,14 +334,14 @@ fn bracket_marks(tiers: &bins::Tiers, tick_labels: &[String]) -> Vec<Mark> {
     };
     let zone = 0.35 - clearance;
     let height = 0.95 * zone / k as f64;
-    for (t, spans) in tiers.tiers.iter().enumerate() {
+    for (t, tier) in tiers.iter().enumerate() {
         let upper = zone - t as f64 * height;
         let lower = upper - height;
         let bar = upper - 0.12 * height;
         let quiet = t == 0 && !ticks_drawn;
-        for s in spans {
-            let x1 = LEFT + (s.first - 1) as f64 * bin + 0.004;
-            let x2 = LEFT + s.last as f64 * bin - 0.004;
+        for b in &tier.brackets {
+            let x1 = LEFT + (b.bins.start() - 1) as f64 * bin + 0.004;
+            let x2 = LEFT + *b.bins.end() as f64 * bin - 0.004;
             let xc = (x1 + x2) / 2.0;
             let (y, size) = if quiet {
                 ((upper + lower) / 2.0, (0.8 * bin).clamp(0.03, 0.1))
@@ -347,15 +352,15 @@ fn bracket_marks(tiers: &bins::Tiers, tick_labels: &[String]) -> Vec<Mark> {
                     Mark::Line(x1, bar, x1, end),
                     Mark::Line(x2, bar, x2, end),
                 ]);
-                let padding = if s.label.contains(['^', '_']) { 0.13 * height } else { 0.08 * height };
+                let padding = if b.text.contains(['^', '_']) { 0.13 * height } else { 0.08 * height };
                 let by_width = (0.65 * (x2 - x1)).clamp(0.02, 0.1) + 0.004 * t as f64;
                 let by_bin = (0.8 * bin).clamp(0.04, 0.1);
                 let size = (bar - lower - 2.0 * padding).max(0.02).min(by_width.max(by_bin)).min(0.1);
                 ((bar + lower) / 2.0 - 0.001, size)
             };
-            marks.push(Mark::Text(s.label.clone(), xc, y, size, 22));
-            if !s.side.is_empty() {
-                marks.push(Mark::Text(s.side.clone(), 0.06, y, size, 32));
+            marks.push(Mark::Text(b.text.clone(), xc, y, size, 22));
+            if !b.caption.is_empty() {
+                marks.push(Mark::Text(b.caption.clone(), 0.06, y, size, 32));
             }
         }
     }
@@ -363,7 +368,7 @@ fn bracket_marks(tiers: &bins::Tiers, tick_labels: &[String]) -> Vec<Mark> {
 }
 
 /// Draw the bracket tiers under the ratio pad.
-fn draw_brackets(c: &mut Canvas, pad: &PadBox, tiers: &bins::Tiers, tick_labels: &[String]) {
+fn draw_brackets(c: &mut Canvas, pad: &PadBox, tiers: &[bins::Tier], tick_labels: &[String]) {
     let gray = thin(GRAY2);
     for mark in bracket_marks(tiers, tick_labels) {
         match mark {
@@ -743,9 +748,8 @@ impl Style for Ku {
         // x axis: tick labels from the channel names, ticks at the bin edges
         c.line(fr.x0, fr.bottom, fr.x1, fr.bottom, &black);
         let labels: Vec<String> = order.iter().map(|b| bins::short_label(b)).collect();
-        let all_same = labels.iter().all(|l| *l == labels[0]);
         let (vertical, label_size) = tick_label_layout(n);
-        if !all_same {
+        if tick_labels_differ(&labels) {
             for (i, l) in labels.iter().enumerate() {
                 let x = 0.5 * (xe(i) + xe(i + 1));
                 let y = fr.bottom + 0.005 * ratio_pad.height() + TICK_LABEL_DY;
@@ -849,22 +853,13 @@ mod tests {
         }
     }
 
-    fn tiers(spans: &[&[(usize, usize, &str, &str)]]) -> bins::Tiers {
-        let mut t = bins::Tiers::default();
-        for tier in spans {
-            t.names.push("tier");
-            t.tiers.push(
-                tier.iter()
-                    .map(|&(first, last, label, side)| bins::Span {
-                        first,
-                        last,
-                        label: label.into(),
-                        side: side.into(),
-                    })
-                    .collect(),
-            );
-        }
-        t
+    fn tiers(spans: &[&[(usize, usize, &str, &str)]]) -> Vec<bins::Tier> {
+        let bracket = |&(first, last, text, caption): &(usize, usize, &str, &str)| bins::Bracket {
+            bins: first..=last,
+            text: text.into(),
+            caption: caption.into(),
+        };
+        spans.iter().map(|tier| bins::Tier { variable: "tier", brackets: tier.iter().map(bracket).collect() }).collect()
     }
 
     fn assert_marks(got: &[Mark], want: &[Mark]) {
@@ -959,7 +954,7 @@ mod tests {
             ],
         );
         // one_bin and no tiers: nothing
-        assert!(bracket_marks(&bins::Tiers::default(), &ticks).is_empty());
+        assert!(bracket_marks(&[], &ticks).is_empty());
     }
 
     #[test]
