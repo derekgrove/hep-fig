@@ -616,6 +616,14 @@ fn ink(text: &str, face: Face, px: f64) -> (f64, f64, f64) {
     (e.width, e.ascent.max(0.0), pinned.descent)
 }
 
+/// What an ASCII character stands for in the Symbol font's encoding (Adobe's standard Symbol encoding: letters are
+/// Greek, a few signs are mathematical ones); other characters are themselves.
+fn symbol_encoded(c: char) -> char {
+    const ASCII: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"$'*-@\\^~";
+    const SYMBOL: &str = "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖαβχδεφγηιϕκλμνοπθρστυϖωξψζ∀∃∋∗−≅∴⊥∼";
+    ASCII.chars().position(|a| a == c).and_then(|i| SYMBOL.chars().nth(i)).unwrap_or(c)
+}
+
 /// Lays nodes out in a pad.
 struct Typesetter<'p> {
     pad: &'p Pad,
@@ -644,6 +652,18 @@ impl Typesetter<'_> {
 
     /// A symbol-face glyph, centred in the slot of the classic Symbol glyph.
     fn symbol(&self, c: char, st: &Style) -> Block {
+        if c == '⊥' {
+            // TeX Gyre Termes has no perpendicular sign: a foot on the baseline and a stem up its middle, in the box of
+            // Symbol's glyph (its ink 0.015-0.652 em wide and 0.674 em tall, strokes about 0.05 em thick)
+            let px = self.pad.px(st.size);
+            let mut b = self.text("⊥", Face::Symbol, st, 0.0, false);
+            b.pieces.clear();
+            let (thick, top) = (0.05 * px, 0.674 * px);
+            let width = thick / LINE_UNIT;
+            b.line((0.015 * px, -0.5 * thick), (0.652 * px, -0.5 * thick), width, st.color);
+            b.line((0.3335 * px, -thick), (0.3335 * px, -top), width, st.color);
+            return b;
+        }
         let shift = fonts::symbol_shift(c, Face::Symbol) * self.pad.px(st.size);
         self.text(&c.to_string(), Face::Symbol, st, shift, false)
     }
@@ -651,6 +671,14 @@ impl Typesetter<'_> {
     fn node(&self, node: &Node, st: &Style) -> Block {
         let em = self.em(st);
         match node {
+            // text in the Symbol font (`#font[122]{^}`): its characters are the font's Greek letters and signs
+            Node::Text(t) if st.font == Font::Symbol => {
+                let mut b = Block::default();
+                for c in t.chars() {
+                    b.append(self.symbol(symbol_encoded(c), st));
+                }
+                b
+            }
             Node::Text(t) => self.text(t, st.font.face(), st, 0.0, false),
             Node::Symbol(c) => self.symbol(*c, st),
             Node::Turned(c) => {

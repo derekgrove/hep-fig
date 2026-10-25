@@ -4,8 +4,9 @@
 //! Positions are canvas pixels (y down).
 //!
 //! Linear axes pick a round step (1, 2 or 5 times a power of ten) that gives at most about the wanted number of
-//! labelled intervals, put a major tick at every multiple of it inside the range, and split each interval again
-//! with the same rule for the shorter ticks. Logarithmic axes put a major tick at each power of ten and shorter
+//! labelled intervals (the next smaller one when the steps covering the range are just half that number), put a major
+//! tick at every multiple of it inside the range, and split each interval again with the same rule for the shorter
+//! ticks. Logarithmic axes put a major tick at each power of ten and shorter
 //! ones at the multiples in between.
 
 use super::canvas::{Canvas, Stroke};
@@ -27,6 +28,16 @@ fn round_step(want: f64) -> f64 {
     }
 }
 
+/// The round step below `step` (5 gives 2, 2 gives 1, 1 gives 0.5).
+fn smaller_step(step: f64) -> f64 {
+    let decade = 10f64.powf((step.log10() + 1e-9).floor());
+    match (step / decade).round() as i64 {
+        5 => 2.0 * decade,
+        2 => decade,
+        _ => 0.5 * decade,
+    }
+}
+
 /// The multiples of `step` inside [lo, hi]: (first, last, number of steps between them).
 fn multiples(lo: f64, hi: f64, step: f64) -> (f64, f64, i32) {
     let k0 = (lo / step - INSIDE).ceil();
@@ -40,7 +51,13 @@ pub fn optimize(a1: f64, a2: f64, n: i32) -> (f64, f64, i32, f64) {
     if hi == lo {
         hi = lo + 1.0;
     }
-    let step = round_step((hi - lo) / n.max(2) as f64);
+    let mut step = round_step((hi - lo) / n.max(2) as f64);
+    // when the steps covering the range (the multiple at or below its low end to the one past its high end) are just
+    // half the wanted number, the next smaller step is taken (ROOT's choice: 0..2.45 in 0.2s, -0.0001..2.03 in 0.5s)
+    let covering = (hi / step + 1.00001).floor() - (lo / step).floor();
+    if 2.0 * covering == n as f64 {
+        step = smaller_step(step);
+    }
     let (first, last, count) = multiples(lo, hi, step);
     if count < 1 {
         // not one whole step inside: the multiples just outside
@@ -414,6 +431,19 @@ mod tests {
         assert_eq!(optimize(2.0, 2.0, 10).3, 0.1);
         // half the wanted steps is fine: 0..55 in tens, not fives
         assert_eq!(optimize(0.0, 55.0, 10), (0.0, 50.0, 5, 10.0));
+        // half the wanted steps covering the range: the next smaller step (ROOT's choices, probed)
+        let (_, hi, n, step) = optimize(0.0, 2.447, 10);
+        assert_eq!((n, step), (12, 0.2));
+        assert!((hi - 2.4).abs() < 1e-12);
+        assert_eq!(optimize(0.0, 2.5, 10).3, 0.5);
+        assert_eq!(optimize(0.0, 2.0257, 10).3, 0.2);
+        assert_eq!(optimize(-8.4e-5, 2.0257, 10).3, 0.5);
+        assert_eq!(optimize(0.3, 2.499, 10).3, 0.2);
+        assert_eq!(optimize(0.3, 2.5, 10).3, 0.5);
+        assert_eq!(optimize(0.0, 1.001, 10).3, 0.2);
+        assert_eq!(optimize(0.0, 24.47, 10).3, 2.0);
+        assert_eq!(optimize(0.0, 25.0, 10).3, 5.0);
+        assert_eq!(optimize(0.0, 2.447, 5).3, 0.5);
         // nothing inside: the enclosing multiples
         let (lo, hi, n, _) = optimize(0.12, 0.13, 2);
         assert!(lo <= 0.12 && hi >= 0.13 && n >= 1);

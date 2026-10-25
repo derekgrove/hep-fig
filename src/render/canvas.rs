@@ -74,6 +74,8 @@ pub struct Canvas {
     pt_per_px: f64,
     /// Page size in points (at least the drawing's); the drawing sits in its lower-left corner.
     page: (f64, f64),
+    /// The page's top-left corner in drawing pixels, when the page is a crop of the drawing.
+    view: Option<(f64, f64)>,
     body: String,
     clips: String,
     next_id: usize,
@@ -95,7 +97,7 @@ impl Canvas {
     /// A white figure `width` x `height` pixels, each pixel `pt_per_px` points on the page.
     pub fn new(width: f64, height: f64, pt_per_px: f64) -> Canvas {
         let page = (width * pt_per_px, height * pt_per_px);
-        Canvas { width, height, pt_per_px, page, body: String::new(), clips: String::new(), next_id: 0 }
+        Canvas { width, height, pt_per_px, page, view: None, body: String::new(), clips: String::new(), next_id: 0 }
     }
 
     /// Put the drawing on a page of `w` x `h` points, in its lower-left corner (the rest white, or the drawing's
@@ -103,6 +105,40 @@ impl Canvas {
     /// 567x319-point page, a 566.9x406.25-point one on a 567x406-point page (whole points, rounded).
     pub fn set_page(&mut self, w: f64, h: f64) {
         self.page = (w, h);
+        self.view = None;
+    }
+
+    /// Cut the page down to what is drawn, `margin` points around it, as `pdfcrop --margins <margin>` does: the
+    /// bounding box of every non-white mark, widened to whole points measured from the drawing's lower-left corner.
+    pub fn crop_to_ink(&mut self, margin: f64) -> Result<(), String> {
+        // the whole drawing, rasterised at 4 pixels per point
+        let (w_pt, h_pt) = (self.width * self.pt_per_px, self.height * self.pt_per_px);
+        self.set_page(w_pt, h_pt);
+        let per_pt = 4.0;
+        let tree = self.tree()?;
+        let scale = (per_pt * self.pt_per_px) as f32;
+        let size = tree.size().to_int_size().scale_by(scale).ok_or("the figure has no area")?;
+        let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the figure has no area")?;
+        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+        let (pw, ph) = (pixmap.width() as usize, pixmap.height() as usize);
+        let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+        for (i, px) in pixmap.pixels().iter().enumerate() {
+            let px = px.demultiply();
+            if px.alpha() > 0 && (px.red() < 255 || px.green() < 255 || px.blue() < 255) {
+                let (x, y) = (i % pw, i / pw);
+                (x0, x1, y0, y1) = (x0.min(x), x1.max(x + 1), y0.min(y), y1.max(y + 1));
+            }
+        }
+        if x0 > x1 {
+            return Ok(());
+        }
+        // whole points, y up from the drawing's bottom edge
+        let pt = |v: usize| v as f64 / per_pt;
+        let (left, right) = (pt(x0).floor(), pt(x1).ceil());
+        let (low, high) = ((h_pt - pt(y1.min(ph))).floor(), (h_pt - pt(y0)).ceil());
+        self.page = (right - left + 2.0 * margin, high - low + 2.0 * margin);
+        self.view = Some(((left - margin) / self.pt_per_px, (h_pt - high - margin) / self.pt_per_px));
+        Ok(())
     }
 
     /// The page in pixels.
@@ -260,12 +296,10 @@ impl Canvas {
     /// The figure as an SVG document (text as text), sized to the page in pixels.
     pub fn svg(&self) -> String {
         let (pw, ph) = self.page_px();
-        let dy = ph - self.height;
+        let (vx, vy) = self.view.unwrap_or((0.0, self.height - ph));
         format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{pw:.4}\" height=\"{ph:.4}\" viewBox=\"0 {:.4} {pw:.4} {ph:.4}\" xml:space=\"preserve\">\n<defs>{}</defs>\n<rect x=\"0\" y=\"{:.4}\" width=\"{pw:.4}\" height=\"{ph:.4}\" fill=\"white\"/>\n{}</svg>\n",
-            -dy,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{pw:.4}\" height=\"{ph:.4}\" viewBox=\"{vx:.4} {vy:.4} {pw:.4} {ph:.4}\" xml:space=\"preserve\">\n<defs>{}</defs>\n<rect x=\"{vx:.4}\" y=\"{vy:.4}\" width=\"{pw:.4}\" height=\"{ph:.4}\" fill=\"white\"/>\n{}</svg>\n",
             self.clips,
-            -dy,
             self.body,
         )
     }
@@ -396,6 +430,17 @@ fn svg_header(w: f64, h: f64, page: (f64, f64)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crop_to_ink_keeps_the_marks_and_a_margin() {
+        // a 100 x 50 px drawing at 1 pt/px with one black box from (20, 10) to (40, 30)
+        let mut c = Canvas::new(100.0, 50.0, 1.0);
+        c.rect(20.0, 10.0, 20.0, 20.0, Some(Color::BLACK), None);
+        c.crop_to_ink(6.0).unwrap();
+        assert_eq!(c.page, (32.0, 32.0));
+        assert_eq!(c.view, Some((14.0, 4.0)));
+        assert!(c.svg().contains("viewBox=\"14.0000 4.0000 32.0000 32.0000\""));
+    }
 
     #[test]
     fn svg_shows_the_whole_page() {

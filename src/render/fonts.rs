@@ -150,6 +150,7 @@ fn symbol_code(c: char) -> Option<u8> {
         '∫' => 242,
         '∀' => 34,
         '∃' => 36,
+        '⊥' => 94,
         ' ' => 32,
         c if c.is_ascii() => c as u8,
         _ => return None,
@@ -246,7 +247,7 @@ fn afm_tables() -> &'static [HashMap<char, Metric>; 6] {
             }
             let mut out = HashMap::new();
             if symbol {
-                for c in (32u8..=126).map(char::from).chain("αβχδεφγηιϕκλμνοπθρστυϖωξψζΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ±×≤≥∞↔←↑→↓°∝∂•÷≠≡≈…ℵ⊗⊕∩∪⊃⊂∈∉∇∏√·∧∨∑∫∀∃−".chars()) {
+                for c in (32u8..=126).map(char::from).chain("αβχδεφγηιϕκλμνοπθρστυϖωξψζΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ±×≤≥∞↔←↑→↓°∝∂•÷≠≡≈…ℵ⊗⊕∩∪⊃⊂∈∉∇∏√·∧∨∑∫∀∃−⊥".chars()) {
                     if let Some(m) = symbol_code(c).and_then(|k| by_code.get(&(k as i32))) {
                         out.insert(c, *m);
                     }
