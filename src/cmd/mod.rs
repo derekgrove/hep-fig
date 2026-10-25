@@ -3,6 +3,8 @@
 
 pub mod impacts;
 pub mod limits;
+pub mod points;
+pub mod tables;
 pub mod zscore;
 
 use std::path::{Path, PathBuf};

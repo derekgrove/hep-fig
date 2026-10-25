@@ -1,7 +1,9 @@
 //! The KU look: hepfig's reproduction of the figures CascadesCombine (60032a6) draws with ROOT 6.30. This file holds
 //! the shared pieces (process titles, colours, canvas size); `stack_figure.rs` draws the stack plots of
 //! `PlotFitDiagnostics.x`, `significance.rs` the figure of `PlotSignificances.x`, `cutflow2d.rs` the tables of
-//! `PlotYields.x`.
+//! `PlotYields.x`. Two figures of cascades_yields' own (tools/analysis.py) are here too, as library calls:
+//! [`yield_tables`] (the tables in plot_yields.py's `derek` look) and [`points`] (significances of one or more
+//! fits per signal).
 //!
 //! The stack plots match the framework's, quirks included:
 //! - a 1200x700 TCanvas (1196x672 pixels drawn, a 20 cm wide PDF page); top pad 0.5-1, ratio pad 0.05-0.5;
@@ -19,10 +21,15 @@ mod bins;
 mod cutflow2d;
 mod impacts;
 mod limits;
+mod points;
 mod significance;
 mod stack_figure;
 mod xsec;
+mod yield_tables;
 mod zscore;
+
+pub use points::{points, write_points, Series};
+pub use yield_tables::{write_yield_tables, yield_tables, TableLabels};
 
 use std::cell::RefCell;
 use std::collections::HashMap;

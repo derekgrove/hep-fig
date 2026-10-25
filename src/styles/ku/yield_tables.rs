@@ -1,0 +1,398 @@
+//! The yield tables cascades_yields draws for every region (tools/analysis.py `yield_tables`): the tables of
+//! [`super::cutflow2d`] in plot_yields.py's `derek` look, as `plot_yields.py --style derek --sum-col` draws them
+//! with ROOT 6.38.
+//!
+//! - a 1200x900 canvas, margins left 0.19, right 0.14, bottom 0.30, top 0.07, grid in x and y;
+//! - a first column "Sum": the table's bins merged (yields and raw events added, errors in quadrature, each
+//!   table's formula applied to the merged numbers), set off by a thick line; sums are taken as Python's `sum()`
+//!   takes them, so every printed number is plot_yields.py's;
+//! - column labels from the labels file's `bin_labels` (else a short form of the bin name), tilted down by 20
+//!   degrees, size 0.022 beyond 6 columns (0.032 up to 6); row labels from `process_labels` (else the signal's
+//!   masses or the process name), size 0.03 beyond 12 rows (0.035 up to 12);
+//! - the numbers at 0.04 less 0.0016 per column beyond 10, at most 3/4 of a row's and 0.34 of a column's share of
+//!   the frame, at least 0.01;
+//! - under the column labels, when the table spans several R_ISR bins, one bracket line per run of columns of the
+//!   same R_ISR with "R_{ISR} lo-hi" under it (hi from `risr_upper`, else lo + 0.1);
+//! - the CMS label at the top left, the table's title (`group_titles`, else its name) at the top right;
+//! - the page cut down to the drawing, 6 points around it (`pdfcrop --margins 6`).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::cutflow::{self, Mode, Summation, Table, Yields};
+use crate::groups::Groups;
+use crate::render::axis::format_g;
+use crate::render::{Canvas, Color, Latex, Stroke};
+use crate::styles::Figure;
+
+use super::cutflow2d::{paint, Look};
+use super::{pix, W};
+
+/// The drawing area of a 1200x900 TCanvas.
+const H: f64 = 872.0;
+const LEFT: f32 = 0.19;
+const RIGHT: f32 = 0.14;
+const BOTTOM: f32 = 0.30;
+const TOP: f32 = 0.07;
+/// `pdfcrop --margins`, points.
+const CROP_MARGIN: f64 = 6.0;
+
+/// How the tables are labelled (plot_yields.py's `--labels` file); every map may be empty.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TableLabels {
+    /// Row label of a process.
+    pub process_labels: HashMap<String, String>,
+    /// Column label of a bin.
+    pub bin_labels: HashMap<String, String>,
+    /// The upper R_ISR edge of a bin, by bin name (or by the lower edge as Python prints it, e.g. "0.8").
+    pub risr_upper: HashMap<String, f64>,
+    /// Title of a table, by its name.
+    pub group_titles: HashMap<String, String>,
+}
+
+impl TableLabels {
+    /// From the labels JSON: `{"process_labels": {..}, "bin_labels": {..}, "risr_upper": {..}, "group_titles":
+    /// {..}}`, each optional.
+    pub fn from_json(text: &str) -> Result<TableLabels, String> {
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+        let section = |key: &str| v.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
+        let texts = |key: &str| -> Result<HashMap<String, String>, String> {
+            section(key)
+                .into_iter()
+                .map(|(k, x)| x.as_str().map(|s| (k.clone(), s.to_string())).ok_or(format!("{key}.{k}: not a string")))
+                .collect()
+        };
+        let risr_upper = section("risr_upper")
+            .into_iter()
+            .map(|(k, x)| x.as_f64().map(|f| (k.clone(), f)).ok_or(format!("risr_upper.{k}: not a number")))
+            .collect::<Result<_, _>>()?;
+        Ok(TableLabels {
+            process_labels: texts("process_labels")?,
+            bin_labels: texts("bin_labels")?,
+            risr_upper,
+            group_titles: texts("group_titles")?,
+        })
+    }
+
+    pub fn load(path: &Path) -> Result<TableLabels, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        TableLabels::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// The yield tables of every table in `tables` that has bins in `yields`, one figure per table and mode
+/// (`<table>_Cutflow2D_<mode>`), tables in name order. `yields` keeps its numbers as given ([`cutflow::load_exact`]);
+/// `tables` lists each table's bins (plot_yields.py's `--config`, merge rules applied if it has any); `lumi` (fb^-1)
+/// is printed in the yield table's colour-axis title as `%g`; `cms_label` is the text at the top left, e.g.
+/// `"#bf{CMS} Simulation"`.
+pub fn yield_tables(
+    yields: &Yields,
+    tables: &Groups,
+    labels: &TableLabels,
+    lumi: f64,
+    cms_label: &str,
+    modes: &[Mode],
+) -> Result<Vec<Figure>, String> {
+    let mut out = Vec::new();
+    for g in cutflow::group(yields, tables) {
+        let g = g.with_sum(Summation::Compensated);
+        for &mode in modes {
+            if let Some(t) = g.table_summed(mode, yields.has_data, Summation::Compensated) {
+                let key = file_key(&t.group);
+                let name = PathBuf::from(format!("{key}_Cutflow2D_{}", mode.name()));
+                out.push(Figure { name, pages: vec![draw(&t, labels, lumi, cms_label)?] });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// [`yield_tables`] written as PDFs into `dir` (`<table>_Cutflow2D_<mode>.pdf`); returns the files.
+pub fn write_yield_tables(
+    dir: &Path,
+    yields: &Yields,
+    tables: &Groups,
+    labels: &TableLabels,
+    lumi: f64,
+    cms_label: &str,
+    modes: &[Mode],
+) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    for f in yield_tables(yields, tables, labels, lumi, cms_label, modes)? {
+        let path = dir.join(f.name.with_extension("pdf"));
+        f.pages[0].save(&path, 200.0)?;
+        files.push(path);
+    }
+    Ok(files)
+}
+
+/// The table's name as plot_yields.py puts it in file names (spaces and slashes made `_`).
+fn file_key(group: &str) -> String {
+    group.replace([' ', '/'], "_")
+}
+
+fn draw(t: &Table, labels: &TableLabels, lumi: f64, cms_label: &str) -> Result<Canvas, String> {
+    let (nx, ny) = (t.bins.len(), t.rows.len());
+    let wide = nx > 6;
+    let x_labels: Vec<String> = t
+        .bins
+        .iter()
+        .map(|b| match b.as_str() {
+            "Sum" => "#bf{Sum}".to_string(),
+            _ => labels.bin_labels.get(b).cloned().unwrap_or_else(|| short_label(b)),
+        })
+        .collect();
+    let y_labels: Vec<String> =
+        t.rows.iter().map(|r| labels.process_labels.get(&r.name).cloned().unwrap_or_else(|| row_label(&r.name))).collect();
+    let z_title = match t.mode {
+        Mode::Yield => format!("N_{{events}}, {} fb^{{-1}}", format_g(lumi, 6)),
+        Mode::Raw => "raw MC events".into(),
+        Mode::SoB => "S / B".into(),
+        Mode::SoverSqrtB => "S / #sqrt{B}".into(),
+        Mode::Zbi => "Z_{bi}".into(),
+        Mode::Effective => "yield^{2} / err^{2}".into(),
+    };
+    let m = |v: f32| v as f64;
+    // the numbers' size: shrunk with the number of columns, then to fit the cells (ROOT keeps it in single precision)
+    let mut ts = 0.04;
+    if nx > 10 {
+        ts -= 0.0016 * (nx - 10) as f64;
+    }
+    ts = ts.min(0.75 * (1.0 - m(BOTTOM) - m(TOP)) / ny as f64).min(0.34 * (1.0 - m(LEFT) - m(RIGHT)) / nx as f64);
+    let look = Look {
+        canvas: (W, H),
+        margins: (m(LEFT), m(RIGHT), m(BOTTOM), m(TOP)),
+        x_labels: &x_labels,
+        y_labels: &y_labels,
+        x_label_size: m(if wide { 0.022 } else { 0.032 }),
+        y_label_size: m(if ny > 12 { 0.03 } else { 0.035 }),
+        x_labels_down: true,
+        text_size: m(ts.max(0.01) as f32),
+        z_title: &z_title,
+        z_title_size: 0.032,
+        z_title_offset: 1.25,
+    };
+    let mut c = paint(&look, t)?;
+    let pad = look.pad();
+    let (x0, x1, top, bottom) = look.frame();
+    let ndc = |x: f64, y: f64| (pix(x * W), pix((1.0 - y) * H));
+
+    let (cx, cy) = ndc(m(LEFT), 0.965);
+    Latex::new(cms_label, cx, cy, 0.04, 42, 11).draw(&mut c, &pad);
+
+    // the title at the top right
+    let key = file_key(&t.group);
+    let title = labels.group_titles.get(&key).cloned().unwrap_or_else(|| key.replace('_', " "));
+    let title = title.replace("PTISR", "p_{T}^{ISR}").replace("RISR", "R_{ISR}");
+    let title = title.replace("TauSjet p", "TauSjet, p").replace("} R_", "}, R_");
+    let size = if title.chars().count() < 16 { 0.04 } else { 0.032 };
+    let (tx, ty) = ndc(0.87, 0.965);
+    Latex::new(&title, tx, ty, size, 42, 31).draw(&mut c, &pad);
+
+    // a thick line between the Sum column and the bins
+    if t.bins.first().is_some_and(|b| b == "Sum") {
+        let x = x0 + (x1 - x0) / nx as f64;
+        c.line(x, bottom, x, top, &Stroke::solid(Color::BLACK, 3.0 * c.line_unit()));
+    }
+
+    // the R_ISR bins under the column labels: a line over each run of columns with the same R_ISR, its range under it
+    let (lm, rm) = (m(LEFT), 1.0 - m(RIGHT));
+    let xw = (rm - lm) / nx as f64;
+    let yl = if wide { 0.215 } else { 0.19 };
+    for (c0, c1, label) in risr_blocks(&t.bins, labels) {
+        let (a, b) = (lm + (c0 - 1) as f64 * xw, lm + c1 as f64 * xw);
+        let y = (1.0 - yl) * H;
+        c.line((a + 0.004) * W, y, (b - 0.004) * W, y, &Stroke::solid(Color::BLACK, 2.0 * c.line_unit()));
+        let (lx, ly) = ndc(0.5 * (a + b), yl - 0.03);
+        Latex::new(&label, lx, ly, 0.03, 42, 22).draw(&mut c, &pad);
+    }
+    c.crop_to_ink(CROP_MARGIN)?;
+    Ok(c)
+}
+
+/// The runs of columns (first, last, counting from 1) whose bins have the same R_ISR, with their labels; none when
+/// the table has only one R_ISR. The Sum column belongs to no run.
+fn risr_blocks(bins: &[String], labels: &TableLabels) -> Vec<(usize, usize, String)> {
+    let real: Vec<(usize, f64)> = bins.iter().enumerate().filter(|(_, b)| *b != "Sum").map(|(i, b)| (i + 1, risr(b))).collect();
+    let mut distinct: Vec<f64> = real.iter().map(|r| r.1).collect();
+    distinct.sort_by(f64::total_cmp);
+    distinct.dedup();
+    if distinct.len() < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..=real.len() {
+        if i == real.len() || real[i].1 != real[start].1 {
+            let (first, r) = real[start];
+            let upper = labels
+                .risr_upper
+                .get(&bins[first - 1])
+                .or_else(|| labels.risr_upper.get(&python_str(r)))
+                .copied()
+                .unwrap_or_else(|| format!("{:.2}", r + 0.1).parse().unwrap_or(r + 0.1));
+            out.push((first, real[i - 1].0, format!("R_{{ISR}} {}-{}", format_g(r, 6), format_g(upper, 6))));
+            start = i;
+        }
+    }
+    out
+}
+
+/// A float as Python's `str()` prints it (`0.8`, `1.0`).
+fn python_str(v: f64) -> String {
+    let s = format!("{v}");
+    if s.contains(['.', 'e', 'i', 'N']) {
+        s
+    } else {
+        format!("{s}.0")
+    }
+}
+
+/// The digit run starting at byte `i` of `s`.
+fn digits_at(s: &str, i: usize) -> &str {
+    let rest = &s[i..];
+    &rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())]
+}
+
+/// The digit runs after each `prefix` in `s`, with what follows each run.
+fn runs_after<'a>(s: &'a str, prefix: &str) -> Vec<(&'a str, &'a str)> {
+    s.match_indices(prefix)
+        .map(|(i, _)| {
+            let d = digits_at(s, i + prefix.len());
+            (d, &s[i + prefix.len() + d.len()..])
+        })
+        .filter(|(d, _)| !d.is_empty())
+        .collect()
+}
+
+/// The R_ISR lower edge of a bin name: the first `_R` with exactly two digits (`R75`: 0.75), else the first with
+/// one (`R7`: 0.7), else 9.99.
+fn risr(b: &str) -> f64 {
+    let runs = runs_after(b, "_R");
+    if let Some((d, _)) = runs.iter().find(|(d, _)| d.len() == 2) {
+        return d.parse::<u32>().unwrap_or(0) as f64 / 100.0;
+    }
+    if let Some((d, _)) = runs.iter().find(|(d, _)| d.len() == 1) {
+        return d.parse::<u32>().unwrap_or(0) as f64 / 10.0;
+    }
+    9.99
+}
+
+/// A column label from a bin name: the M-perp range, the S-jet pT cut and the lepton pair, e.g.
+/// `Bin_Run2_2L_Gold_1J_Pinc_R80_M0_50_SJlt45_OSSF` gives `M_{⊥} < 50, p_{T}^{SJ} < 45, OSSF`; the name itself when
+/// none is found.
+fn short_label(b: &str) -> String {
+    const PERP: &str = "M_{#font[122]{^}}";
+    let mut parts = Vec::new();
+    let range = runs_after(b, "_M").into_iter().find_map(|(lo, rest)| {
+        let hi = rest.strip_prefix('_').map(|r| digits_at(r, 0)).filter(|d| !d.is_empty())?;
+        rest[1 + hi.len()..].starts_with('_').then_some((lo, hi))
+    });
+    let ending = |prefix: &str| runs_after(b, prefix).into_iter().find(|(_, rest)| rest.starts_with('_')).map(|r| r.0);
+    if let Some((lo, hi)) = range {
+        parts.push(if lo != "0" { format!("{lo} #leq {PERP} < {hi}") } else { format!("{PERP} < {hi}") });
+    } else if let Some(n) = ending("_Mge") {
+        parts.push(format!("{PERP} #geq {n}"));
+    } else if let Some(n) = ending("_Mlt") {
+        parts.push(format!("{PERP} < {n}"));
+    }
+    let sj = b.match_indices("_SJ").find_map(|(i, _)| {
+        let rest = &b[i + 3..];
+        let (sign, rest) = match rest.strip_prefix("lt") {
+            Some(r) => ("<", r),
+            None => ("#geq", rest.strip_prefix("ge")?),
+        };
+        let n = digits_at(rest, 0);
+        (!n.is_empty() && rest[n.len()..].starts_with('_')).then_some((sign, n))
+    });
+    if let Some((sign, n)) = sj {
+        parts.push(format!("p_{{T}}^{{SJ}} {sign} {n}"));
+    }
+    let pairs = [("OS_OF", "OS e#mu"), ("OS_emu", "OS e#mu"), ("OSSF", "OSSF"), ("OS_SF", "OSSF"), ("SS", "SS")];
+    if let Some((_, label)) = pairs.iter().find(|(tok, _)| b.contains(tok)) {
+        parts.push(label.to_string());
+    }
+    if parts.is_empty() {
+        b.to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// A row label without a `process_labels` entry: an SMS signal's LSP mass and mass splitting (masses x 100 in the
+/// name), a TChiWZ name's three masses, else the name without a `_Run2`/`_Run3` ending.
+fn row_label(p: &str) -> String {
+    let masses = |key: &str| -> Option<(i64, i64)> {
+        let mut it = key.rsplitn(3, '_');
+        let (m3, m1, _) = (it.next()?, it.next()?, it.next()?);
+        Some((m1.parse().ok()?, m3.parse().ok()?))
+    };
+    if p.contains("SMS") {
+        return match masses(p) {
+            Some((m1, m3)) => {
+                let (lsp, split) = (format_g(m3 as f64 / 100.0, 6), format_g((m1 - m3) as f64 / 100.0, 6));
+                format!("#tilde{{#chi}}^{{0}}_{{1}} {lsp}, #Deltam {split}")
+            }
+            None => p.to_string(),
+        };
+    }
+    if p.contains("TChiWZ") {
+        let Some((m1, m3)) = masses(p) else { return "Invalid".into() };
+        let ww = p.contains("TChipmWW") || p.contains("TChiWW");
+        let m2 = if p.contains("Sandwich") && !ww { (m1 + m3).div_euclid(2) } else { m1 };
+        let extra = format!("{}{}", if p.contains("preUL") { "preUL " } else { "" }, if p.contains("TEST") { "TEST " } else { "" });
+        return format!("{extra}#tilde{{#chi}}^{{0}}_{{2}} #tilde{{#chi}}^{{#pm}}_{{1}} {m1}, {m2}, {m3}");
+    }
+    p.strip_suffix("_Run2").or_else(|| p.strip_suffix("_Run3")).unwrap_or(p).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bin_name_rules() {
+        assert_eq!(risr("Bin_Run2_2L_Gold_0J_P250_R75_M15_OS_ee"), 0.75);
+        assert_eq!(risr("Bin_Run2_4L_Gold_R7_22"), 0.7);
+        assert_eq!(risr("Bin_Run2_2L_R755_R8_x"), 0.8);
+        assert_eq!(risr("Bin_Run2_2L"), 9.99);
+        let perp = "M_{#font[122]{^}}";
+        assert_eq!(short_label("Bin_Run2_2L_Gold_1J_Pinc_R80_M0_50_SJlt45_OSSF_TauSjet"), format!("{perp} < 50, p_{{T}}^{{SJ}} < 45, OSSF"));
+        assert_eq!(short_label("Bin_Run2_2L_R80_M10_50_SJge45_OS_OF"), format!("10 #leq {perp} < 50, p_{{T}}^{{SJ}} #geq 45, OS e#mu"));
+        assert_eq!(short_label("Bin_Run2_2L_Gold_R80_Mge50_SS"), "M_{#font[122]{^}} #geq 50, SS");
+        assert_eq!(short_label("Bin_Run2_2L_Gold_R80_Mlt7_x"), "M_{#font[122]{^}} < 7");
+        assert_eq!(short_label("Bin_X"), "Bin_X");
+        assert_eq!(python_str(0.8), "0.8");
+        assert_eq!(python_str(1.0), "1.0");
+    }
+
+    #[test]
+    fn row_labels() {
+        assert_eq!(row_label("SMS_TChiWZ_SMS_30000_25000"), "#tilde{#chi}^{0}_{1} 250, #Deltam 50");
+        assert_eq!(row_label("SMS_TChiWZ_300_250"), "#tilde{#chi}^{0}_{1} 2.5, #Deltam 0.5");
+        assert_eq!(row_label("TChiWZ_300_250"), "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1} 300, 300, 250");
+        assert_eq!(row_label("top_Run3"), "top");
+        assert_eq!(row_label("SMS_x"), "SMS_x");
+    }
+
+    #[test]
+    fn risr_runs() {
+        let bins: Vec<String> = ["Sum", "B_R75_a", "B_R75_b", "B_R8_a", "B_R9_a"].iter().map(|s| s.to_string()).collect();
+        let mut labels = TableLabels::default();
+        labels.risr_upper.insert("B_R8_a".into(), 0.9);
+        let got = risr_blocks(&bins, &labels);
+        let want = [(2, 3, "R_{ISR} 0.75-0.85"), (4, 4, "R_{ISR} 0.8-0.9"), (5, 5, "R_{ISR} 0.9-1")];
+        assert_eq!(got, want.map(|(a, b, s)| (a, b, s.to_string())));
+        assert!(risr_blocks(&bins[..3], &labels).is_empty());
+    }
+
+    #[test]
+    fn python_sums() {
+        // Python: sum([0.1] * 10) == 1.0, sum([1e16, 1.0, -1e16]) == 1.0
+        assert_eq!(Summation::Compensated.sum([0.1; 10]), 1.0);
+        assert_eq!(Summation::Compensated.sum([1e16, 1.0, -1e16]), 1.0);
+        assert_ne!(Summation::Plain.sum([0.1; 10]), 1.0);
+    }
+}

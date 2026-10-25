@@ -11,6 +11,8 @@ Fit figures without ROOT, in CascadesCombine's look, from CascadesCombine's file
 | `hepfig impacts --style custom` | post-fit scale factors per nuisance group | `macro/plotImpacts.py` via `macro/run_plotImpacts.py` (`<group>.pdf`) | the same `impacts.json` and the datacard |
 | `hepfig limits` | cross-section limit planes with expected ±1σ contours | `macro/PlotLimitJSON.C` (`can_MC`, `can_dM`) | CollectLimits' `datacards_Limits.json`, or cardfit's `limits --json` |
 | `hepfig zscore` | post-fit z-score distributions with a Gaussian and pulls | `macro/PlotZscore.C` (`<histogram>.pdf`) | Zscore.x's `Analysis.root` |
+| `hepfig tables` | cascades_yields' yield tables (a Sum column, labels, R_ISR brackets) | `plot_yields.py --style derek --sum-col` (`<table>_Cutflow2D_<mode>.pdf`) | yields JSON, tables file, labels JSON |
+| `hepfig points` | significances of one or more fits per signal | cascades_yields' `points_plot` (`tools/analysis.py`) | a JSON spec of the fits |
 
 ROOT files are read with [hep-root](https://crates.io/crates/hep-root); no ROOT install. One command serves both
 kinds of input, so a CascadesCombine run and our tools give figures you can lay side by side.
@@ -59,7 +61,7 @@ hepfig stack run_X --list
 ```
 
 All options: `hepfig --help`, `hepfig significance --help`, `hepfig cutflow2d --help`, `hepfig impacts --help`,
-`hepfig limits --help`, `hepfig zscore --help`.
+`hepfig limits --help`, `hepfig zscore --help`, `hepfig tables --help`, `hepfig points --help`.
 
 | option | meaning |
 |---|---|
@@ -223,6 +225,63 @@ the histograms, `--hist NAME` (repeatable, wildcards) picks some. The macro's qu
 the axis keeps the overflow (underflow) bin, which is drawn and sets the y scale (histzdl, histzdu); an empty
 histogram gives ROOT's page (y from 0 to 1, "0.000 ± 0.000", a lower pad with no width).
 
+## `hepfig tables`
+
+The yield tables cascades_yields draws for every region and run (`tools/analysis.py` `yield_tables`), as
+`plot_yields.py --style derek --sum-col --no-root` draws them with ROOT: the tables of `hepfig cutflow2d` with a first
+column "Sum" (all the table's bins merged: yields and raw events added, errors in quadrature, each table's formula
+applied to the merged numbers), set off by a thick line, Derek's labels, and the page cropped to the drawing. From the
+three files `yield_tables` writes:
+
+```
+hepfig tables yields.json --tables tables.yaml --labels labels.json --lumi 137.93 --out regionsets/<set>/rvr_results/yield_tables
+```
+
+| input | what |
+|---|---|
+| `yields.json` | `{bin: {process: {"nominal": [raw, yield, error]}}}`; a process is a signal if its name has `SMS` or `Cascades` |
+| `--tables FILE` | `{"bins": [{"name": table, "include": [bins]}]}` (JSON or YAML, the FDpattern layout; `--config` works too) |
+| `--labels FILE` | JSON with `process_labels` (row labels), `bin_labels` (column labels), `risr_upper` (upper R_ISR edge per bin) and `group_titles` (titles), each optional |
+| `--lumi N` | fb^-1, printed as `%g` in the yield table's colour-axis title (137.93 for Run 2, 283.10 for Run 3) |
+| `--cms-label TEXT` | the text at the top left (default `#bf{CMS} Simulation`) |
+| `--mode LIST` | which tables (default `yield,raw`; also `effective`, `Zbi`, `SoverSqrtB`, `SoB`) |
+
+It writes `<table>_Cutflow2D_yield.pdf` and `<table>_Cutflow2D_raw.pdf` per table. The look: a 1200x900 canvas,
+margins 0.19, 0.14, 0.30, 0.07; column labels tilted down by 20 degrees (a bin without a `bin_labels` entry gets a short
+form of its name: M⊥ range, S-jet p_T cut, lepton pair); row labels from `process_labels` (else an SMS signal's LSP
+mass and mass splitting, else the name without `_Run2`/`_Run3`); the numbers' size shrunk to fit the cells; when the
+table spans several R_ISR bins, a bracket per run of columns with the same R_ISR and "R_ISR lo-hi" under it; the
+title at the top right (`group_titles`, else the table's name; PTISR and RISR written as p_T^ISR and R_ISR); the page
+cut to the drawing with 6 points around it, as `pdfcrop --margins 6` does. Sums are taken as Python's `sum()` takes
+them (compensated) and the yields are kept as written, so every printed number is plot_yields.py's.
+
+From Rust (the library): `hepfig::styles::ku::yield_tables` returns the figures, `write_yield_tables` writes the PDFs.
+
+## `hepfig points`
+
+cascades_yields' significance plots (`tools/analysis.py` `points_plot`, the ROOT half `draw_points`): for each signal
+with a value, one marker per fit, its value printed above it, a legend when there are several fits, the page cropped
+to the drawing. The input is the JSON spec `points_plot` writes:
+
+```
+hepfig points spec.json --out regionsets/<set>/rvr_results/significance_plots/All_regions_Run2.pdf
+```
+
+```json
+{"title": "All regions [Run2], signal #times 5",
+ "series": [["All regions", {"TChiWZ_300_250": 5.42, "Cascades_180": null}]],
+ "signals": ["Cascades_180", "TChiWZ_300_250"],
+ "labels": {"TChiWZ_300_250": "TChiWZ 300/250"}}
+```
+
+`series` holds one to four fits as `[legend, {signal: Z or null}]`; signals without a value in any fit are left out;
+`labels` (optional) are the axis labels, a signal without one is labelled by its name; `path` (optional) is used when
+there is no `--out`. The look: a 1600x700 canvas, y from 0 to 1.45 x the largest value with ROOT's grid, markers size
+1.5 (square kAzure+2, triangle kRed+1, circle black, triangle down kGreen+2, in fit order) offset by 0.22 of a bin
+from fit to fit, values as `%.2f`, "#bf{CMS} Simulation" and the title at the top.
+
+From Rust: `hepfig::styles::ku::points` returns the figure, `write_points` writes it.
+
 ## Groups: YAML or TOML
 
 The FDpattern YAML is read as it is. The same thing in TOML (one `[[group]]` per figure, `[[merge]]` rules for the
@@ -280,7 +339,8 @@ color = "#6FB87F"
 Labels use ROOT's `#` syntax (`#mu`, `#pm`, `^{}`, `_{}`, `#frac{}{}`, `#bf{}`, `#it{}`).
 
 The style is one directory, `src/styles/ku/` (`mod.rs` stack plots, `significance.rs`, `cutflow2d.rs`, `impacts.rs`
-the custom impacts macro, `limits.rs` and `xsec.rs` PlotLimitJSON, `zscore.rs` PlotZscore). Removing it means
+the custom impacts macro, `limits.rs` and `xsec.rs` PlotLimitJSON, `zscore.rs` PlotZscore, `yield_tables.rs` and
+`points.rs` cascades_yields' tables and points). Removing it means
 deleting that directory and its line in `src/styles/mod.rs`; inputs, groups, tables and the drawing engine (text
 layout, axes, palettes, graphs and legends in `src/render/`) do not depend on it. Combine's own impacts plot is
 the `combine` style, `src/styles/combine/`, the default of `hepfig impacts`.
@@ -301,6 +361,11 @@ size and angle; each filled box: colour and geometry; each line) and as images:
 - limits: both canvases of the 87-point grid and of the empty 17-point file, every colour cell (111,568 and 55,422)
   and line identical, contour points within 0.0014 px, all texts on ROOT's anchor;
 - zscore: all 27 histograms of the reference file, every text, line and marker identical.
+- tables: the 232 yield and raw tables of three region sets (ROOT 6.38, plot_yields.py run as cascades_yields runs it),
+  every printed string identical (every number, label and title; the M⊥ sign is drawn, not text); compared as images,
+  the same layout, colours and numbers, within a point of ROOT's positions;
+- points: the 99 significance plots of those sets and multi-fit ones (two to four fits), every printed string
+  identical, the images the same to the pixel but for the fonts.
 
 The new figures' Symbol glyphs (Greek, ±, minus) sit up to 0.6 px from ROOT's anchor, by design (below).
 
@@ -324,6 +389,9 @@ fixed-point arithmetic, and anchors it on the whole pixel ROOT truncates to.
   10000 (older runs, cascades_yields) are printed as they are. `--processes` sets any label you want.
 - Significance from cardfit: the values are cardfit's (they agree with Combine's to about 1e-5, so a printed
   `%.3f` value can differ in its last digit).
+- Tables: the M⊥ sign (`#font[122]{^}`) is drawn with two strokes (the embedded fonts have no ⊥), a little taller
+  than Symbol's; cropped pages can be a point larger or smaller than pdfcrop's (its whole points are counted from
+  ROOT's page, hepfig's from the drawing).
 - Cutflow2D palettes: ROOT draws the top tick of a linear palette twice when it falls on the axis end, depending on
   rounding; hepfig always does (invisible either way).
 - From cardfit's `diagnostics.json` the pre-fit yields equal Combine's (to 6e-8), but the uncertainties are cardfit's
@@ -353,8 +421,8 @@ fixed-point arithmetic, and anchors it on the whole pixel ROOT truncates to.
 | `src/impacts.rs` | combineTool `impacts.json`, plotImpacts.py's pulls, ranking and PDG rounding |
 | `src/limits.rs` | CollectLimits / cardfit limits JSON, mass decoding |
 | `src/zscore.rs` | `Analysis.root` histograms with their stored statistics (TH1 reader on hep-root) |
-| `src/cmd/` | the `impacts`, `limits` and `zscore` subcommands, multi-page saving |
-| `src/styles/ku/` | the KU look: layouts of CascadesCombine's figures, channel order, brackets, header, process table, cross sections |
+| `src/cmd/` | the `impacts`, `limits`, `zscore`, `tables` and `points` subcommands, multi-page saving |
+| `src/styles/ku/` | the KU look: layouts of CascadesCombine's figures, channel order, brackets, header, process table, cross sections; cascades_yields' tables and points (`yield_tables.rs`, `points.rs`) |
 | `src/styles/combine/` | Combine's plotImpacts.py look |
 | `src/render/` | SVG canvas saved as PDF (svg2pdf, multi-page with pdf-writer) / PNG (resvg) / SVG, fonts, `#` text layout, axes, pads and frames, graphs and markers, legends, histograms and function curves, smooth curves, Delaunay interpolation, colour indices, kBird and kViridis palettes |
 

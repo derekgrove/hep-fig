@@ -11,7 +11,8 @@
 //! - [`limits`]: upper limits per mass point (CollectLimits JSON, cardfit's limits JSON);
 //! - [`zscore`]: post-fit z-score histograms (`Analysis.root`);
 //! - [`stats`]: the special functions behind Z_bi;
-//! - [`styles`]: the look (`ku`: CascadesCombine's PlotFitDiagnostics stack plots);
+//! - [`styles`]: the look (`ku`: CascadesCombine's figures, and cascades_yields' yield tables and significance points
+//!   as library calls, [`styles::ku::yield_tables`] and [`styles::ku::points`]);
 //! - [`render`]: the drawing engine (SVG saved as PDF, PNG or SVG; embedded fonts; ROOT-style text).
 
 pub mod cutflow;

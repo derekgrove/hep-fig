@@ -179,13 +179,25 @@ fn run_lumi(dir: &Path) -> Option<i64> {
     None
 }
 
-/// Read a `flattened.json`-layout file.
+/// Read a `flattened.json`-layout file, the contents in single precision as PlotYields keeps them.
 pub fn load(path: &Path) -> Result<Yields, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Read a `flattened.json`-layout file keeping every number as written (double precision, as plot_yields.py
+/// keeps them).
+pub fn load_exact(path: &Path) -> Result<Yields, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse_as(&text, false).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 pub fn parse(text: &str) -> Result<Yields, String> {
+    parse_as(text, true)
+}
+
+/// `single`: round the contents to single precision.
+fn parse_as(text: &str, single: bool) -> Result<Yields, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
     let top = v.as_object().ok_or("expected {\"<bin>\": {\"<process>\": {\"nominal\": [raw, yield, error]}}}")?;
     let mut y = Yields::default();
@@ -203,7 +215,8 @@ pub fn parse(text: &str) -> Result<Yields, String> {
             };
             let num = |i: usize| n[i].as_f64().unwrap_or(0.0);
             // PlotYields keeps the contents in TH1F histograms (single precision), the errors in double
-            entry.insert(proc.clone(), Yield { raw: f32_(num(0)), value: f32_(num(1)), error: num(2) });
+            let content = |v: f64| if single { f32_(v) } else { v };
+            entry.insert(proc.clone(), Yield { raw: content(num(0)), value: content(num(1)), error: num(2) });
         }
     }
     if y.bins.is_empty() {
@@ -321,9 +334,63 @@ impl Mode {
     }
 }
 
+/// How yields are added up: `Plain` in order (the framework's C++), `Compensated` as Python's `sum()` adds floats
+/// (Neumaier's compensated sum, Python 3.12 and later), which plot_yields.py uses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Summation {
+    #[default]
+    Plain,
+    Compensated,
+}
+
+impl Summation {
+    pub fn sum(self, values: impl IntoIterator<Item = f64>) -> f64 {
+        match self {
+            Summation::Plain => values.into_iter().sum(),
+            Summation::Compensated => {
+                let (mut sum, mut lost) = (0.0f64, 0.0f64);
+                for v in values {
+                    let t = sum + v;
+                    lost += if sum.abs() >= v.abs() { (sum - t) + v } else { (v - t) + sum };
+                    sum = t;
+                }
+                // the correction is left out when it is zero or not finite (an overflowed sum stays infinite)
+                if lost != 0.0 && lost.is_finite() {
+                    sum + lost
+                } else {
+                    sum
+                }
+            }
+        }
+    }
+}
+
 impl Group {
+    /// The group with a first bin "Sum" holding all its bins merged: per process the yields and raw events added
+    /// (by `summation`), the finite errors in quadrature. Every table of it applies its formula to the merged
+    /// numbers, so the Sum column's S/B is (sum of S) / (sum of B).
+    pub fn with_sum(&self, summation: Summation) -> Group {
+        let mut g = self.clone();
+        g.bins.insert(0, "Sum".into());
+        for ys in g.processes.values_mut() {
+            let variance = summation.sum(ys.iter().map(|y| y.error).filter(|e| e.is_finite()).map(|e| e * e));
+            let merged = Yield {
+                raw: summation.sum(ys.iter().map(|y| y.raw)),
+                value: summation.sum(ys.iter().map(|y| y.value)),
+                error: variance.sqrt(),
+            };
+            ys.insert(0, merged);
+        }
+        g
+    }
+
     /// The table of one mode, or `None` when the framework makes none (Z_bi with data in the input).
     pub fn table(&self, mode: Mode, has_data: bool) -> Option<Table> {
+        self.table_summed(mode, has_data, Summation::Plain)
+    }
+
+    /// [`Group::table`] with the background totals added up by `summation`.
+    pub fn table_summed(&self, mode: Mode, has_data: bool, summation: Summation) -> Option<Table> {
         if mode == Mode::Zbi && has_data {
             return None;
         }
@@ -342,8 +409,8 @@ impl Group {
         let totals: Vec<(f64, f64)> = (0..self.bins.len())
             .map(|i| {
                 let cells: Vec<(f64, f64)> = backgrounds.iter().map(|p| cell(p, i)).collect();
-                let sum: f64 = cells.iter().map(|c| c.0).sum();
-                let var: f64 = cells.iter().map(|c| c.1).filter(|e| e.is_finite()).map(|e| e * e).sum();
+                let sum = summation.sum(cells.iter().map(|c| c.0));
+                let var = summation.sum(cells.iter().map(|c| c.1).filter(|e| e.is_finite()).map(|e| e * e));
                 (sum, var.sqrt())
             })
             .collect();

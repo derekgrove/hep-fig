@@ -21,6 +21,8 @@ usage:
                                           own impacts macro with --style custom)
   hepfig limits <input> [options]         expected limits over the mass plane (PlotLimitJSON.C)
   hepfig zscore <input> [options]         post-fit z-score distributions (PlotZscore.C)
+  hepfig tables <yields.json> [options]   cascades_yields' yield tables (plot_yields.py --style derek --sum-col)
+  hepfig points <spec.json> [options]     cascades_yields' significance points of one or more fits
   hepfig groups <groups file>             print a groups file (FDpattern .yaml or .toml) as TOML
   hepfig licences                         the licence of hepfig and those of the fonts, metrics and data it carries
 
@@ -392,6 +394,14 @@ fn run(args: &[String]) -> Result<(), String> {
             print!("{}", cmd::zscore::HELP);
             return Ok(());
         }
+        ("tables", true) => {
+            print!("{}", cmd::tables::HELP);
+            return Ok(());
+        }
+        ("points", true) => {
+            print!("{}", cmd::points::HELP);
+            return Ok(());
+        }
         (_, true) => {
             print!("{HELP}");
             return Ok(());
@@ -424,10 +434,12 @@ fn run(args: &[String]) -> Result<(), String> {
         "impacts" => return cmd::impacts::run(rest),
         "limits" => return cmd::limits::run(rest),
         "zscore" => return cmd::zscore::run(rest),
+        "tables" => return cmd::tables::run(rest),
+        "points" => return cmd::points::run(rest),
         "stack" => {}
         _ => {
             return Err(format!(
-                "unknown figure '{figure}': hepfig makes `stack`, `significance`, `cutflow2d`, `impacts`, `limits` and `zscore` figures (see hepfig --help)"
+                "unknown figure '{figure}': hepfig makes `stack`, `significance`, `cutflow2d`, `impacts`, `limits`, `zscore`, `tables` and `points` figures (see hepfig --help)"
             ))
         }
     }
