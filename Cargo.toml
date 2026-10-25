@@ -2,6 +2,10 @@
 name = "hepfig"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.91"
+authors = ["Derek Grove <derek.william.grove@cern.ch>"]
+keywords = ["hep", "physics", "plotting", "root", "combine"]
+categories = ["science", "visualization", "command-line-utilities"]
 description = "Publication figures for HEP fits without ROOT: CascadesCombine-style stack, significance, 2D yield, impacts, limit and z-score figures, from CascadesCombine runs, Combine files, cardfit or cascades_yields outputs"
 license = "MIT AND OFL-1.1 AND LPPL-1.3c+ AND APAFML"
 readme = "README.md"
