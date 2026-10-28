@@ -33,15 +33,20 @@ pub struct Limits {
     pub points: Vec<Point>,
 }
 
+/// One mass of a signal name: digits, with `p` for the decimal point (`292p5` = 292.5).
+fn mass(s: &str) -> Option<f64> {
+    let (int, frac) = s.split_once('p').unwrap_or((s, "0"));
+    let digits = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
+    (digits(int) && digits(frac)).then(|| format!("{int}.{frac}").parse().ok())?
+}
+
 /// The parent and LSP masses (GeV) of a key: a CollectLimits key (`3000180.0` -> 300, 180) or a signal name ending
-/// in `_<MP>_<MC>` (divided by 100 when MP is 10000 or more), as cardfit's `masses()` decodes them.
+/// in `_<MP>_<MC>`, `p` for a decimal point (`TChiWZ_300_292p5`; divided by 100 when MP is 10000 or more), as
+/// cardfit's `masses()` decodes them.
 pub fn masses(name: &str) -> Result<(f64, f64), String> {
-    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    if let Some((head, b)) = name.rsplit_once('_') {
-        let start = head.char_indices().rev().take_while(|(_, c)| c.is_ascii_digit()).last().map(|(i, _)| i);
-        if let (true, Some(start)) = (digits(b), start) {
-            let a: f64 = head[start..].parse().map_err(|_| format!("{name}: no masses"))?;
-            let b: f64 = b.parse().map_err(|_| format!("{name}: no masses"))?;
+    let mut parts = name.rsplitn(3, '_');
+    if let (Some(b), Some(a)) = (parts.next(), parts.next()) {
+        if let (Some(a), Some(b)) = (mass(a), mass(b)) {
             return Ok(if a >= 10000.0 { (a / 100.0, b / 100.0) } else { (a, b) });
         }
     }
@@ -109,6 +114,12 @@ mod tests {
         assert_eq!(masses("SMS_TChiWZ_SMS_10000_9700").unwrap(), (100.0, 97.0));
         assert_eq!(masses("SMS_TChiWZ_Run2_SMS_50000_45000").unwrap(), (500.0, 450.0));
         assert_eq!(masses("TChiWZ_300_290").unwrap(), (300.0, 290.0));
+        assert_eq!(masses("TChiWZ_300_292p5").unwrap(), (300.0, 292.5));
+        assert_eq!(masses("TChiWZ_300_299p25").unwrap(), (300.0, 299.25));
+        assert_eq!(masses("TChiWZ_112p5_100").unwrap(), (112.5, 100.0));
+        assert!(masses("TChiWZ_300_p5").is_err());
+        assert!(masses("TChiWZ_300_29p").is_err());
+        assert!(masses("TChiWZ_300_2p9p5").is_err());
         assert!(masses("nothing").is_err());
     }
 
