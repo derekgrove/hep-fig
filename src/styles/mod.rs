@@ -24,12 +24,99 @@ pub struct Figure {
     pub pages: Vec<Canvas>,
 }
 
+/// What a stack figure says about its channels, given outright (`hepfig stack --labels FILE`) instead of being read
+/// by the style from the channel names: for channels that are not named as the style expects.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StackLabels {
+    /// The channels of the figure, left to right.
+    pub channels: Vec<String>,
+    /// The tick label under each channel (TLatex), one per channel; none are drawn when they are all the same.
+    pub ticks: Vec<String>,
+    /// The rows of brackets under the tick labels, the row nearest the axis first.
+    pub tiers: Vec<BracketTier>,
+    /// The text at the top right.
+    pub heading: String,
+}
+
+/// One row of brackets under a stack figure.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BracketTier {
+    /// What the row shows, written left of its first bracket (TLatex); may be empty.
+    pub caption: String,
+    /// The brackets: the first and the last channel each covers (the leftmost channel is 1) and the text under it.
+    pub brackets: Vec<(usize, usize, String)>,
+}
+
+impl StackLabels {
+    /// The labels of every figure of a labels file, by figure name, in the file's order:
+    /// `{"figures": [{"name": .., "heading": .., "channels": [..], "ticks": [..], "tiers": [{"caption": ..,
+    /// "brackets": [[first, last, text], ..]}, ..]}, ..]}`. `heading`, `ticks` and `tiers` may be left out.
+    pub fn from_json(text: &str) -> Result<Vec<(String, StackLabels)>, String> {
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+        let figures = v["figures"].as_array().ok_or("no \"figures\" list")?;
+        let mut out = Vec::new();
+        for f in figures {
+            let name = f["name"].as_str().ok_or("a figure without a \"name\"")?.to_string();
+            let texts = |key: &str| -> Result<Vec<String>, String> {
+                match &f[key] {
+                    serde_json::Value::Null => Ok(Vec::new()),
+                    list => list
+                        .as_array()
+                        .and_then(|a| a.iter().map(|x| x.as_str().map(str::to_string)).collect())
+                        .ok_or(format!("figure {name}: \"{key}\" is not a list of texts")),
+                }
+            };
+            let channels = texts("channels")?;
+            if channels.is_empty() {
+                return Err(format!("figure {name}: no \"channels\""));
+            }
+            let mut ticks = texts("ticks")?;
+            if ticks.is_empty() {
+                ticks = vec![String::new(); channels.len()];
+            }
+            if ticks.len() != channels.len() {
+                return Err(format!("figure {name}: {} ticks for {} channels", ticks.len(), channels.len()));
+            }
+            let mut tiers = Vec::new();
+            for t in f["tiers"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                let mut tier = BracketTier { caption: t["caption"].as_str().unwrap_or_default().to_string(), brackets: Vec::new() };
+                for b in t["brackets"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                    let place = |i: usize| b[i].as_u64().map(|n| n as usize);
+                    match (place(0), place(1), b[2].as_str()) {
+                        (Some(first), Some(last), Some(text)) if 1 <= first && first <= last && last <= channels.len() => {
+                            tier.brackets.push((first, last, text.to_string()))
+                        }
+                        _ => {
+                            return Err(format!(
+                                "figure {name}: the bracket {b} is not [first, last, text] within channels 1 to {}",
+                                channels.len()
+                            ))
+                        }
+                    }
+                }
+                tiers.push(tier);
+            }
+            let heading = f["heading"].as_str().unwrap_or_default().to_string();
+            out.push((name, StackLabels { channels, ticks, tiers, heading }));
+        }
+        Ok(out)
+    }
+
+    pub fn load(path: &Path) -> Result<Vec<(String, StackLabels)>, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        StackLabels::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
 /// One stack figure to draw.
 pub struct StackFigure<'a> {
     /// The channel group this figure shows.
     pub group: &'a Pattern,
     /// Every group of the groups file (styles may look at neighbours, e.g. for labels).
     pub all_groups: &'a [Pattern],
+    /// The tick labels, brackets and heading, when the caller gives them; otherwise the style reads the channel
+    /// names.
+    pub labels: Option<&'a StackLabels>,
     /// `prefit`, `fit_b` or `fit_s`.
     pub fit: &'a str,
     /// The yields, channels already in the style's order.
@@ -141,5 +228,37 @@ pub fn by_name(name: &str) -> Result<Box<dyn Style>, String> {
         "ku" | "cascadescombine" | "custom" => Ok(Box::new(ku::Ku::new())),
         "combine" => Ok(Box::new(combine::Combine)),
         other => Err(format!("unknown style '{other}' (available: {})", NAMES.join(", "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_labels_file() {
+        let text = r##"{"figures": [
+            {"name": "a", "heading": "A, x #geq 1", "channels": ["c1", "c2", "c3"], "ticks": ["e", "m", "e"],
+             "tiers": [{"caption": "M", "brackets": [[1, 2, "[0,15]"], [3, 3, "#geq 15"]]}]},
+            {"name": "b", "channels": ["c4"]}]}"##;
+        let labels = StackLabels::from_json(text).unwrap();
+        assert_eq!(labels.len(), 2);
+        let (name, a) = &labels[0];
+        assert_eq!((name.as_str(), a.heading.as_str()), ("a", "A, x #geq 1"));
+        assert_eq!(a.channels, ["c1", "c2", "c3"]);
+        assert_eq!(a.ticks, ["e", "m", "e"]);
+        assert_eq!(a.tiers, [BracketTier { caption: "M".into(), brackets: vec![(1, 2, "[0,15]".into()), (3, 3, "#geq 15".into())] }]);
+        // heading, ticks and tiers left out: no heading, an empty tick per channel, no brackets
+        assert_eq!(labels[1].1, StackLabels { channels: vec!["c4".into()], ticks: vec![String::new()], tiers: Vec::new(), heading: String::new() });
+    }
+
+    #[test]
+    fn stack_labels_refusals() {
+        let refused = |text: &str| StackLabels::from_json(text).unwrap_err();
+        assert!(refused("{}").contains("figures"));
+        assert!(refused(r#"{"figures": [{"name": "a"}]}"#).contains("no \"channels\""));
+        assert!(refused(r#"{"figures": [{"name": "a", "channels": ["c1", "c2"], "ticks": ["e"]}]}"#).contains("1 ticks for 2 channels"));
+        let beyond = r#"{"figures": [{"name": "a", "channels": ["c1"], "tiers": [{"brackets": [[1, 2, "x"]]}]}]}"#;
+        assert!(refused(beyond).contains("within channels 1 to 1"));
     }
 }

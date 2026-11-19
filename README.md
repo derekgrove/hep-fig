@@ -60,6 +60,29 @@ Which groups have channels:
 hepfig stack run_X --list
 ```
 
+For channels that are not named as the style expects (the `ku` style reads the order of the channels, the tick
+labels, the brackets and the heading from CascadesCombine's bin names), say them outright in a labels file. Without
+`--groups`, its figures are the groups:
+
+```
+hepfig stack diagnostics.json --labels labels.json --fit prefit --out stack.pdf
+```
+
+```json
+{"figures": [{
+  "name": "2L_Silver",
+  "heading": "2L Silver, p_{T}^{ISR} #geq 250",
+  "channels": ["bin_a", "bin_b", "bin_c", "bin_d"],
+  "ticks": ["e^{+}e^{-}", "#mu^{+}#mu^{-}", "e^{+}e^{-}", "#mu^{+}#mu^{-}"],
+  "tiers": [{"caption": "M_{#perp}", "brackets": [[1, 2, "[0,15]"], [3, 4, "#geq 15"]]}]
+}]}
+```
+
+`channels` are the figure's channels from left to right; `ticks` the text under each (none are drawn when they are
+all the same); `tiers` the rows of brackets under them, the row nearest the axis first, each bracket covering the
+channels `first` to `last` (the leftmost is 1) with a text under it and the tier's `caption` left of its first
+bracket; `heading` the text at the top right. `heading`, `ticks` and `tiers` may be left out.
+
 All options: `hepfig --help`, `hepfig significance --help`, `hepfig cutflow2d --help`, `hepfig impacts --help`,
 `hepfig limits --help`, `hepfig zscore --help`, `hepfig tables --help`, `hepfig points --help`.
 
@@ -67,6 +90,7 @@ All options: `hepfig --help`, `hepfig significance --help`, `hepfig cutflow2d --
 |---|---|
 | `--groups FILE` | channel groups and process merges: an FDpattern `.yaml` or a `.toml` (below) |
 | `--fit LIST` | `prefit`, `fit_b`, `fit_s`, comma separated (default `prefit,fit_b`) |
+| `--labels FILE` | each figure's channels in order, tick labels, brackets and heading, said outright (above) |
 | `--group NAME` | only this group (repeatable, `*` and `?` allowed) |
 | `--style NAME` | the look; `ku` (default) is CascadesCombine's |
 | `--out PATH` | a directory (default `plots`), or one file when exactly one figure is made |

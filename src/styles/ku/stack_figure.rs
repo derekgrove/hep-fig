@@ -7,7 +7,7 @@
 use crate::render::latex::LINE_UNIT;
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 use crate::stack::Series;
-use crate::styles::StackFigure;
+use crate::styles::{BracketTier, StackFigure, StackLabels};
 
 use super::{
     bins, dotted, draw_brackets, hatch, linear_ticks, number, pix, point, thin, tick_label_layout, tick_labels_differ,
@@ -336,9 +336,16 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
 
     draw_key(&mut c, ku, input, &stacked, &colors);
 
-    let neighbours = bins::risr_neighbours(fig.all_groups);
-    let tiers = bins::tiers(&input.channels, fig.group, &neighbours);
-    let heading = bins::title(fig.group, fig.all_groups, &tiers, &input.channels);
+    // the brackets and the heading: as the caller gives them, else read from the channel names
+    let (tiers, heading) = match fig.labels {
+        Some(given) => (given_tiers(given), given.heading.clone()),
+        None => {
+            let neighbours = bins::risr_neighbours(fig.all_groups);
+            let tiers = bins::tiers(&input.channels, fig.group, &neighbours);
+            let heading = bins::title(fig.group, fig.all_groups, &tiers, &input.channels);
+            (tiers, heading)
+        }
+    };
     let header_y = pix(UPPER.y(0.94));
     Latex::new("#bf{CMS} Preliminary", pix(LEFT * W), header_y, 0.06, 42, 11).draw(&mut c, &UPPER.text);
     Latex::new(&heading, pix((1.0 - RIGHT) * W), header_y, 0.06, 42, 31).draw(&mut c, &UPPER.text);
@@ -371,7 +378,10 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     }
 
     c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
-    let labels: Vec<String> = input.channels.iter().map(|ch| bins::short_label(ch)).collect();
+    let labels: Vec<String> = match fig.labels {
+        Some(given) => given.ticks.clone(),
+        None => input.channels.iter().map(|ch| bins::short_label(ch)).collect(),
+    };
     if tick_labels_differ(&labels) {
         let (vertical, size) = tick_label_layout(n);
         let (align, angle) = if vertical { (32, 90.0) } else { (23, 0.0) };
@@ -409,6 +419,25 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
         .draw(&mut c, &LOWER.text);
     draw_brackets(&mut c, &LOWER, &tiers, &labels);
     Ok(c)
+}
+
+/// The bracket tiers a caller gave (`--labels`), as the drawing takes them: a tier's caption goes on its first
+/// bracket.
+fn given_tiers(given: &StackLabels) -> Vec<bins::Tier> {
+    let tier = |t: &BracketTier| bins::Tier {
+        variable: "",
+        brackets: t
+            .brackets
+            .iter()
+            .enumerate()
+            .map(|(i, (first, last, text))| bins::Bracket {
+                bins: *first..=*last,
+                text: text.clone(),
+                caption: if i == 0 { t.caption.clone() } else { String::new() },
+            })
+            .collect(),
+    };
+    given.tiers.iter().map(tier).collect()
 }
 
 /// One legend row's symbol.

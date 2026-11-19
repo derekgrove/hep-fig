@@ -5,10 +5,10 @@ use std::process::ExitCode;
 
 mod cmd;
 
-use hepfig::groups::Groups;
+use hepfig::groups::{Groups, Pattern};
 use hepfig::shapes::{self, fit_name};
 use hepfig::stack;
-use hepfig::styles::{self, StackFigure};
+use hepfig::styles::{self, StackFigure, StackLabels};
 
 const HELP: &str = "\
 hepfig: publication figures for fits, without ROOT
@@ -39,6 +39,8 @@ options:
   --groups FILE     channel groups and process merges: CascadesCombine's FDpattern .yaml, or .toml with
                     [[group]] name/include/exclude and [[merge]] name/include/exclude (one figure per group)
   --fit LIST        which fits to draw: prefit, fit_b, fit_s, comma separated (default: prefit,fit_b)
+  --labels FILE     the tick labels, brackets and heading of each figure, given outright instead of read from the
+                    channel names (JSON; see the README). Without --groups, its figures are the groups
   --group NAME      draw only this group (repeatable; * and ? wildcards)
   --style NAME      the look (default: ku, CascadesCombine's FitDiagnostics stack plots)
   --out PATH        a directory (default: plots), written as <group>/can_stack_shapes_<fit>_<group>.<ext>
@@ -127,6 +129,7 @@ macro_rules! say {
 struct Args {
     input: PathBuf,
     groups: Option<PathBuf>,
+    labels: Option<PathBuf>,
     fits: Vec<&'static str>,
     only: Vec<String>,
     style: String,
@@ -144,6 +147,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         input: PathBuf::new(),
         groups: None,
+        labels: None,
         fits: vec!["prefit", "fit_b"],
         only: Vec::new(),
         style: "ku".into(),
@@ -162,6 +166,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value (see hepfig --help)"));
         match arg.as_str() {
             "--groups" => a.groups = Some(value("--groups")?.into()),
+            "--labels" => a.labels = Some(value("--labels")?.into()),
             "--fit" | "--fits" => {
                 a.fits = value("--fit")?
                     .split(',')
@@ -445,13 +450,24 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let a = parse(rest)?;
     let (source, found_groups) = resolve(&a.input)?;
-    let groups_path = a.groups.clone().or(found_groups).ok_or_else(|| {
-        format!(
-            "no channel groups: pass --groups FILE (an FDpattern .yaml or a .toml with [[group]] and [[merge]] tables)\n  e.g. hepfig stack {} --groups configs/FDpattern.yaml",
-            a.input.display()
-        )
-    })?;
-    let groups = Groups::load(&groups_path)?;
+    // the figures: the groups of a groups file, or, without one, the figures of the labels file
+    let labels = match &a.labels {
+        Some(path) => StackLabels::load(path)?,
+        None => Vec::new(),
+    };
+    let (groups, groups_path) = match (a.groups.clone().or(found_groups), &a.labels) {
+        (Some(path), _) => (Groups::load(&path)?, path),
+        (None, Some(path)) => {
+            let figure = |(name, l): &(String, StackLabels)| Pattern { name: name.clone(), include: l.channels.clone(), exclude: Vec::new() };
+            (Groups { groups: labels.iter().map(figure).collect(), merges: Vec::new() }, path.clone())
+        }
+        (None, None) => {
+            return Err(format!(
+                "no channel groups: pass --groups FILE (an FDpattern .yaml or a .toml with [[group]] and [[merge]] tables)\n  e.g. hepfig stack {} --groups configs/FDpattern.yaml",
+                a.input.display()
+            ))
+        }
+    };
     let mut style = styles::by_name(&a.style)?;
     if let Some(p) = &a.processes {
         style.add_processes(p)?;
@@ -497,9 +513,28 @@ fn run(args: &[String]) -> Result<(), String> {
     for &fit in &a.fits {
         let f = shapes.fit(fit).ok_or(format!("{}: no {fit}", source.display()))?;
         for (g, channels) in &selected {
+            // the channels left to right: as the labels file lists them, else in the style's order
+            let given = labels.iter().find(|(name, _)| *name == g.name).map(|(_, l)| l);
             let mut channels = channels.clone();
-            style.order_channels(&mut channels);
-            let figure = StackFigure { group: g, all_groups: &groups.groups, fit, stack: stack::build(f, &channels, &groups.merges) };
+            match given {
+                Some(l) => {
+                    let (mut listed, mut found) = (l.channels.clone(), channels.clone());
+                    listed.sort();
+                    found.sort();
+                    if listed != found {
+                        return Err(format!(
+                            "figure {}: the labels file lists {} channels, and the input has {} of this group; the two must be the same channels",
+                            g.name,
+                            listed.len(),
+                            found.len()
+                        ));
+                    }
+                    channels = l.channels.clone();
+                }
+                None => style.order_channels(&mut channels),
+            }
+            let stack = stack::build(f, &channels, &groups.merges);
+            let figure = StackFigure { group: g, all_groups: &groups.groups, labels: given, fit, stack };
             let canvas = style.stack(&figure)?;
             let path = match &single_ext {
                 Some(_) => out.clone(),

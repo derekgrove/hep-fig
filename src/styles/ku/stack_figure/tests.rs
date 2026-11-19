@@ -623,7 +623,7 @@ fn render(stack: StackData, fit: &str) -> (Ku, Result<Canvas, String>) {
         Pattern { name: "Run2_2L_Bronze_0J".into(), include: vec!["Run2_2L_Bronze_0J".into()], exclude: Vec::new() };
     let all = [group.clone()];
     let ku = Ku::new();
-    let out = ku.stack(&StackFigure { group: &group, all_groups: &all, fit, stack });
+    let out = ku.stack(&StackFigure { group: &group, all_groups: &all, labels: None, fit, stack });
     (ku, out)
 }
 
