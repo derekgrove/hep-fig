@@ -39,6 +39,9 @@ pub struct StackData {
     pub data: Option<Series>,
 }
 
+/// A yield below this is no yield: the framework leaves such a process out of a channel's stack.
+pub const ABSENT: f64 = 1e-7;
+
 /// Is this process a signal (CascadesCombine's rule)?
 pub fn is_signal(name: &str) -> bool {
     name.contains("SMS") || name.contains("Cascade")
@@ -59,7 +62,7 @@ pub fn build(fit: &Fit, channels: &[String], merges: &[Pattern]) -> StackData {
             s.errors[i] = 0.5 * (d.err_lo + d.err_hi);
         }
         for p in &ch.processes {
-            if p.value < 1e-7 || p.name.contains("total") {
+            if p.value < ABSENT || p.name.contains("total") {
                 continue;
             }
             let target = if is_signal(&p.name) { &mut sig } else { &mut bkg };

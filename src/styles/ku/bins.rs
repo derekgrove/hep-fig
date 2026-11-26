@@ -139,11 +139,23 @@ impl Attrs {
     }
 }
 
-/// Channel order (section 2): by the levels, then the flavour, then the name byte by byte.
+/// A name as (channel, bin): `<channel>__b<k>` is bin k of a channel of several bins (cardfit's names for them,
+/// and the fitDiagnostics reader's); any other name is a channel, bin 0.
+fn bin_of(name: &str) -> (&str, u64) {
+    let numbered = name.rsplit_once("__b").filter(|(_, k)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()));
+    match numbered.and_then(|(channel, k)| Some((channel, k.parse().ok()?))) {
+        Some(bin) => bin,
+        None => (name, 0),
+    }
+}
+
+/// Channel order (section 2): by the levels, then the flavour, then the name byte by byte. The bins of one channel
+/// follow each other by their number, so bin 10 comes after bin 9 and not after bin 1.
 pub fn sort(bins: &mut [String]) {
     let order = |a: &(Attrs, &String), b: &(Attrs, &String)| -> Ordering {
         let levels = a.0.levels.iter().zip(&b.0.levels).map(|(x, y)| x.total_cmp(y)).find(|o| o.is_ne());
-        levels.unwrap_or(Ordering::Equal).then(a.0.flavour.cmp(&b.0.flavour)).then_with(|| a.1.cmp(b.1))
+        let by_attributes = levels.unwrap_or(Ordering::Equal).then(a.0.flavour.cmp(&b.0.flavour));
+        by_attributes.then_with(|| bin_of(a.1).cmp(&bin_of(b.1))).then_with(|| a.1.cmp(b.1))
     };
     let mut keyed: Vec<(Attrs, &String)> = bins.iter().map(|b| (Attrs::of(b), b)).collect();
     keyed.sort_by(order);
@@ -527,6 +539,40 @@ mod tests {
         let mut bins: Vec<String> = want.iter().rev().cloned().collect();
         sort(&mut bins);
         assert_eq!(bins, want);
+    }
+
+    #[test]
+    fn the_bins_of_a_channel_follow_each_other_by_number() {
+        assert_eq!(bin_of("ch__b10"), ("ch", 10));
+        assert_eq!(bin_of("a__b2__b3"), ("a__b2", 3));
+        // not a numbered bin: the name is the channel
+        for name in ["ch", "ch__b", "ch__bx1", "ch__b1x", "ch__b-1", "ch__b99999999999999999999999", ""] {
+            assert_eq!(bin_of(name), (name, 0));
+        }
+        let want = strings(&[
+            "Bin_Run2_2L_Bronze_0J_P250_R7_M20_30_OS_ee__b2",
+            "Bin_Run2_2L_Bronze_0J_P250_R7_M20_30_OS_ee__b10",
+            "Bin_Run2_2L_Gold_0J_P250_R7_M20_30_OS_ee",
+            "ch",
+            "ch__b1",
+            "ch__b2",
+            "ch__b9",
+            "ch__b10",
+            "ch__b11",
+            "ch__b100",
+            "ch__b1x",
+            "ch__bx",
+            // the same bin written twice: by the name
+            "other__b01",
+            "other__b1",
+        ]);
+        for mut bins in [
+            want.iter().rev().cloned().collect::<Vec<_>>(),
+            want.iter().skip(5).chain(want.iter().take(5)).cloned().collect(),
+        ] {
+            sort(&mut bins);
+            assert_eq!(bins, want);
+        }
     }
 
     #[test]
