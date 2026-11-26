@@ -17,7 +17,7 @@ pub const VIRIDIS_GREEN: [f64; 9] = [9.0, 24.0, 55.0, 87.0, 118.0, 150.0, 180.0,
 pub const VIRIDIS_BLUE: [f64; 9] = [30.0, 96.0, 112.0, 114.0, 112.0, 101.0, 72.0, 35.0, 0.0];
 
 /// A palette of `ncolors` colours through the anchors (`stops` in 0..1, components in 0..1). Anchor k sits at colour
-/// slot floor(ncolors x stops[k]); each slot takes the straight-line mix of the anchors on either side of it, so a
+/// slot `floor(ncolors x stops[k])`; each slot takes the straight-line mix of the anchors on either side of it, so a
 /// stretch runs from its first anchor (included) towards the next (not included).
 pub fn gradient(stops: &[f64], red: &[f64], green: &[f64], blue: &[f64], ncolors: usize) -> Vec<Color> {
     let slot: Vec<usize> = stops.iter().map(|s| (ncolors as f64 * s).floor() as usize).collect();

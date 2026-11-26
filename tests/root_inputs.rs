@@ -52,7 +52,7 @@ fn histograms_of_an_analysis_file() {
     // bins at 0.5 and 1.5 with 1 and 3 entries, and the sums ROOT would have kept from the fills
     let mut z = Histogram::new(HistogramClass::TH1F, "histz", "z-scores", Axis::Fixed { bins: 2, min: 0.0, max: 2.0 }).with_values(&[1.0, 3.0]);
     z.entries = Some(4.0);
-    z.stats = Some([4.0, 4.0, 5.5, 8.5]);
+    z.stats = Some(vec![4.0, 4.0, 5.5, 8.5]);
     z.x_title = "z".into();
     top.add_histogram(z).unwrap();
     let wide = Histogram::new(HistogramClass::TH1D, "wide", "variable bins", Axis::Variable(vec![0.0, 1.0, 4.0])).with_values(&[2.0, 6.0]).with_variances(&[0.5, 1.5]);

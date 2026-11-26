@@ -1,7 +1,7 @@
 //! Text layout for the `#` markup of analysis labels (sub- and superscripts, Greek letters and symbols, fractions,
 //! roots, accents, bold and italic, colour and scale): measuring a label and drawing it on a canvas.
 //!
-//! A label is read into a small tree ([`Node`]), the tree is laid out into a [`Block`] (a box with its width and its
+//! A label is read into a small tree (`Node`), the tree is laid out into a `Block` (a box with its width and its
 //! extent above and below the baseline, holding positioned text runs and lines), and the block is drawn at the
 //! label's anchor. Plain runs are measured with [`fonts::extent`], so sizes and positions are whole-pixel boxes.
 

@@ -25,7 +25,7 @@ pub struct Point {
 /// One figure's points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Set {
-    /// Empty for a single-figure input; "<combination> <run>" for cascades_yields' tables.
+    /// Empty for a single-figure input; `<combination> <run>` for cascades_yields' tables.
     pub name: String,
     pub points: Vec<Point>,
 }
