@@ -294,9 +294,9 @@ dependencies = [
 
 [[package]]
 name = "hep-root"
-version = "0.1.2"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e621f3672c9eacb162c7182aa6ff71cb37bf9e72ed1ea7e431717170defc52c"
+checksum = "24237daf314a749cb43aba87dcd06063826fc51eba7d0cf113a537f98f3aec82"
 dependencies = [
  "flate2",
  "lz4_flex",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "hepfig"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hep-root",
  "pdf-writer",

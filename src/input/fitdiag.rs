@@ -1,64 +1,23 @@
-//! Combine's `fitDiagnostics.root`, read without ROOT (hep-root plus two small readers).
+//! Combine's `fitDiagnostics.root`, read without ROOT, by hep-root.
 //!
 //! `shapes_prefit`, `shapes_fit_b` and `shapes_fit_s` hold one directory per channel with a one-bin `TH1F` per
 //! process (and Combine's `total*` histograms) and the observed count as a `TGraphAsymmErrors` named `data`.
-//! hep-root reads the directories and histograms; the `TGraphAsymmErrors` reader below is the one tested on the
-//! reference run (all 456 data graphs, sum 67500, equal to uproot), written on hep-root's public `Cursor`.
+//! Checked on the reference run: all 456 data graphs, sum 67500, equal to uproot.
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use hep_root::cursor::Cursor;
-use hep_root::{LocalFile, RootFile};
+use hep_root::{Graph, LocalFile, RootFile};
 
 use crate::shapes::{Channel, Data, Fit, Shapes, Yield};
 
-type R<T> = hep_root::Result<T>;
-const BYTE_COUNT: u32 = 0x4000_0000;
-
-/// `Double_t* [fNpoints]`: a flag byte, then n doubles.
-fn doubles(c: &mut Cursor, n: usize) -> R<Vec<f64>> {
-    if c.u8()? == 0 {
-        return Ok(vec![]);
-    }
-    (0..n).map(|_| c.f64()).collect()
-}
-
-/// Skip an object pointer by its byte count (0 = null).
-fn skip_pointer(c: &mut Cursor) -> R<()> {
-    let w = c.u32()?;
-    if w & BYTE_COUNT != 0 {
-        c.skip((w & !BYTE_COUNT) as usize)?;
-    }
-    Ok(())
-}
-
 /// The first point of a `TGraphAsymmErrors`: (y, error low, error high).
-fn graph_point(obj: &[u8], origin: u64) -> R<Option<(f64, f64, f64)>> {
-    let mut c = Cursor::new(obj, origin);
-    c.version()?;
-    let graph = c.version()?;
-    c.tnamed()?;
-    c.skip_versioned("TAttLine")?;
-    c.skip_versioned("TAttFill")?;
-    c.skip_versioned("TAttMarker")?;
-    let n = c.i32()?.max(0) as usize;
-    let _x = doubles(&mut c, n)?;
-    let y = doubles(&mut c, n)?;
-    skip_pointer(&mut c)?;
-    skip_pointer(&mut c)?;
-    if let Some(end) = graph.end {
-        c.seek(end)?;
-    }
-    let _exl = doubles(&mut c, n)?;
-    let _exh = doubles(&mut c, n)?;
-    let eyl = doubles(&mut c, n)?;
-    let eyh = doubles(&mut c, n)?;
-    Ok(match (y.first(), eyl.first(), eyh.first()) {
+fn graph_point(g: &Graph) -> Option<(f64, f64, f64)> {
+    match (g.y.first(), g.ey_low.first(), g.ey_high.first()) {
         (Some(&y), Some(&l), Some(&h)) => Some((y, l, h)),
         (Some(&y), _, _) => Some((y, 0.0, 0.0)),
         _ => None,
-    })
+    }
 }
 
 fn err(path: &Path, e: impl std::fmt::Display) -> String {
@@ -101,11 +60,9 @@ pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
                     let h = file.histogram(k).map_err(|e| err(path, format!("{dir}/{}/{}: {e}", ck.name, k.name)))?;
                     let (v, e) = (h.values().first().copied().unwrap_or(0.0), h.errors().first().copied().unwrap_or(0.0));
                     ch.processes.push(Yield { name: k.name.clone(), value: v, error: e });
-                } else if k.class_name.starts_with("TGraphAsymmErrors") {
-                    let (obj, origin) = file.read_object(k).map_err(|e| err(path, e))?;
-                    if let Some((y, lo, hi)) = graph_point(&obj, origin)
-                        .map_err(|e| err(path, format!("{dir}/{}/{}: {e}", ck.name, k.name)))?
-                    {
+                } else if k.class_name == "TGraphAsymmErrors" {
+                    let g = file.graph(k).map_err(|e| err(path, format!("{dir}/{}/{}: {e}", ck.name, k.name)))?;
+                    if let Some((y, lo, hi)) = graph_point(&g) {
                         ch.data = Some(Data { value: y, err_lo: lo, err_hi: hi });
                     }
                 }
@@ -119,4 +76,33 @@ pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
         shapes.fits.push((fit.to_string(), out));
     }
     Ok(shapes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graph(y: &[f64], low: &[f64], high: &[f64]) -> Graph {
+        Graph {
+            class_name: "TGraphAsymmErrors".into(),
+            name: "data".into(),
+            title: String::new(),
+            x: vec![0.5; y.len()],
+            y: y.to_vec(),
+            ex_low: vec![0.5; low.len()],
+            ex_high: vec![0.5; high.len()],
+            ey_low: low.to_vec(),
+            ey_high: high.to_vec(),
+            minimum: -1111.0,
+            maximum: -1111.0,
+        }
+    }
+
+    #[test]
+    fn the_first_point_of_a_data_graph() {
+        assert_eq!(graph_point(&graph(&[7.0, 1.0], &[2.5, 0.5], &[3.5, 1.5])), Some((7.0, 2.5, 3.5)));
+        // a graph without errors (a plain TGraph's vectors are empty)
+        assert_eq!(graph_point(&graph(&[7.0], &[], &[])), Some((7.0, 0.0, 0.0)));
+        assert_eq!(graph_point(&graph(&[], &[], &[])), None);
+    }
 }

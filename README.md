@@ -435,7 +435,7 @@ fixed-point arithmetic, and anchors it on the whole pixel ROOT truncates to.
 | path | what |
 |---|---|
 | `src/shapes.rs` | per-channel yields of a fit (the neutral input), Garwood intervals |
-| `src/input/fitdiag.rs` | `fitDiagnostics.root` reader (hep-root + a `TGraphAsymmErrors` reader) |
+| `src/input/fitdiag.rs` | `fitDiagnostics.root` reader (hep-root's histograms and graphs) |
 | `src/input/cardfit.rs` | `diagnostics.json` reader |
 | `src/groups.rs` | FDpattern YAML / TOML groups and merges |
 | `src/stack.rs` | the histograms of one stack figure (framework merging rules) |
@@ -444,7 +444,7 @@ fixed-point arithmetic, and anchors it on the whole pixel ROOT truncates to.
 | `src/stats.rs` | special functions (incomplete beta and gamma, erfc), normal quantile, Z_bi |
 | `src/impacts.rs` | combineTool `impacts.json`, plotImpacts.py's pulls, ranking and PDG rounding |
 | `src/limits.rs` | CollectLimits / cardfit limits JSON, mass decoding |
-| `src/zscore.rs` | `Analysis.root` histograms with their stored statistics (TH1 reader on hep-root) |
+| `src/zscore.rs` | `Analysis.root` histograms with their stored statistics (read by hep-root) |
 | `src/cmd/` | the `impacts`, `limits`, `zscore`, `tables` and `points` subcommands, multi-page saving |
 | `src/styles/ku/` | the KU look: layouts of CascadesCombine's figures, channel order, brackets, header, process table, cross sections; cascades_yields' tables and points (`yield_tables.rs`, `points.rs`) |
 | `src/styles/combine/` | Combine's plotImpacts.py look |

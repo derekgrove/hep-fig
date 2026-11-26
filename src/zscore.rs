@@ -5,8 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hep_root::cursor::Cursor;
-use hep_root::{LocalFile, RootFile};
+use hep_root::{Histogram1D, LocalFile, RootFile};
 
 type R<T> = hep_root::Result<T>;
 
@@ -169,80 +168,48 @@ impl Histogram {
     }
 }
 
-/// `TArrayD` as a member: a count then doubles.
-fn array_f64(c: &mut Cursor) -> R<Vec<f64>> {
-    let n = c.i32()?.max(0) as usize;
-    (0..n).map(|_| c.f64()).collect()
+/// What the figure uses of an axis hep-root read.
+fn axis(a: &hep_root::Axis) -> Axis {
+    let t = &a.attributes;
+    Axis {
+        ndivisions: t.ndivisions,
+        label_font: t.label_font,
+        label_offset: t.label_offset.into(),
+        label_size: t.label_size.into(),
+        tick_length: t.tick_length.into(),
+        title_offset: t.title_offset.into(),
+        title_size: t.title_size.into(),
+        title_font: t.title_font,
+        bins: a.bins,
+        min: a.min,
+        max: a.max,
+    }
 }
 
-/// `TAxis`: its attributes, bins, range and variable edges.
-fn axis(c: &mut Cursor) -> R<(Axis, Vec<f64>)> {
-    let header = c.version()?;
-    c.tnamed()?;
-    let att = c.version()?;
-    let ndivisions = c.i32()?;
-    let _axis_color = c.i16()?;
-    let _label_color = c.i16()?;
-    let label_font = c.i16()?;
-    let label_offset = c.f32()? as f64;
-    let label_size = c.f32()? as f64;
-    let tick_length = c.f32()? as f64;
-    let title_offset = c.f32()? as f64;
-    let title_size = c.f32()? as f64;
-    let _title_color = c.i16()?;
-    let title_font = c.i16()?;
-    if let Some(end) = att.end {
-        c.seek(end)?;
+impl From<Histogram1D> for Histogram {
+    /// The histogram as hep-root read it, with the axis attributes the figure inherits.
+    fn from(h: Histogram1D) -> Self {
+        Histogram {
+            xaxis: axis(&h.x_axis),
+            yaxis: axis(&h.y_axis),
+            name: h.name,
+            title: h.title,
+            edges: h.edges,
+            entries: h.entries,
+            tsumw: h.tsumw,
+            tsumw2: h.tsumw2,
+            tsumwx: h.tsumwx,
+            tsumwx2: h.tsumwx2,
+            contents: h.contents,
+            sumw2: h.sumw2,
+        }
     }
-    let bins = c.i32()?.max(0) as usize;
-    let min = c.f64()?;
-    let max = c.f64()?;
-    let edges = array_f64(c)?;
-    if let Some(end) = header.end {
-        c.seek(end)?;
-    }
-    let a = Axis { ndivisions, label_font, label_offset, label_size, tick_length, title_offset, title_size, title_font, bins, min, max };
-    Ok((a, edges))
 }
 
-/// Parse a `TH1F` / `TH1D` / `TH1I` object (`RootFile::read_object` bytes).
+/// Parse a one-dimensional histogram object (`RootFile::read_object` bytes) of the classes hep-root reads: `TH1F`,
+/// `TH1D`, `TH1I` and the other integer kinds.
 pub fn parse(class: &str, object: &[u8], origin: u64) -> R<Histogram> {
-    let mut c = Cursor::new(object, origin);
-    c.version()?;
-    let th1 = c.version()?;
-    let th1_end = th1.end.ok_or_else(|| c.error("TH1 without a byte count"))?;
-    let (name, title) = c.tnamed()?;
-    c.skip_versioned("TAttLine")?;
-    c.skip_versioned("TAttFill")?;
-    c.skip_versioned("TAttMarker")?;
-    let cells = c.i32()?;
-    let (xaxis, edges) = axis(&mut c)?;
-    let (yaxis, _) = axis(&mut c)?;
-    c.skip_versioned("z axis")?;
-    let _bar_offset = c.i16()?;
-    let _bar_width = c.i16()?;
-    let entries = c.f64()?;
-    let tsumw = c.f64()?;
-    let tsumw2 = c.f64()?;
-    let tsumwx = c.f64()?;
-    let tsumwx2 = c.f64()?;
-    let _max = c.f64()?;
-    let _min = c.f64()?;
-    let _norm = c.f64()?;
-    let _contour = array_f64(&mut c)?;
-    let sumw2 = array_f64(&mut c)?;
-    c.seek(th1_end)?;
-    let n = c.i32()?;
-    if n != cells || cells as usize != xaxis.bins + 2 {
-        return Err(c.error(format!("{n} contents for {cells} cells and {} bins", xaxis.bins)));
-    }
-    let contents = match class {
-        "TH1F" => (0..n).map(|_| c.f32().map(f64::from)).collect::<R<Vec<f64>>>()?,
-        "TH1D" => (0..n).map(|_| c.f64()).collect::<R<Vec<f64>>>()?,
-        "TH1I" => (0..n).map(|_| c.i32().map(f64::from)).collect::<R<Vec<f64>>>()?,
-        other => return Err(c.error(format!("{other} is not a TH1F, TH1D or TH1I"))),
-    };
-    Ok(Histogram { name, title, xaxis, yaxis, edges, entries, tsumw, tsumw2, tsumwx, tsumwx2, contents, sumw2 })
+    hep_root::histogram::parse_histogram1d(class, object, origin).map(Histogram::from)
 }
 
 /// Every one-dimensional histogram at the top of the file, in key order (latest cycle of each name), as
@@ -256,8 +223,7 @@ pub fn load(path: &Path) -> Result<Vec<Histogram>, String> {
         if !matches!(k.class_name.as_str(), "TH1F" | "TH1D" | "TH1I") || !latest.iter().any(|l| std::ptr::eq(*l, k)) {
             continue;
         }
-        let (obj, origin) = file.read_object(k).map_err(e)?;
-        out.push(parse(&k.class_name, &obj, origin).map_err(|x| format!("{}: {}: {x}", path.display(), k.name))?);
+        out.push(file.histogram(k).map_err(|x| format!("{}: {}: {x}", path.display(), k.name))?.into());
     }
     if out.is_empty() {
         return Err(format!("{}: no TH1F/TH1D/TH1I histograms at the top of the file", path.display()));
