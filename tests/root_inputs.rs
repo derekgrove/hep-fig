@@ -176,6 +176,17 @@ fn bins_that_cannot_be_told_apart_are_refused() {
     assert!(error.ends_with("fitdiag_twice.root: shapes_prefit: two channels are named A__b2"), "{error}");
 }
 
+/// A card without shapes lines: Combine makes each fit's directory and leaves it empty. Said, with what fills them.
+#[test]
+fn a_file_without_channels_is_refused_with_the_reason() {
+    let mut top = Directory::new();
+    top.add_directory("shapes_prefit", Directory::new()).unwrap();
+    top.add_directory("shapes_fit_b", Directory::new()).unwrap();
+    let error = hepfig::shapes::load(&written("fitdiag_empty.root", &top), &["prefit", "fit_b"]).unwrap_err();
+    assert!(error.contains("fitdiag_empty.root: no channel in shapes_prefit, shapes_fit_b"), "{error}");
+    assert!(error.contains("shapes * * FAKE"), "{error}");
+}
+
 #[test]
 fn histograms_of_an_analysis_file() {
     let mut top = Directory::new();

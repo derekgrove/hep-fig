@@ -167,6 +167,17 @@ pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
         }
         read.push((fit, directories));
     }
+    // a card without shapes lines: Combine makes each fit's directory and puts nothing in it
+    if !read.is_empty() && read.iter().all(|(_, directories)| directories.is_empty()) {
+        let dirs: Vec<String> = fits.iter().map(|fit| format!("shapes_{fit}")).collect();
+        return Err(err(
+            path,
+            format!(
+                "no channel in {}: Combine leaves these empty for a card without shapes lines, and fills them once the card says `shapes * * FAKE`",
+                dirs.join(", ")
+            ),
+        ));
+    }
     let mut shapes = Shapes { source: path.display().to_string(), ..Shapes::default() };
     for (fit, directories) in read {
         let mut out = Fit { channels: HashMap::new() };

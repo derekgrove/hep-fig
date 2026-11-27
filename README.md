@@ -65,7 +65,10 @@ drawn bin by bin from either input, each bin a column named `<channel>__b<k>`, k
 one bin keeps its name. From a `fitDiagnostics` file a bin's yield is its content times its width, since Combine
 writes events per unit of the observable, and the empty bins a channel ends in are left out: Combine gives every
 template channel as many bins as the widest has, so a narrower one ends in bins that are not on the card (no data,
-and no yield or uncertainty as large as the 1e-7 below which a process counts as absent).
+and no yield or uncertainty as large as the 1e-7 below which a process counts as absent). For a card without shapes
+lines (a counting card) Combine leaves the file's shapes directories empty, and so does cardfit's `combine`: hepfig
+says so and stops. `shapes * * FAKE` in the card fills them, and cardfit's `diagnostics.json` has the channels
+either way.
 
 For channels that are not named as the style expects (the `ku` style reads the order of the channels, the tick
 labels, the brackets and the heading from CascadesCombine's bin names), say them outright in a labels file. Without
