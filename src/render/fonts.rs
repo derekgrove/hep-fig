@@ -1,6 +1,6 @@
 //! The embedded fonts and their metrics.
 //!
-//! ROOT's PDFs name the PostScript base fonts (Helvetica, Times, Symbol) without embedding them. hepfig draws with
+//! ROOT's PDFs name the PostScript base fonts (Helvetica, Times, Symbol) without embedding them. hep-fig draws with
 //! TeX Gyre Heros and TeX Gyre Termes (GUST Font License, `assets/fonts/GUST-FONT-LICENSE.txt`), free clones of
 //! Helvetica and Times with the same shapes and widths. Text is laid out (widths, ink boxes, so alignments) with the
 //! metrics of the font files ROOT itself lays text out with (`assets/metrics/rootfonts.txt`: ROOT's FreeSans,
@@ -82,7 +82,7 @@ impl Face {
     }
 }
 
-/// Unicode for the Adobe glyph names hepfig can meet outside ASCII.
+/// Unicode for the Adobe glyph names hep-fig can meet outside ASCII.
 const NAMES: [(&str, char); 14] = [
     ("plusminus", '±'),
     ("mu", 'μ'),

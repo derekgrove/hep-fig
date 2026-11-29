@@ -210,7 +210,7 @@ fn parse_as(text: &str, single: bool) -> Result<Yields, String> {
             }
             let nominal = values.get("nominal").and_then(Value::as_array);
             let Some(n) = nominal.filter(|n| n.len() >= 3) else {
-                eprintln!("hepfig: {bin} : {proc}: no [raw, yield, error] nominal; skipped");
+                eprintln!("hep-fig: {bin} : {proc}: no [raw, yield, error] nominal; skipped");
                 continue;
             };
             let num = |i: usize| n[i].as_f64().unwrap_or(0.0);

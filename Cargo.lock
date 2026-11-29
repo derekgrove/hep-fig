@@ -272,6 +272,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hep-fig"
+version = "0.4.2"
+dependencies = [
+ "hep-root",
+ "pdf-writer",
+ "resvg",
+ "robust",
+ "serde_json",
+ "svg2pdf",
+ "toml",
+ "ttf-parser",
+ "yaml-rust2",
+]
+
+[[package]]
 name = "hep-root"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -285,21 +300,6 @@ dependencies = [
  "thiserror",
  "xxhash-rust",
  "xz4rust",
-]
-
-[[package]]
-name = "hepfig"
-version = "0.4.1"
-dependencies = [
- "hep-root",
- "pdf-writer",
- "resvg",
- "robust",
- "serde_json",
- "svg2pdf",
- "toml",
- "ttf-parser",
- "yaml-rust2",
 ]
 
 [[package]]

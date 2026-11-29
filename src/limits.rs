@@ -1,10 +1,10 @@
 //! Expected and observed upper limits on the signal strength r per signal mass point, from CombineHarvester's
-//! CollectLimits JSON (as CascadesCombine's launchCollectLimits.sh writes `datacards_Limits.json`) or cardfit's
-//! `cardfit limits --json`.
+//! CollectLimits JSON (as CascadesCombine's launchCollectLimits.sh writes `datacards_Limits.json`) or combine-fit's
+//! `combine-fit limits --json`.
 //!
 //! - CollectLimits: `{"<MP*10000 + MC>.0": {"exp-2": r, "exp-1": r, "exp0": r, "exp+1": r, "exp+2": r, "obs": r}}`,
 //!   the key the mass encoding of CascadesCombine's `-m` (parent mass x 10000 + LSP mass, in GeV);
-//! - cardfit: the same values keyed by signal name, `SMS_TChiWZ_SMS_<MP>_<MC>` (masses x 100 when the parent's is
+//! - combine-fit: the same values keyed by signal name, `SMS_TChiWZ_SMS_<MP>_<MC>` (masses x 100 when the parent's is
 //!   10000 or more, as CascadesCombine's names carry them), or by the CollectLimits key.
 
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ fn mass(s: &str) -> Option<f64> {
 
 /// The parent and LSP masses (GeV) of a key: a CollectLimits key (`3000180.0` -> 300, 180) or a signal name ending
 /// in `_<MP>_<MC>`, `p` for a decimal point (`TChiWZ_300_292p5`; divided by 100 when MP is 10000 or more), as
-/// cardfit's `masses()` decodes them.
+/// combine-fit's `masses()` decodes them.
 pub fn masses(name: &str) -> Result<(f64, f64), String> {
     let mut parts = name.rsplitn(3, '_');
     if let (Some(b), Some(a)) = (parts.next(), parts.next()) {
@@ -132,9 +132,9 @@ mod tests {
         assert_eq!((l.points[0].mp, l.points[0].mc), (300, 180));
         assert_eq!(l.points[0].exp_up, Some(12.1));
         assert_eq!(l.points[1].obs, None);
-        let cardfit = r#"{"SMS_TChiWZ_SMS_10000_9700": {"exp-2": 0.27, "exp-1": 0.38, "exp0": 0.55, "exp+1": 0.77,
+        let combine_fit = r#"{"SMS_TChiWZ_SMS_10000_9700": {"exp-2": 0.27, "exp-1": 0.38, "exp0": 0.55, "exp+1": 0.77,
                           "exp+2": 1.1, "obs": 0.60}}"#;
-        let l = parse(cardfit, "x").unwrap();
+        let l = parse(combine_fit, "x").unwrap();
         assert_eq!((l.points[0].mp, l.points[0].mc), (100, 97));
         assert_eq!(l.points[0].exp0, Some(0.55));
         assert!(parse("{}", "x").is_err());

@@ -4,7 +4,7 @@
 # GPL-2.0-or-later); `fallback` is the CMS colour set of M. Petroff (arXiv:2107.02270, its first 20 entries)
 # followed by RestFrames' colours 7000-7074 (the other 40). See NOTICE.
 # A process not listed here gets the next colour of `fallback` and an empty legend title, as in the framework.
-# Edit or extend with `hepfig stack ... --processes my.toml` (same layout; your entries win).
+# Edit or extend with `hep-fig stack ... --processes my.toml` (same layout; your entries win).
 
 fallback = ["#3F90DA", "#FFA90E", "#92DADD", "#94A4A2", "#832DB6", "#A96B59", "#BD1F01", "#B9AC70", "#E76300", "#92DADD", "#3F90DA", "#FFA90E", "#92DADD", "#94A4A2", "#832DB6", "#A96B59", "#BD1F01", "#FFA90E", "#A96B59", "#3F90DA", "#BFC7EE", "#BCF2C8", "#FFCBC6", "#FFEEC6", "#EFBAE5", "#B6E5EA", "#FFE1C6", "#F0FDC4", "#6C77A6", "#6FB87F", "#F49C93", "#F4D793", "#C07AB3", "#6CA3A8", "#FFCEA3", "#E1F59C", "#414D85", "#3D9350", "#C35C51", "#C3A151", "#99498A", "#3F7D82", "#D69B66", "#B4CC61", "#1D2A65", "#157029", "#94281C", "#94711C", "#6B135A", "#11545B", "#95541B", "#748E19", "#061040", "#004610", "#5D0900", "#5D4200", "#320029", "#00272B", "#462100", "#344300"]
 

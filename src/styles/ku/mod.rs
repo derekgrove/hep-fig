@@ -1,4 +1,4 @@
-//! The KU look: hepfig's reproduction of the figures CascadesCombine (60032a6) draws with ROOT 6.30. This file holds
+//! The KU look: hep-fig's reproduction of the figures CascadesCombine (60032a6) draws with ROOT 6.30. This file holds
 //! the shared pieces (process titles, colours, canvas size); `stack_figure.rs` draws the stack plots of
 //! `PlotFitDiagnostics.x`, `significance.rs` the figure of `PlotSignificances.x`, `cutflow2d.rs` the tables of
 //! `PlotYields.x`. Two figures of cascades_yields' own (tools/analysis.py) are here too, as library calls:

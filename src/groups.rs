@@ -1,7 +1,7 @@
 //! Which channels go in which figure, and which processes are drawn together.
 //!
 //! Read from CascadesCombine's FDpattern YAML (`bins:` and `processes: merge:`) or the same thing in TOML
-//! (cardfit's `[[group]]` / `[[merge]]`, or `[[bins]]` / `[[processes.merge]]`). Matching follows the framework
+//! (combine-fit's `[[group]]` / `[[merge]]`, or `[[bins]]` / `[[processes.merge]]`). Matching follows the framework
 //! (PlottingHelpers.h `BuildMergedBinGroupsFromYaml`, `ApplyMergingRules`) so the same file gives the same figures:
 //! a channel is in a group if it matches an include pattern in full (`*` and `?` wildcards, everything else
 //! literal) and no exclude pattern matches anywhere in it; a process goes to the first merge rule (in file order)

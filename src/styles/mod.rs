@@ -24,7 +24,7 @@ pub struct Figure {
     pub pages: Vec<Canvas>,
 }
 
-/// What a stack figure says about its channels, given outright (`hepfig stack --labels FILE`) instead of being read
+/// What a stack figure says about its channels, given outright (`hep-fig stack --labels FILE`) instead of being read
 /// by the style from the channel names: for channels that are not named as the style expects.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StackLabels {

@@ -3,7 +3,7 @@
 //! Read from
 //! - CascadesCombine's `Significance_datacards.txt` (one `<signal> <Z>` line per signal; like PlotSignificances,
 //!   at most 20 lines are read and malformed lines are skipped), or a run directory holding it;
-//! - cardfit's `significance --json` output, `{"<signal>": {"significance": Z, "q0": .., "best_r": ..}}`;
+//! - combine-fit's `significance --json` output, `{"<signal>": {"significance": Z, "q0": .., "best_r": ..}}`;
 //! - cascades_yields' `significance_full.json`, `{"<combination>": {"<run>": {"<signal>": {"significance": Z, ..}}}}`,
 //!   one figure per combination and run (or an `rvr_results` directory holding it);
 //! - cascades_yields' `SIGNIFICANCE.md` table (`| Combination | Run | <signal> ... |`, `—` for none).
@@ -111,7 +111,7 @@ fn z_of(v: &Value) -> Option<f64> {
     }
 }
 
-/// cardfit's `{signal: {significance, q0, best_r}}` or cascades_yields' `{combination: {run: {signal: {..}}}}`.
+/// combine-fit's `{signal: {significance, q0, best_r}}` or cascades_yields' `{combination: {run: {signal: {..}}}}`.
 pub fn from_json(text: &str) -> Result<Vec<Set>, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
     let top = v.as_object().ok_or("expected a JSON object")?;
@@ -136,7 +136,7 @@ pub fn from_json(text: &str) -> Result<Vec<Set>, String> {
         }
     }
     if sets.is_empty() {
-        return Err("expected cardfit's {signal: {significance, ..}} or significance_full.json's {combination: {run: {signal: ..}}}".into());
+        return Err("expected combine-fit's {signal: {significance, ..}} or significance_full.json's {combination: {run: {signal: ..}}}".into());
     }
     Ok(sets)
 }
@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn cardfit_and_cascades_yields_json() {
+    fn combine_fit_and_cascades_yields_json() {
         let card = r#"{"TChiWZ_300_250": {"significance": 0.94, "q0": 0.886, "best_r": 1.0}, "Cascades_180": {"significance": 4.08, "q0": 16.6, "best_r": 1.0}}"#;
         let s = from_json(card).unwrap();
         assert_eq!(s.len(), 1);

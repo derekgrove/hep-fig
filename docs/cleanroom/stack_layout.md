@@ -435,7 +435,7 @@ appears, as in `basic` against `unknown_processes_fallback`.)
   with `stack_figure_svg/<case>.svg` byte for byte. The vector file also records each case's order, floor, largest,
   y range, layer tops, total, uncertainty, log ticks, legend box and rows, ratio values, ratio range, majors,
   minors, exponent and labels.
-- Figure level: render the stack figures of the reference run and of the two cardfit diagnostics files used in
+- Figure level: render the stack figures of the reference run and of the two combine-fit diagnostics files used in
   the earlier clean-room rounds, with `hepfig-oracle` and with the rewrite (`--format svg`), and compare the trees.
 
 ## 13. Existing clean pieces to call

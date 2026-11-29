@@ -9,8 +9,8 @@ pub mod zscore;
 
 use std::path::{Path, PathBuf};
 
-use hepfig::render::canvas::save_pages;
-use hepfig::styles::Figure;
+use hep_fig::render::canvas::save_pages;
+use hep_fig::styles::Figure;
 
 /// Print a line; a closed stdout (e.g. `| head`) is not an error.
 #[macro_export]

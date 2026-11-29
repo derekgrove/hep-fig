@@ -1,14 +1,14 @@
-//! hepfig: publication figures for HEP fits, without ROOT.
+//! hep-fig: publication figures for HEP fits, without ROOT.
 //!
 //! The pieces, in the order a figure is made:
 //! - [`shapes`]: per-channel yields of a fit, read from a Combine `fitDiagnostics.root` ([`input::fitdiag`]) or
-//!   cardfit's `diagnostics.json` ([`input::cardfit`]);
+//!   combine-fit's `diagnostics.json` ([`input::combine_fit`]);
 //! - [`groups`]: which channels make one figure and which processes are drawn together (FDpattern YAML or TOML);
 //! - [`stack`]: the histograms of one stack figure;
-//! - [`significance`]: expected significances per signal (CascadesCombine, cardfit or cascades_yields files);
+//! - [`significance`]: expected significances per signal (CascadesCombine, combine-fit or cascades_yields files);
 //! - [`cutflow`]: per-bin, per-process yields (`flattened.json` layout) and the 2D yield tables made from them;
 //! - [`impacts`]: nuisance impacts and pulls (combineTool's `impacts.json`);
-//! - [`limits`]: upper limits per mass point (CollectLimits JSON, cardfit's limits JSON);
+//! - [`limits`]: upper limits per mass point (CollectLimits JSON, combine-fit's limits JSON);
 //! - [`zscore`]: post-fit z-score histograms (`Analysis.root`);
 //! - [`stats`]: the special functions behind Z_bi;
 //! - [`styles`]: the look (`ku`: CascadesCombine's figures, and cascades_yields' yield tables and significance points

@@ -1,37 +1,37 @@
-//! The `hepfig` command line.
+//! The `hep-fig` command line.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod cmd;
 
-use hepfig::groups::{Groups, Pattern};
-use hepfig::shapes::{self, fit_name};
-use hepfig::stack;
-use hepfig::styles::{self, StackFigure, StackLabels};
+use hep_fig::groups::{Groups, Pattern};
+use hep_fig::shapes::{self, fit_name};
+use hep_fig::stack;
+use hep_fig::styles::{self, StackFigure, StackLabels};
 
 const HELP: &str = "\
-hepfig: publication figures for fits, without ROOT
+hep-fig: publication figures for fits, without ROOT
 
 usage:
-  hepfig stack <input> [options]          stack plots, one per channel group and fit
-  hepfig significance <input> [options]   expected significance per signal (PlotSignificances)
-  hepfig cutflow2d <input> [options]      2D yield tables, six per channel group (PlotYields)
-  hepfig impacts <input> [options]        nuisance impacts and pulls (Combine's plotImpacts.py, or CascadesCombine's
+  hep-fig stack <input> [options]          stack plots, one per channel group and fit
+  hep-fig significance <input> [options]   expected significance per signal (PlotSignificances)
+  hep-fig cutflow2d <input> [options]      2D yield tables, six per channel group (PlotYields)
+  hep-fig impacts <input> [options]        nuisance impacts and pulls (Combine's plotImpacts.py, or CascadesCombine's
                                           own impacts macro with --style custom)
-  hepfig limits <input> [options]         expected limits over the mass plane (PlotLimitJSON.C)
-  hepfig zscore <input> [options]         post-fit z-score distributions (PlotZscore.C)
-  hepfig tables <yields.json> [options]   cascades_yields' yield tables (plot_yields.py --style derek --sum-col)
-  hepfig points <spec.json> [options]     cascades_yields' significance points of one or more fits
-  hepfig groups <groups file>             print a groups file (FDpattern .yaml or .toml) as TOML
-  hepfig licences                         the licence of hepfig and those of the fonts, metrics and data it carries
+  hep-fig limits <input> [options]         expected limits over the mass plane (PlotLimitJSON.C)
+  hep-fig zscore <input> [options]         post-fit z-score distributions (PlotZscore.C)
+  hep-fig tables <yields.json> [options]   cascades_yields' yield tables (plot_yields.py --style derek --sum-col)
+  hep-fig points <spec.json> [options]     cascades_yields' significance points of one or more fits
+  hep-fig groups <groups file>             print a groups file (FDpattern .yaml or .toml) as TOML
+  hep-fig licences                         the licence of hep-fig and those of the fonts, metrics and data it carries
 
-`hepfig <figure> --help` shows that figure's inputs and options.
+`hep-fig <figure> --help` shows that figure's inputs and options.
 
 stack: <input> is one of
   fitDiagnostics.Test.root      a Combine FitDiagnostics file (--saveShapes)
-  diagnostics.json              cardfit's output (`cardfit diagnostics <card> --out DIR`)
-  DIR                           a cardfit --out directory (uses DIR/diagnostics.json), or a
+  diagnostics.json              combine-fit's output (`combine-fit diagnostics <card> --out DIR`)
+  DIR                           a combine-fit --out directory (uses DIR/diagnostics.json), or a
                                 CascadesCombine run directory (uses datacards/*/fitDiagnostics.Test.root
                                 and configs/*FDpattern*.yaml)
 
@@ -53,20 +53,20 @@ options:
   -h, --help        this help
 
 examples:
-  hepfig stack run_dir/datacards/SIG/fitDiagnostics.Test.root --groups run_dir/configs/FDpattern.yaml --out plots
-  hepfig stack cardfit_out/diagnostics.json --groups groups.toml --fit fit_b --format png --out plots
-  hepfig stack run_dir --group Run2_4L_Silver --fit prefit --out 4L_prefit.pdf
-  hepfig groups run_dir/configs/FDpattern.yaml > groups.toml
+  hep-fig stack run_dir/datacards/SIG/fitDiagnostics.Test.root --groups run_dir/configs/FDpattern.yaml --out plots
+  hep-fig stack combine_fit_out/diagnostics.json --groups groups.toml --fit fit_b --format png --out plots
+  hep-fig stack run_dir --group Run2_4L_Silver --fit prefit --out 4L_prefit.pdf
+  hep-fig groups run_dir/configs/FDpattern.yaml > groups.toml
 ";
 
 const HELP_SIGNIFICANCE: &str = "\
-hepfig significance <input> [options]: the expected significance of each signal, as CascadesCombine's
+hep-fig significance <input> [options]: the expected significance of each signal, as CascadesCombine's
 PlotSignificances.x draws it
 
 <input> is one of
   RUN_DIR                       a CascadesCombine run directory (uses its Significance_datacards.txt)
   Significance_datacards.txt    `<signal> <Z>` lines (the first 20 are read, like the framework)
-  significance.json             cardfit's `cardfit significance ... --json` output: {signal: {significance, ..}}
+  significance.json             combine-fit's `combine-fit significance ... --json` output: {signal: {significance, ..}}
   significance_full.json        cascades_yields' file: one figure per combination and run
   SIGNIFICANCE.md               cascades_yields' table: one figure per combination and run
   RESULTS_DIR                   a cascades_yields rvr_results directory (uses significance_full.json)
@@ -82,13 +82,13 @@ options:
   --list            list the figures the input has and stop
 
 examples:
-  hepfig significance run_dir --out plots
-  hepfig significance cardfit_significance.json --out Significance.pdf
-  hepfig significance regionsets/zach_original/rvr_results --set \"All regions Run3\" --out allregions_run3.pdf
+  hep-fig significance run_dir --out plots
+  hep-fig significance combine_fit_significance.json --out Significance.pdf
+  hep-fig significance regionsets/zach_original/rvr_results --set \"All regions Run3\" --out allregions_run3.pdf
 ";
 
 const HELP_CUTFLOW: &str = "\
-hepfig cutflow2d <input> [options]: per channel group, the 2D yield tables CascadesCombine's PlotYields.x draws
+hep-fig cutflow2d <input> [options]: per channel group, the 2D yield tables CascadesCombine's PlotYields.x draws
 (yield, raw, effective, Zbi, SoverSqrtB, SoB)
 
 <input> is one of
@@ -98,7 +98,7 @@ hepfig cutflow2d <input> [options]: per channel group, the 2D yield tables Casca
   yields_<Run>.json      cascades_yields' yields (the same layout)
 
 options:
-  --groups FILE     channel groups and process merges: an FDpattern .yaml or a groups .toml (see `hepfig --help`)
+  --groups FILE     channel groups and process merges: an FDpattern .yaml or a groups .toml (see `hep-fig --help`)
   --lumi N          the luminosity in fb^-1 named in the colour-axis title (needed unless a run directory's log
                     has it)
   --mode LIST       which tables: yield, raw, effective, Zbi, SoverSqrtB, SoB, comma separated (default: all;
@@ -113,9 +113,9 @@ options:
   --list            list the groups that have bins and stop
 
 examples:
-  hepfig cutflow2d run_dir --out plots
-  hepfig cutflow2d rvr_results/yields_Run3.json --groups framework_files/Run3/FDpattern_x_run3.yaml --lumi 62 --out plots
-  hepfig cutflow2d run_dir --group 'A1_P200*' --mode yield,Zbi --format png --out tables
+  hep-fig cutflow2d run_dir --out plots
+  hep-fig cutflow2d rvr_results/yields_Run3.json --groups framework_files/Run3/FDpattern_x_run3.yaml --lumi 62 --out plots
+  hep-fig cutflow2d run_dir --group 'A1_P200*' --mode yield,Zbi --format png --out tables
 ";
 
 /// Print a line; a closed stdout (e.g. `| head`) is not an error.
@@ -139,7 +139,7 @@ struct Args {
     processes: Option<PathBuf>,
     list: bool,
     lumi: Option<i64>,
-    modes: Vec<hepfig::cutflow::Mode>,
+    modes: Vec<hep_fig::cutflow::Mode>,
     sets: Vec<String>,
 }
 
@@ -157,13 +157,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
         processes: None,
         list: false,
         lumi: None,
-        modes: hepfig::cutflow::Mode::ALL.to_vec(),
+        modes: hep_fig::cutflow::Mode::ALL.to_vec(),
         sets: Vec::new(),
     };
     let mut input = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value (see hepfig --help)"));
+        let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value (see hep-fig --help)"));
         match arg.as_str() {
             "--groups" => a.groups = Some(value("--groups")?.into()),
             "--labels" => a.labels = Some(value("--labels")?.into()),
@@ -194,13 +194,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 a.modes = value("--mode")?
                     .split(',')
                     .map(|m| {
-                        hepfig::cutflow::Mode::parse(m.trim())
+                        hep_fig::cutflow::Mode::parse(m.trim())
                             .ok_or(format!("--mode: unknown table '{m}' (use yield, raw, effective, Zbi, SoverSqrtB, SoB)"))
                     })
                     .collect::<Result<_, _>>()?
             }
             "--set" => a.sets.push(value("--set")?),
-            s if s.starts_with('-') => return Err(format!("unknown option {s} (see hepfig --help)")),
+            s if s.starts_with('-') => return Err(format!("unknown option {s} (see hep-fig --help)")),
             s => {
                 if input.is_some() {
                     return Err(format!("one input please; got a second one: {s}"));
@@ -209,7 +209,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
         }
     }
-    a.input = input.ok_or("missing <input> (see hepfig <figure> --help)")?;
+    a.input = input.ok_or("missing <input> (see hep-fig <figure> --help)")?;
     Ok(a)
 }
 
@@ -281,11 +281,11 @@ fn single_file(out: &Path, n_figures: usize, what: &str) -> Result<bool, String>
 }
 
 fn significance(a: &Args) -> Result<(), String> {
-    let path = hepfig::significance::resolve(&a.input)?;
-    let sets = hepfig::significance::load(&path)?;
+    let path = hep_fig::significance::resolve(&a.input)?;
+    let sets = hep_fig::significance::load(&path)?;
     let selected: Vec<_> = sets
         .iter()
-        .filter(|s| a.sets.is_empty() || a.sets.iter().any(|w| hepfig::groups::wildcard(w, &s.name)))
+        .filter(|s| a.sets.is_empty() || a.sets.iter().any(|w| hep_fig::groups::wildcard(w, &s.name)))
         .filter(|s| !s.points.is_empty())
         .collect();
     if selected.is_empty() {
@@ -315,24 +315,24 @@ fn significance(a: &Args) -> Result<(), String> {
 }
 
 fn cutflow2d(a: &Args) -> Result<(), String> {
-    let found = hepfig::cutflow::resolve(&a.input)?;
+    let found = hep_fig::cutflow::resolve(&a.input)?;
     let groups_path = a.groups.clone().or(found.groups.clone()).ok_or_else(|| {
         format!(
-            "no channel groups: pass --groups FILE (an FDpattern .yaml or a .toml with [[group]] and [[merge]] tables)\n  e.g. hepfig cutflow2d {} --groups configs/FDpattern.yaml",
+            "no channel groups: pass --groups FILE (an FDpattern .yaml or a .toml with [[group]] and [[merge]] tables)\n  e.g. hep-fig cutflow2d {} --groups configs/FDpattern.yaml",
             a.input.display()
         )
     })?;
     let groups = Groups::load(&groups_path)?;
-    let yields = hepfig::cutflow::load(&found.yields)?;
-    let selected: Vec<_> = hepfig::cutflow::group(&yields, &groups)
+    let yields = hep_fig::cutflow::load(&found.yields)?;
+    let selected: Vec<_> = hep_fig::cutflow::group(&yields, &groups)
         .into_iter()
-        .filter(|g| a.only.is_empty() || a.only.iter().any(|o| hepfig::groups::wildcard(o, &g.name)))
+        .filter(|g| a.only.is_empty() || a.only.iter().any(|o| hep_fig::groups::wildcard(o, &g.name)))
         .collect();
     if selected.is_empty() {
         return Err(if a.only.is_empty() {
             format!("no group of {} matches any bin of {}", groups_path.display(), found.yields.display())
         } else {
-            format!("--group {} matches no group with bins; `hepfig cutflow2d {} --list` shows them", a.only.join(", "), a.input.display())
+            format!("--group {} matches no group with bins; `hep-fig cutflow2d {} --list` shows them", a.only.join(", "), a.input.display())
         });
     }
     if a.list {
@@ -343,7 +343,7 @@ fn cutflow2d(a: &Args) -> Result<(), String> {
     }
     let lumi = a.lumi.or(found.lumi).ok_or_else(|| {
         format!(
-            "the luminosity is not known: pass --lumi N (fb^-1; it is only written in the colour-axis title)\n  e.g. hepfig cutflow2d {} --lumi <fb^-1>",
+            "the luminosity is not known: pass --lumi N (fb^-1; it is only written in the colour-axis title)\n  e.g. hep-fig cutflow2d {} --lumi <fb^-1>",
             a.input.display()
         )
     })?;
@@ -414,7 +414,7 @@ fn run(args: &[String]) -> Result<(), String> {
         _ => {}
     }
     if figure == "licences" || figure == "licenses" {
-        // what a copy of the binary must carry: hepfig's licence, NOTICE, and the licences of the embedded fonts and
+        // what a copy of the binary must carry: hep-fig's licence, NOTICE, and the licences of the embedded fonts and
         // font metrics
         for text in [
             include_str!("../LICENSE"),
@@ -429,7 +429,7 @@ fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if figure == "groups" {
-        let [file] = rest else { return Err("usage: hepfig groups <FDpattern.yaml or groups.toml>".into()) };
+        let [file] = rest else { return Err("usage: hep-fig groups <FDpattern.yaml or groups.toml>".into()) };
         print!("{}", Groups::load(Path::new(file))?.to_toml());
         return Ok(());
     }
@@ -444,7 +444,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "stack" => {}
         _ => {
             return Err(format!(
-                "unknown figure '{figure}': hepfig makes `stack`, `significance`, `cutflow2d`, `impacts`, `limits`, `zscore`, `tables` and `points` figures (see hepfig --help)"
+                "unknown figure '{figure}': hep-fig makes `stack`, `significance`, `cutflow2d`, `impacts`, `limits`, `zscore`, `tables` and `points` figures (see hep-fig --help)"
             ))
         }
     }
@@ -463,7 +463,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         (None, None) => {
             return Err(format!(
-                "no channel groups: pass --groups FILE (an FDpattern .yaml or a .toml with [[group]] and [[merge]] tables)\n  e.g. hepfig stack {} --groups configs/FDpattern.yaml",
+                "no channel groups: pass --groups FILE (an FDpattern .yaml or a .toml with [[group]] and [[merge]] tables)\n  e.g. hep-fig stack {} --groups configs/FDpattern.yaml",
                 a.input.display()
             ))
         }
@@ -476,14 +476,14 @@ fn run(args: &[String]) -> Result<(), String> {
     let selected: Vec<_> = groups
         .assign(&shapes.channels)
         .into_iter()
-        .filter(|(g, _)| a.only.is_empty() || a.only.iter().any(|o| hepfig::groups::wildcard(o, &g.name)))
+        .filter(|(g, _)| a.only.is_empty() || a.only.iter().any(|o| hep_fig::groups::wildcard(o, &g.name)))
         .collect();
     if selected.is_empty() {
         return Err(if a.only.is_empty() {
             format!("no group of {} matches any channel of {}", groups_path.display(), source.display())
         } else {
             format!(
-                "--group {} matches no group with channels; `hepfig stack {} --list` shows them",
+                "--group {} matches no group with channels; `hep-fig stack {} --list` shows them",
                 a.only.join(", "),
                 a.input.display()
             )
@@ -552,7 +552,7 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("hepfig: {e}");
+            eprintln!("hep-fig: {e}");
             ExitCode::FAILURE
         }
     }

@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use hepfig::render::delaunay::{triangulate, Interpolator};
+use hep_fig::render::delaunay::{triangulate, Interpolator};
 use serde_json::Value;
 
 fn floats(v: &Value) -> Vec<f64> {

@@ -1,4 +1,4 @@
-//! cardfit's `diagnostics.json` (`cardfit diagnostics <card> --out DIR`).
+//! combine-fit's `diagnostics.json` (`combine-fit diagnostics <card> --out DIR`).
 //!
 //! Layout: `{"bins": [...], "data": {bin: n}, "prefit": {"bins": BINS}, "fit_b": {..., "bins": BINS}, "fit_s": ...}`
 //! with `BINS = {bin: {"processes": {proc: [value, error]}, "total_background": [v, e], ...}}`. The data errors
@@ -16,7 +16,7 @@ pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
     let json: Value = serde_json::from_str(&text).map_err(|e| format!("{}: not JSON: {e}", path.display()))?;
     let bad = |what: &str| {
         format!(
-            "{}: {what}; expected cardfit's diagnostics.json (from `cardfit diagnostics <card> --out DIR`)",
+            "{}: {what}; expected combine-fit's diagnostics.json (from `combine-fit diagnostics <card> --out DIR`)",
             path.display()
         )
     };
@@ -39,7 +39,7 @@ pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
                 "{}: no \"{fit}\" in this diagnostics.json (it has: {}){}",
                 path.display(),
                 have.join(", "),
-                if fit == "fit_s" { "; cardfit leaves it out with --skip-sb" } else { "" }
+                if fit == "fit_s" { "; combine-fit leaves it out with --skip-sb" } else { "" }
             )
         })?;
         let mut out = Fit { channels: HashMap::new() };

@@ -3,8 +3,8 @@
 //! Coordinates are pixels of the figure with y pointing down, like ROOT's canvas pixels; the page size is set
 //! separately in points, so a 1196x672-pixel ROOT canvas becomes the same 566.9x318.5-point page ROOT writes.
 //!
-//! The save path follows cardfit's plot engine (cardfit/src/plots/canvas.rs, `Canvas::save`), copied here because
-//! those modules are private to cardfit.
+//! The save path follows combine-fit's plot engine (combine-fit/src/plots/canvas.rs, `Canvas::save`), copied here because
+//! those modules are private to combine-fit.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -448,7 +448,7 @@ mod tests {
         let mut c = Canvas::new(100.0, 50.0, 0.5);
         c.set_page(51.0, 26.0);
         c.line(0.0, 0.0, 100.0, 50.0, &Stroke::solid(Color::BLACK, 1.0));
-        let path = std::env::temp_dir().join(format!("hepfig_test_{}.svg", std::process::id()));
+        let path = std::env::temp_dir().join(format!("hep_fig_test_{}.svg", std::process::id()));
         c.save(&path, 72.0).unwrap();
         let s = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_file(&path);

@@ -1,16 +1,16 @@
-//! `hepfig points`: cascades_yields' significance points (tools/analysis.py `points_plot`).
+//! `hep-fig points`: cascades_yields' significance points (tools/analysis.py `points_plot`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::Value;
 
-use hepfig::styles::ku::{points, Series};
+use hep_fig::styles::ku::{points, Series};
 
 use super::split;
 
 pub const HELP: &str = "\
-hepfig points <spec.json> [--out FILE]: the expected significance of each signal for one or more fits, as
+hep-fig points <spec.json> [--out FILE]: the expected significance of each signal for one or more fits, as
 cascades_yields draws it (tools/analysis.py points_plot / draw_points): one marker style per fit, the values
 printed over the points, a legend when there are several fits; the page cropped to the drawing
 
@@ -26,15 +26,15 @@ options:
   --dpi N           PNG resolution (default 200)
 
 example:
-  hepfig points spec.json --out significance_plots/All_regions_Run2.pdf
+  hep-fig points spec.json --out significance_plots/All_regions_Run2.pdf
 ";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (input, output, rest) = split(args, &[])?;
     if let Some((k, _)) = rest.first() {
-        return Err(format!("unknown option {k} (see hepfig points --help)"));
+        return Err(format!("unknown option {k} (see hep-fig points --help)"));
     }
-    let input = input.ok_or("missing <spec.json> (see hepfig points --help)")?;
+    let input = input.ok_or("missing <spec.json> (see hep-fig points --help)")?;
     let text = std::fs::read_to_string(&input).map_err(|e| format!("{}: {e}", input.display()))?;
     let bad = |what: &str| format!("{}: {what}", input.display());
     let spec: Value = serde_json::from_str(&text).map_err(|e| bad(&format!("not JSON: {e}")))?;

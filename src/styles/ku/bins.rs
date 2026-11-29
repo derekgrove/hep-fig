@@ -139,7 +139,7 @@ impl Attrs {
     }
 }
 
-/// A name as (channel, bin): `<channel>__b<k>` is bin k of a channel of several bins (cardfit's names for them,
+/// A name as (channel, bin): `<channel>__b<k>` is bin k of a channel of several bins (combine-fit's names for them,
 /// and the fitDiagnostics reader's); any other name is a channel, bin 0.
 fn bin_of(name: &str) -> (&str, u64) {
     let numbered = name.rsplit_once("__b").filter(|(_, k)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()));

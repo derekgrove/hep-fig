@@ -1,6 +1,6 @@
 //! Per-channel yields of a fit: the one neutral input every figure is drawn from.
 //!
-//! Both a Combine `fitDiagnostics.root` and cardfit's `diagnostics.json` are read into this.
+//! Both a Combine `fitDiagnostics.root` and combine-fit's `diagnostics.json` are read into this.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -62,14 +62,14 @@ pub fn fit_name(s: &str) -> Option<&'static str> {
     }
 }
 
-/// Read the fits `fits` from a fitDiagnostics ROOT file or a cardfit `diagnostics.json`, by extension.
+/// Read the fits `fits` from a fitDiagnostics ROOT file or a combine-fit `diagnostics.json`, by extension.
 pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "root" => crate::input::fitdiag::load(path, fits),
-        "json" => crate::input::cardfit::load(path, fits),
+        "json" => crate::input::combine_fit::load(path, fits),
         _ => Err(format!(
-            "{}: expected a Combine fitDiagnostics .root file or cardfit's diagnostics.json",
+            "{}: expected a Combine fitDiagnostics .root file or combine-fit's diagnostics.json",
             path.display()
         )),
     }

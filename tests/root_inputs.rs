@@ -32,7 +32,7 @@ fn shapes_of_a_fit_diagnostics_file() {
     top.add_histogram(one_bin("nuisances", 1.0, 0.0)).unwrap();
     let path = written("fitdiag.root", &top);
 
-    let shapes = hepfig::shapes::load(&path, &["prefit", "fit_b"]).unwrap();
+    let shapes = hep_fig::shapes::load(&path, &["prefit", "fit_b"]).unwrap();
     assert_eq!(shapes.channels, ["ch2_high", "ch1_low"]);
     assert_eq!(shapes.fits.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["prefit", "fit_b"]);
     for (fit, scale) in [("prefit", 1.0), ("fit_b", 2.0)] {
@@ -41,7 +41,7 @@ fn shapes_of_a_fit_diagnostics_file() {
         assert_eq!(got, [("ttbar", 12.5 * scale, 1.5), ("total_background", 20.0 * scale, 2.0)]);
         assert_eq!(channel.data, None);
     }
-    let missing = hepfig::shapes::load(&path, &["fit_s"]).unwrap_err();
+    let missing = hep_fig::shapes::load(&path, &["fit_s"]).unwrap_err();
     assert!(missing.ends_with("no shapes_fit_s in this file (it has: prefit, fit_b); Combine skips it with --skipSBFit"), "{missing}");
 }
 
@@ -91,7 +91,7 @@ fn every_bin_of_a_channel_of_a_fit_diagnostics_file() {
         .unwrap();
     let path = written("fitdiag_bins.root", &top);
 
-    let shapes = hepfig::shapes::load(&path, &["fit_b"]).unwrap();
+    let shapes = hep_fig::shapes::load(&path, &["fit_b"]).unwrap();
     assert_eq!(shapes.channels, ["A__b1", "A__b2", "A__b3", "mass__b1", "mass__b2", "C", "D__b1", "D__b2"]);
     let fit = shapes.fit("fit_b").unwrap();
     let of = |channel: &str| {
@@ -108,7 +108,7 @@ fn every_bin_of_a_channel_of_a_fit_diagnostics_file() {
     assert_eq!(of("D__b2"), (vec![("bkg", 5.0, 0.5)], (4.0, 2.0, 3.0)));
 
     // what a stack of them draws: every bin a column, nothing of the channel left out
-    let stack = hepfig::stack::build(fit, &shapes.channels, &[]);
+    let stack = hep_fig::stack::build(fit, &shapes.channels, &[]);
     assert_eq!(stack.channels, shapes.channels);
     let series = |name: &str| stack.backgrounds.iter().find(|s| s.name == name).unwrap().values.clone();
     assert_eq!(series("bkg"), [50.0, 40.0, 30.0, 20.0, 4.0, 12.5, 8.0, 5.0]);
@@ -138,7 +138,7 @@ fn a_channel_is_the_same_columns_in_every_fit() {
     let path = written("fitdiag_fits.root", &top);
     let columns = ["A__b1", "A__b2", "A__b3"];
     for fits in [&["prefit", "fit_b"][..], &["fit_b", "prefit"][..]] {
-        let shapes = hepfig::shapes::load(&path, fits).unwrap();
+        let shapes = hep_fig::shapes::load(&path, fits).unwrap();
         assert_eq!(shapes.channels, columns);
         for (name, fit) in &shapes.fits {
             let mut names: Vec<_> = fit.channels.keys().cloned().collect();
@@ -149,7 +149,7 @@ fn a_channel_is_the_same_columns_in_every_fit() {
         assert_eq!((third("prefit"), third("fit_b")), (3e-8f32 as f64, 0.25));
     }
     // alone, the fit before knows of two bins
-    assert_eq!(hepfig::shapes::load(&path, &["prefit"]).unwrap().channels, ["A__b1", "A__b2"]);
+    assert_eq!(hep_fig::shapes::load(&path, &["prefit"]).unwrap().channels, ["A__b1", "A__b2"]);
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn bins_that_cannot_be_told_apart_are_refused() {
     let a = top.add_directory("shapes_prefit", Directory::new()).unwrap().add_directory("A", Directory::new()).unwrap();
     a.add_histogram(binned("bkg", unit(3), &[1.0, 2.0, 3.0], &[0.0; 3])).unwrap();
     a.add_histogram(binned("sig", unit(2), &[1.0, 2.0], &[0.0; 2])).unwrap();
-    let error = hepfig::shapes::load(&written("fitdiag_mixed.root", &top), &["prefit"]).unwrap_err();
+    let error = hep_fig::shapes::load(&written("fitdiag_mixed.root", &top), &["prefit"]).unwrap_err();
     assert!(error.ends_with("fitdiag_mixed.root: shapes_prefit/A: sig has 2 bins and bkg has 3"), "{error}");
 
     // a channel named as a bin of another
@@ -172,7 +172,7 @@ fn bins_that_cannot_be_told_apart_are_refused() {
         .add_histogram(binned("bkg", unit(2), &[1.0, 2.0], &[0.0; 2]))
         .unwrap();
     shapes.add_directory("A__b2", Directory::new()).unwrap().add_histogram(one_bin("bkg", 1.0, 0.0)).unwrap();
-    let error = hepfig::shapes::load(&written("fitdiag_twice.root", &top), &["prefit"]).unwrap_err();
+    let error = hep_fig::shapes::load(&written("fitdiag_twice.root", &top), &["prefit"]).unwrap_err();
     assert!(error.ends_with("fitdiag_twice.root: shapes_prefit: two channels are named A__b2"), "{error}");
 }
 
@@ -182,7 +182,7 @@ fn a_file_without_channels_is_refused_with_the_reason() {
     let mut top = Directory::new();
     top.add_directory("shapes_prefit", Directory::new()).unwrap();
     top.add_directory("shapes_fit_b", Directory::new()).unwrap();
-    let error = hepfig::shapes::load(&written("fitdiag_empty.root", &top), &["prefit", "fit_b"]).unwrap_err();
+    let error = hep_fig::shapes::load(&written("fitdiag_empty.root", &top), &["prefit", "fit_b"]).unwrap_err();
     assert!(error.contains("fitdiag_empty.root: no channel in shapes_prefit, shapes_fit_b"), "{error}");
     assert!(error.contains("shapes * * FAKE"), "{error}");
 }
@@ -202,7 +202,7 @@ fn histograms_of_an_analysis_file() {
     top.add_directory("other", Directory::new()).unwrap().add_histogram(one_bin("below", 1.0, 1.0)).unwrap();
     let path = written("Analysis.root", &top);
 
-    let hists = hepfig::zscore::load(&path).unwrap();
+    let hists = hep_fig::zscore::load(&path).unwrap();
     assert_eq!(hists.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["histz", "wide"]);
     let z = &hists[0];
     assert_eq!((z.title.as_str(), z.bins(), z.xaxis.min, z.xaxis.max, z.entries), ("z-scores", 2, 0.0, 2.0, 4.0));
@@ -218,5 +218,5 @@ fn histograms_of_an_analysis_file() {
     assert_eq!((wide.sumw2.as_slice(), wide.error(1)), (&[0.0, 0.5, 1.5, 0.0][..], 0.5f64.sqrt()));
 
     let none = written("empty.root", &Directory::new());
-    assert!(hepfig::zscore::load(&none).unwrap_err().ends_with("no TH1F/TH1D/TH1I histograms at the top of the file"));
+    assert!(hep_fig::zscore::load(&none).unwrap_err().ends_with("no TH1F/TH1D/TH1I histograms at the top of the file"));
 }

@@ -1,14 +1,14 @@
-//! `hepfig zscore`: the post-fit z-score distributions of CascadesCombine's `Analysis.root`.
+//! `hep-fig zscore`: the post-fit z-score distributions of CascadesCombine's `Analysis.root`.
 
 use std::path::PathBuf;
 
-use hepfig::styles;
+use hep_fig::styles;
 
 use super::{save, split};
 use crate::say_line;
 
 pub const HELP: &str = "\
-hepfig zscore <input> [options]: post-fit z-score distributions, as CascadesCombine's macro/PlotZscore.C draws
+hep-fig zscore <input> [options]: post-fit z-score distributions, as CascadesCombine's macro/PlotZscore.C draws
 them: one figure per histogram of Analysis.root (Zscore.x's output), written <histogram>.pdf
 
 Each figure: the histogram as points with error bars, the Gaussian with the histogram's mean and standard deviation
@@ -28,33 +28,33 @@ options:
   --list            list the histograms (bins, range, entries, mean, standard deviation) and stop
 
 examples:
-  hepfig zscore run_dir/datacards/SMS_TChiWZ_Run2_SMS_50000_45000/Analysis.root --out plots
-  hepfig zscore run_dir/datacards/SMS_TChiWZ_Run2_SMS_50000_45000 --hist histz --out histz.pdf
-  hepfig zscore Analysis.root --hist 'mhistz*' --format png --out zscores
+  hep-fig zscore run_dir/datacards/SMS_TChiWZ_Run2_SMS_50000_45000/Analysis.root --out plots
+  hep-fig zscore run_dir/datacards/SMS_TChiWZ_Run2_SMS_50000_45000 --hist histz --out histz.pdf
+  hep-fig zscore Analysis.root --hist 'mhistz*' --format png --out zscores
 ";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (input, output, rest) = split(args, &["--list"])?;
-    let input = input.ok_or("missing <input> (see hepfig zscore --help)")?;
+    let input = input.ok_or("missing <input> (see hep-fig zscore --help)")?;
     let mut only: Vec<String> = Vec::new();
     let mut list = false;
     for (k, v) in &rest {
         match k.as_str() {
             "--hist" => only.push(v.clone().unwrap_or_default()),
             "--list" => list = true,
-            other => return Err(format!("unknown option {other} (see hepfig zscore --help)")),
+            other => return Err(format!("unknown option {other} (see hep-fig zscore --help)")),
         }
     }
     let style = styles::by_name(output.style.as_deref().unwrap_or("ku"))?;
-    let files = hepfig::zscore::resolve(&input)?;
+    let files = hep_fig::zscore::resolve(&input)?;
     let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
     for file in &files {
-        let hists: Vec<_> = hepfig::zscore::load(file)?
+        let hists: Vec<_> = hep_fig::zscore::load(file)?
             .into_iter()
-            .filter(|h| only.is_empty() || only.iter().any(|w| hepfig::groups::wildcard(w, &h.name)))
+            .filter(|h| only.is_empty() || only.iter().any(|w| hep_fig::groups::wildcard(w, &h.name)))
             .collect();
         if hists.is_empty() {
-            return Err(format!("--hist {} matches no histogram of {}; `hepfig zscore {} --list` shows them", only.join(", "), file.display(), input.display()));
+            return Err(format!("--hist {} matches no histogram of {}; `hep-fig zscore {} --list` shows them", only.join(", "), file.display(), input.display()));
         }
         if list {
             if files.len() > 1 {

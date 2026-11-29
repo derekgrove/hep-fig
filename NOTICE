@@ -1,13 +1,13 @@
-hepfig
+hep-fig
 Copyright (c) 2026 Derek Grove
 
-hepfig is licensed under the MIT License (LICENSE). Its code is hepfig's own. It carries fonts, font metrics and
+hep-fig is licensed under the MIT License (LICENSE). Its code is hep-fig's own. It carries fonts, font metrics and
 data from the projects below, each under its own terms.
 
 
 1. Fonts and font metrics
 
-These are compiled into the hepfig binary, so `hepfig licences` prints this file and their licences.
+These are compiled into the hep-fig binary, so `hep-fig licences` prints this file and their licences.
 
   assets/fonts/texgyreheros-{regular,bold,italic,bolditalic}.otf, assets/fonts/texgyretermes-regular.otf
       TeX Gyre Heros and TeX Gyre Termes 2.004, "Copyright 2006, 2009 for TeX Gyre extensions by B. Jackowski and
@@ -34,7 +34,7 @@ These are compiled into the hepfig binary, so `hepfig licences` prints this file
 
 ROOT, https://root.cern ("Copyright (C) 1995-2000, Rene Brun and Fons Rademakers" and the ROOT contributors),
 defines the colours its colour indices and palettes stand for, and how far error bars stop short of each marker
-style. So that a colour index, palette or marker in hepfig looks the way ROOT users know, these values are kept,
+style. So that a colour index, palette or marker in hep-fig looks the way ROOT users know, these values are kept,
 unchanged, as data (no ROOT code is included):
 
   src/render/colors.rs   the colour values of ROOT's colours 0-50 and of its colour wheel (kRed, kOrange+2, ...)
@@ -59,8 +59,8 @@ unchanged, as data (no ROOT code is included):
 
 4. The KU style and CascadesCombine
 
-The KU style (src/styles/ku/) reproduces CascadesCombine's figures, so that hepfig's figures can be laid beside the
-framework's. Its code is hepfig's own, under hepfig's licence. So that the figures match, it carries data taken
+The KU style (src/styles/ku/) reproduces CascadesCombine's figures, so that hep-fig's figures can be laid beside the
+framework's. Its code is hep-fig's own, under hep-fig's licence. So that the figures match, it carries data taken
 from CascadesCombine (its plotting tables and its figures):
 
   src/styles/ku/processes.toml  the process legend titles and fill colours
@@ -72,8 +72,8 @@ from CascadesCombine (its plotting tables and its figures):
 5. The Combine style and Combine
 
 The Combine style (src/styles/combine/) reproduces the impacts figure of Combine's plotImpacts.py (CMS Combine,
-https://github.com/cms-analysis/HiggsAnalysis-CombinedLimit, Apache-2.0), so that hepfig's figure can be laid beside
-Combine's. Its code, and the impacts and rounding code in src/impacts.rs, are hepfig's own, under hepfig's licence.
+https://github.com/cms-analysis/HiggsAnalysis-CombinedLimit, Apache-2.0), so that hep-fig's figure can be laid beside
+Combine's. Its code, and the impacts and rounding code in src/impacts.rs, are hep-fig's own, under hep-fig's licence.
 So that the figures match, they carry facts of Combine's figure: its layout numbers (margins, row positions, the
 pull axis range, box sizes and transparency), its colour choices (the fit, pull and impact colours, the colours of
 the constraint types), its axis titles, and the PDG rounding rule it applies to the best-fit value. The tests in
@@ -82,6 +82,6 @@ src/impacts.rs compare against values computed with Combine v10.3.1's rounding.p
 
 6. Rust dependencies
 
-The crates hepfig builds against are not part of this source. All are under permissive licences that are
+The crates hep-fig builds against are not part of this source. All are under permissive licences that are
 compatible with the above (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, BSL-1.0, Unlicense, 0BSD,
-Unicode-3.0). A binary distribution of hepfig must include their copyright and licence notices.
+Unicode-3.0). A binary distribution of hep-fig must include their copyright and licence notices.

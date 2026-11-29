@@ -9,7 +9,7 @@
 //! width: the content itself for the bins of width 1 that a template gets.
 //!
 //! A channel of one bin keeps its name. One of several bins is read as the channels `<channel>__b<k>`, k from 1:
-//! the names cardfit's `diagnostics.json` gives the bins of such a channel, so both inputs draw the same columns.
+//! the names combine-fit's `diagnostics.json` gives the bins of such a channel, so both inputs draw the same columns.
 //!
 //! Combine gives every channel of templates the bins of the widest (`ShapeTools.py`: one `CMS_th1x` of the
 //! largest number of bins), so a narrower channel ends in bins that are not on the card: the data are 0 there and

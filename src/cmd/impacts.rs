@@ -1,14 +1,14 @@
-//! `hepfig impacts`: nuisance impacts and pulls from combineTool's `impacts.json` (or cardfit's, the same layout).
+//! `hep-fig impacts`: nuisance impacts and pulls from combineTool's `impacts.json` (or combine-fit's, the same layout).
 
 use std::path::{Path, PathBuf};
 
-use hepfig::impacts::{self, Sort};
-use hepfig::styles::{self, ImpactsOptions};
+use hep_fig::impacts::{self, Sort};
+use hep_fig::styles::{self, ImpactsOptions};
 
 use super::{save, split};
 
 pub const HELP: &str = "\
-hepfig impacts <input> [options]: nuisance impacts and pulls
+hep-fig impacts <input> [options]: nuisance impacts and pulls
 
 With the default style, Combine's plotImpacts.py (v10.3.1) as CascadesCombine's launchImpacts.sh runs it
 (`--sort impact -o impacts`): pages of 30 parameters, each with its fit (θ̂-θ_I)/σ_I and error bar, its pull as a
@@ -19,7 +19,7 @@ scale_rateParams, all_name, all_impact), the post-fit values as scale factors (l
 written as <group>.pdf.
 
 <input> is one of
-  impacts.json            combineTool's `-M Impacts -o impacts.json`, or cardfit's `cardfit impacts` output
+  impacts.json            combineTool's `-M Impacts -o impacts.json`, or combine-fit's `combine-fit impacts` output
   DIR                     a directory with impacts.json (e.g. a CascadesCombine datacards/<mass point>/ directory)
   RUN_DIR                 a CascadesCombine run directory: every datacards/*/impacts.json, each in <out>/<mass point>/
 
@@ -46,14 +46,14 @@ options:
   --group NAME      only this group (repeatable)
 
 examples:
-  hepfig impacts run_dir/datacards/SMS_TChiWZ_Run2_SMS_50000_45000/impacts.json --out impacts.pdf
-  hepfig impacts cardfit_out/impacts.json --style custom --datacard card.txt --out plots
-  hepfig impacts run_dir --style custom --group all_impact --format png --out plots
+  hep-fig impacts run_dir/datacards/SMS_TChiWZ_Run2_SMS_50000_45000/impacts.json --out impacts.pdf
+  hep-fig impacts combine_fit_out/impacts.json --style custom --datacard card.txt --out plots
+  hep-fig impacts run_dir --style custom --group all_impact --format png --out plots
 ";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (input, output, rest) = split(args, &["--relative", "--blind", "--pulls"])?;
-    let input = input.ok_or("missing <input> (see hepfig impacts --help)")?;
+    let input = input.ok_or("missing <input> (see hep-fig impacts --help)")?;
     let style_name = output.style.clone().unwrap_or_else(|| "combine".into());
     let custom = matches!(style_name.to_ascii_lowercase().as_str(), "custom" | "ku" | "cascadescombine");
     let mut o = ImpactsOptions::default();
@@ -71,7 +71,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--datacard" => datacard = Some(PathBuf::from(v)),
             "--pulls" => o.pulls = true,
             "--group" => o.groups.push(v),
-            other => return Err(format!("unknown option {other} (see hepfig impacts --help)")),
+            other => return Err(format!("unknown option {other} (see hep-fig impacts --help)")),
         }
     }
     let style = styles::by_name(&style_name)?;
@@ -88,7 +88,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 card.is_file().then_some(card)
             });
             if opts.datacard.is_none() && !opts.pulls {
-                eprintln!("hepfig: no datacard for {} (--datacard FILE): every point is a pull", file.display());
+                eprintln!("hep-fig: no datacard for {} (--datacard FILE): every point is a pull", file.display());
             }
         }
         let figures = style.impacts(&data, &opts)?;

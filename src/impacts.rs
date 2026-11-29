@@ -1,5 +1,5 @@
 //! Nuisance-parameter impacts: combineTool's `impacts.json` (`combineTool.py -M Impacts -o impacts.json`, and
-//! cardfit's `cardfit impacts`, which writes the same layout), and the quantities an impacts figure shows: pulls,
+//! combine-fit's `combine-fit impacts`, which writes the same layout), and the quantities an impacts figure shows: pulls,
 //! constraints, impacts, the ranking, and the PDG rounding of the POI.
 //!
 //! Layout: `{"POIs": [{"name": "r", "fit": [lo, best, hi]}], "params": [{"name", "fit": [lo, best, hi], "prefit":
