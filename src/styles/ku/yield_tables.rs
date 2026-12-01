@@ -27,7 +27,7 @@ use crate::render::axis::format_g;
 use crate::render::{Canvas, Color, Latex, Stroke};
 use crate::styles::Figure;
 
-use super::cutflow2d::{paint, Look};
+use super::cutflow2d::{fit_text_size, paint, x_label_bounds, x_label_layout, Look, MIN_COL_PX};
 use super::{pix, W};
 
 /// The drawing area of a 1200x900 TCanvas.
@@ -155,41 +155,86 @@ fn draw(t: &Table, labels: &TableLabels, lumi: f64, cms_label: &str) -> Result<C
         Mode::Effective => "yield^{2} / err^{2}".into(),
     };
     let m = |v: f32| v as f64;
-    // the numbers' size: shrunk with the number of columns, then to fit the cells (ROOT keeps it in single precision)
+    let left_px = m(LEFT) * W;
+    let mut right_px = m(RIGHT) * W;
+    let base_frame_w = W - left_px - right_px;
+    // Widen dense tables (beyond ~14 columns) so every column stays at least MIN_COL_PX wide and
+    // 8-9 character scientific strings + tilted x-axis labels stay crisp with zero overlap.
+    let frame_w = base_frame_w.max(nx as f64 * MIN_COL_PX);
+    let col_w = frame_w / nx.max(1) as f64;
+    let eff_nx = (base_frame_w / col_w).round().max(1.0) as usize;
+    let mut w = left_px + frame_w + right_px;
+    let mut h = H;
+    let top_px = m(TOP) * H;
+    let frame_h = (1.0 - m(BOTTOM) - m(TOP)) * H;
+
+    // Nominal number size from the effective column density and row count (exact cell bounding-box
+    // fitting inside `cutflow2d::paint` guarantees no cell text can ever overflow its column).
     let mut ts = 0.04;
-    if nx > 10 {
-        ts -= 0.0016 * (nx - 10) as f64;
+    if eff_nx > 10 {
+        ts -= 0.0016 * (eff_nx - 10) as f64;
     }
-    ts = ts.min(0.75 * (1.0 - m(BOTTOM) - m(TOP)) / ny as f64).min(0.34 * (1.0 - m(LEFT) - m(RIGHT)) / nx as f64);
-    let look = Look {
-        canvas: (W, H),
-        margins: (m(LEFT), m(RIGHT), m(BOTTOM), m(TOP)),
+    ts = ts
+        .min(0.75 * frame_h / (ny.max(1) as f64 * H))
+        .min(0.34 * col_w / W);
+    let x_label_size = m(if wide { 0.022 } else { 0.032 });
+    let y_label_size = m(if ny > 12 { 0.03 } else { 0.035 });
+    let text_size = m(ts.max(0.004) as f32);
+
+    let make_look = |w: f64, h: f64, right_px: f64| Look {
+        canvas: (w, h),
+        margins: (left_px / w, right_px / w, (h - top_px - frame_h) / h, top_px / h),
         x_labels: &x_labels,
         y_labels: &y_labels,
-        x_label_size: m(if wide { 0.022 } else { 0.032 }),
-        y_label_size: m(if ny > 12 { 0.03 } else { 0.035 }),
+        x_label_size,
+        y_label_size,
         x_labels_down: true,
-        text_size: m(ts.max(0.01) as f32),
+        text_size,
         z_title: &z_title,
         z_title_size: 0.032,
         z_title_offset: 1.25,
     };
+
+    // Check tilted x-axis label bounds so neither the rightmost label clips the canvas edge nor
+    // long tilted labels collide with the R_ISR brackets below them.
+    let probe = make_look(w, h, right_px);
+    let (xsize, xangle, xalign) = x_label_layout(&probe, nx);
+    let (max_lx, max_ly) = x_label_bounds(&probe, nx, xsize, xangle, xalign);
+    if max_lx + 6.0 > w {
+        right_px += max_lx + 6.0 - w;
+        w = left_px + frame_w + right_px;
+    }
+    let blocks = risr_blocks(&t.bins, labels);
+    let base_yl = if wide { 0.215 } else { 0.19 };
+    let bracket_y = ((1.0 - base_yl) * H).max(max_ly + 10.0);
+    let needed_h = if blocks.is_empty() {
+        (max_ly + 12.0).max(H)
+    } else {
+        (bracket_y + 0.03 * H + 24.0).max(H)
+    };
+    if needed_h > h {
+        h = needed_h.ceil();
+    }
+
+    let look = make_look(w, h, right_px);
     let mut c = paint(&look, t)?;
     let pad = look.pad();
     let (x0, x1, top, bottom) = look.frame();
-    let ndc = |x: f64, y: f64| (pix(x * W), pix((1.0 - y) * H));
 
-    let (cx, cy) = ndc(m(LEFT), 0.965);
-    Latex::new(cms_label, cx, cy, 0.04, 42, 11).draw(&mut c, &pad);
+    let header_y = pix((1.0 - 0.965) * H);
+    Latex::new(cms_label, pix(x0), header_y, 0.04, 42, 11).draw(&mut c, &pad);
 
-    // the title at the top right
+    // the title at the top right (anchored to the frame's right edge)
     let key = file_key(&t.group);
     let title = labels.group_titles.get(&key).cloned().unwrap_or_else(|| key.replace('_', " "));
     let title = title.replace("PTISR", "p_{T}^{ISR}").replace("RISR", "R_{ISR}");
     let title = title.replace("TauSjet p", "TauSjet, p").replace("} R_", "}, R_");
     let size = if title.chars().count() < 16 { 0.04 } else { 0.032 };
-    let (tx, ty) = ndc(0.87, 0.965);
-    Latex::new(&title, tx, ty, size, 42, 31).draw(&mut c, &pad);
+    let tx = pix(x1 + 0.01 * W);
+    let cms_end = pix(x0) + Latex::new(cms_label, 0.0, 0.0, 0.04, 42, 11).size(&pad).width;
+    let title_avail = (tx - cms_end - 12.0).max(40.0);
+    let title_size = fit_text_size(&pad, [title.as_str()], size, 42, 31, title_avail, f64::INFINITY);
+    Latex::new(&title, tx, header_y, title_size, 42, 31).draw(&mut c, &pad);
 
     // a thick line between the Sum column and the bins
     if t.bins.first().is_some_and(|b| b == "Sum") {
@@ -198,15 +243,15 @@ fn draw(t: &Table, labels: &TableLabels, lumi: f64, cms_label: &str) -> Result<C
     }
 
     // the R_ISR bins under the column labels: a line over each run of columns with the same R_ISR, its range under it
-    let (lm, rm) = (m(LEFT), 1.0 - m(RIGHT));
-    let xw = (rm - lm) / nx as f64;
-    let yl = if wide { 0.215 } else { 0.19 };
-    for (c0, c1, label) in risr_blocks(&t.bins, labels) {
-        let (a, b) = (lm + (c0 - 1) as f64 * xw, lm + c1 as f64 * xw);
-        let y = (1.0 - yl) * H;
-        c.line((a + 0.004) * W, y, (b - 0.004) * W, y, &Stroke::solid(Color::BLACK, 2.0 * c.line_unit()));
-        let (lx, ly) = ndc(0.5 * (a + b), yl - 0.03);
-        Latex::new(&label, lx, ly, 0.03, 42, 22).draw(&mut c, &pad);
+    let col_px = (x1 - x0) / nx as f64;
+    let inset = (0.004 * W).min(0.15 * col_px);
+    for (c0, c1, label) in blocks {
+        let (xa, xb) = (x0 + (c0 - 1) as f64 * col_px, x0 + c1 as f64 * col_px);
+        c.line(xa + inset, bracket_y, xb - inset, bracket_y, &Stroke::solid(Color::BLACK, 2.0 * c.line_unit()));
+        let (lx, ly) = (pix(0.5 * (xa + xb)), pix(bracket_y + 0.03 * H));
+        let lbl_avail = (xb - xa - 4.0).max(16.0);
+        let lbl_size = fit_text_size(&pad, [label.as_str()], 0.03, 42, 22, lbl_avail, f64::INFINITY);
+        Latex::new(&label, lx, ly, lbl_size, 42, 22).draw(&mut c, &pad);
     }
     c.crop_to_ink(CROP_MARGIN)?;
     Ok(c)
@@ -394,5 +439,90 @@ mod tests {
         assert_eq!(Summation::Compensated.sum([0.1; 10]), 1.0);
         assert_eq!(Summation::Compensated.sum([1e16, 1.0, -1e16]), 1.0);
         assert_ne!(Summation::Plain.sum([0.1; 10]), 1.0);
+    }
+
+    #[test]
+    fn wide_29_column_yield_table_avoids_cell_and_axis_overlap() {
+        use crate::cutflow::{Kind, Row};
+
+        // Emulate 2L1SJ Bronze: "Sum" + 28 bins across 4 R_ISR runs with 8-9 char scientific values
+        let mut bins = vec!["Sum".to_string()];
+        let mut x_labels = vec!["#bf{Sum}".to_string()];
+        for r in [70, 75, 80, 90] {
+            for k in 0..7 {
+                let b = format!("Bin_Run2_2L_Bronze_1J_Pinc_R{r}_M{}_{}_SJlt45_OSSF_{k}", k * 10, (k + 1) * 10);
+                x_labels.push(short_label(&b));
+                bins.push(b);
+            }
+        }
+        let nx = bins.len();
+        assert_eq!(nx, 29);
+        let rows = vec![
+            Row { name: "Total Bkg".into(), kind: Kind::Total, values: vec![1123.0; nx] },
+            Row { name: "top_Run2".into(), kind: Kind::Background, values: vec![-12.3; nx] },
+            Row { name: "fakes_Run2".into(), kind: Kind::Background, values: vec![-1123.0; nx] },
+            Row { name: "boson_Run2".into(), kind: Kind::Background, values: vec![0.045; nx] },
+        ];
+        let table = Table { group: "2L1SJ Bronze".into(), mode: Mode::Yield, bins, rows, z_range: None };
+        let labels = TableLabels::default();
+
+        // Render end-to-end and verify clean SVG without NaN/Inf and with all scientific strings present
+        let canvas = draw(&table, &labels, 137.93, "#bf{CMS} Simulation").unwrap();
+        assert!(canvas.width() > W, "29-column table must widen past base width {W}, got {}", canvas.width());
+        let svg = canvas.svg();
+        assert!(!svg.contains("NaN") && !svg.contains("inf"));
+        assert!(svg.contains(">1.12e+03<") && svg.contains(">-1.12e+03<") && svg.contains(">-12.3<"));
+
+        // Verify exact glyph bounding-box invariants for the widened table:
+        // 1) cell strings strictly narrower than column width; 2) tilted x-labels fit within perpendicular pitch
+        let m = |v: f32| v as f64;
+        let left_px = m(LEFT) * W;
+        let right_px = m(RIGHT) * W;
+        let frame_w = (W - left_px - right_px).max(nx as f64 * MIN_COL_PX);
+        let w = left_px + frame_w + right_px;
+        let bin_px = frame_w / nx as f64;
+        let y_labels: Vec<String> = table.rows.iter().map(|r| row_label(&r.name)).collect();
+        let look = Look {
+            canvas: (w, H),
+            margins: (left_px / w, right_px / w, m(BOTTOM), m(TOP)),
+            x_labels: &x_labels,
+            y_labels: &y_labels,
+            x_label_size: m(0.022),
+            y_label_size: m(0.035),
+            x_labels_down: true,
+            text_size: 0.02,
+            z_title: "N_{events}",
+            z_title_size: 0.032,
+            z_title_offset: 1.25,
+        };
+        let pad = look.pad();
+        let fitted_cell = fit_text_size(&pad, ["-1.12e+03", "1.12e+03"], look.text_size, 42, 22, 0.88 * bin_px, 100.0);
+        let cell_w = Latex::new("-1.12e+03", 0.0, 0.0, fitted_cell, 42, 22).size(&pad).width;
+        assert!(cell_w < bin_px, "cell text width {cell_w} must be strictly < column width {bin_px}");
+
+        let (xsize, angle, align) = x_label_layout(&look, nx);
+        let perp_pitch = bin_px * angle.to_radians().sin().abs();
+        let max_xh = x_labels
+            .iter()
+            .map(|l| Latex::new(l, 0.0, 0.0, xsize, 42, align).size(&pad).height())
+            .fold(0.0f64, f64::max);
+        assert!(max_xh < perp_pitch, "tilted x-label height {max_xh} must be < perpendicular pitch {perp_pitch}");
+    }
+
+    #[test]
+    fn standard_6_column_yield_table_keeps_classic_width() {
+        use crate::cutflow::{Kind, Row};
+
+        let bins: Vec<String> = ["Sum", "B_R75_a", "B_R75_b", "B_R8_a", "B_R8_b", "B_R9_a"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let rows = vec![
+            Row { name: "Total Bkg".into(), kind: Kind::Total, values: vec![50.0, 10.0, 10.0, 10.0, 10.0, 10.0] },
+            Row { name: "top_Run2".into(), kind: Kind::Background, values: vec![50.0, 10.0, 10.0, 10.0, 10.0, 10.0] },
+        ];
+        let table = Table { group: "Standard".into(), mode: Mode::Yield, bins, rows, z_range: None };
+        let canvas = draw(&table, &TableLabels::default(), 138.0, "#bf{CMS} Simulation").unwrap();
+        assert_eq!(canvas.width(), W);
     }
 }

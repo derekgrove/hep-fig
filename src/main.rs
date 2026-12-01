@@ -413,6 +413,10 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => {}
     }
+    if figure == "-V" || figure == "--version" {
+        say!("hep-fig {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if figure == "licences" || figure == "licenses" {
         // what a copy of the binary must carry: hep-fig's licence, NOTICE, and the licences of the embedded fonts and
         // font metrics

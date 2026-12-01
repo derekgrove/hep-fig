@@ -57,7 +57,12 @@ pub fn points(title: &str, series: &[Series], signals: &[String], labels: &HashM
     if n == 0 {
         return Err(format!("{title}: no signal has a value"));
     }
-    let ymax = 1.45 * series.iter().flat_map(|s| sigs.iter().filter_map(|sig| value(s, sig))).fold(f64::NEG_INFINITY, f64::max);
+    let raw_max = series
+        .iter()
+        .flat_map(|s| sigs.iter().filter_map(|sig| value(s, sig)))
+        .filter(|v| v.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let ymax = if raw_max > 0.0 { 1.45 * raw_max } else { 1.0 };
 
     let pad = Pad { height: H, ttf_height: H };
     let (x0, x1, top, bottom) = (LEFT * W, (1.0 - RIGHT) * W, TOP * H, (1.0 - BOTTOM) * H);
@@ -175,5 +180,9 @@ mod tests {
         assert!(svg.contains(">fit 2<") && svg.contains(">C<") && svg.contains(">0.50<"));
         assert!(points("t", &[series("", &[("a", None)])], &signals, &HashMap::new()).is_err());
         assert!(points("t", &[], &signals, &HashMap::new()).is_err());
+        // all-zero significance values must not divide by zero
+        let zero = [series("", &[("a", Some(0.0))])];
+        let svg = points("t", &zero, &signals, &HashMap::new()).unwrap().svg();
+        assert!(!svg.contains("NaN") && !svg.contains("inf"));
     }
 }

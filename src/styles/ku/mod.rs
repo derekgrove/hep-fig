@@ -5,14 +5,16 @@
 //! [`yield_tables`] (the tables in plot_yields.py's `derek` look) and [`points`] (significances of one or more
 //! fits per signal).
 //!
-//! The stack plots match the framework's, quirks included:
+//! The stack plots follow the KU layout with clean statistical semantics:
 //! - a 1200x700 TCanvas (1196x672 pixels drawn, a 20 cm wide PDF page); top pad 0.5-1, ratio pad 0.05-0.5;
-//! - backgrounds sorted by yield, largest on top; every bin floored to the smallest positive content of the
-//!   figure (`hmin`); the red "SM total" is the sum of the floored processes;
-//! - "Bkg unc." is the per-process errors added in quadrature (no correlations), hatched (ROOT style 3354);
-//! - log y from max(0.9 hmin, 0.5) to 1.8 hmax (hmax: the largest single process or data bin);
-//! - ratio = data / SM total with ROOT's `TH1::Divide` errors, its range from the points and errors, never
-//!   inside [0.6, 1.4];
+//! - backgrounds sorted by total yield, largest on top; visual stacked bars accumulate non-negative layers only,
+//!   while the red "SM total" is the true unfloored sum of all backgrounds (or the input's `total_background`);
+//! - "Bkg unc." uses the input's correlated `total_background` uncertainty when present, else all background errors
+//!   (including negative-yield components) added in quadrature, hatched (ROOT style 3354);
+//! - log y from max(0.9 hmin, min(0.5, 0.1 hmax)) to 1.8 hmax, where hmax covers the visual stack top,
+//!   SM total + Bkg unc., and data + upper data error;
+//! - data points carry exact asymmetric 68% Garwood errors when provided; ratio = data / SM total (omitted where
+//!   SM total <= 0), its range from valid finite points and errors, never inside [0.6, 1.4];
 //! - tick labels, bracketed tiers and the header from the channel names (`bins.rs`);
 //! - text sizes in whole pixels, Helvetica (TeX Gyre Heros) except the legend in Times (TeX Gyre Termes), anchored
 //!   on the whole pixel ROOT truncates to.
@@ -125,7 +127,7 @@ impl Ku {
     }
 
     fn label(&self, process: &str) -> String {
-        self.table.labels.get(process).cloned().unwrap_or_default()
+        self.table.labels.get(process).cloned().unwrap_or_else(|| process.to_string())
     }
 
     /// The framework's title of a process (`m_Title`), if it has a non-empty one.
@@ -243,8 +245,12 @@ fn point(c: &mut Canvas, f: &Frame, xl: f64, xh: f64, y: f64, ylo: f64, yhi: f64
         c.line(x, y - GAP, x, yhi, &s);
     }
     if inside {
-        c.line(xl, y, x - GAP, y, &s);
-        c.line(x + GAP, y, xh, y, &s);
+        if x - GAP > xl {
+            c.line(xl, y, x - GAP, y, &s);
+        }
+        if x + GAP < xh {
+            c.line(x + GAP, y, xh, y, &s);
+        }
         c.circle(x, y, radius, Color::BLACK);
     }
 }

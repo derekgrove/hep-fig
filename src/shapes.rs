@@ -77,6 +77,9 @@ pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
 
 /// The 68% Poisson (Garwood) interval of a count, as Combine writes for its data graphs: (lower, upper) error.
 pub fn garwood(n: f64) -> (f64, f64) {
+    if !n.is_finite() || n < 0.0 {
+        return (0.0, 0.0);
+    }
     const ALPHA: f64 = 1.0 - 0.682_689_492_137_086;
     let lo = if n > 0.0 { n - gamma_quantile(ALPHA / 2.0, n) } else { 0.0 };
     let hi = gamma_quantile(1.0 - ALPHA / 2.0, n + 1.0) - n;

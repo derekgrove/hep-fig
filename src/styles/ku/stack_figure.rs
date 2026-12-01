@@ -30,46 +30,110 @@ const KEY_RIGHT: f64 = 1.0;
 const KEY_TOP: f64 = 0.925;
 const KEY_SYMBOL: f64 = 0.0275;
 
-/// The backgrounds made ready for stacking (spec section 3).
+/// The backgrounds made ready for stacking.
 #[derive(Debug, Clone, PartialEq)]
 struct Stacked {
-    /// Background indices, largest yield first (the top of the stack first).
+    /// Background indices, largest total yield first (the top of the stack first).
     order: Vec<usize>,
-    /// Smallest positive background or data value (0.1 if there is none).
+    /// Smallest positive background, SM total, or data value (0.1 if there is none).
     floor: f64,
-    /// Largest background or data value, at least 0.
+    /// Largest drawn upper extent (visual stack top, SM total + spread, data + upper error), at least 0.
     largest: f64,
-    /// Per position in `order`, the per-bin sum of that process and every smaller one, after flooring.
+    /// Per position in `order`, the per-bin cumulative sum of non-negative contributions of that process
+    /// and every smaller one (for visual stacked bar polygons only, with no per-layer floor inflation).
     tops: Vec<Vec<f64>>,
-    /// Per bin, the background errors added in quadrature.
+    /// Per bin, the true unfloored SM total (from `total_background` if provided, else sum of all backgrounds
+    /// including negative contributions).
+    model: Vec<f64>,
+    /// Per bin, the total background uncertainty (correlated `total_background` error if provided, else all
+    /// background errors added in quadrature, including negative-yield components).
     spread: Vec<f64>,
 }
 
-fn stack_up(backgrounds: &[Series], data: &Series) -> Stacked {
+fn stack_up(
+    backgrounds: &[Series],
+    data: &Series,
+    data_err_hi: &[f64],
+    total_background: Option<&Series>,
+) -> Stacked {
     let mut order: Vec<usize> = (0..backgrounds.len()).collect();
     // + 0.0 makes a -0 yield equal to 0, so the two stay in input order like any other tie
     let yields: Vec<f64> = backgrounds.iter().map(|s| s.integral() + 0.0).collect();
     order.sort_by(|&a, &b| yields[b].total_cmp(&yields[a]));
 
-    let every = || backgrounds.iter().flat_map(|s| s.values.iter()).chain(&data.values).copied();
-    let floor = every().filter(|v| *v > 0.0).reduce(f64::min).unwrap_or(0.1);
-    let largest = every().fold(0.0, f64::max);
-
     let n = data.values.len();
+    let model: Vec<f64> = (0..n)
+        .map(|b| {
+            total_background
+                .and_then(|tb| tb.values.get(b).copied())
+                .filter(|v| v.is_finite())
+                .unwrap_or_else(|| backgrounds.iter().map(|s| s.values[b]).filter(|v| v.is_finite()).sum())
+        })
+        .collect();
+    let spread: Vec<f64> = (0..n)
+        .map(|b| {
+            total_background
+                .and_then(|tb| tb.errors.get(b).copied())
+                .filter(|e| e.is_finite())
+                .map(f64::abs)
+                .unwrap_or_else(|| {
+                    backgrounds
+                        .iter()
+                        .map(|s| s.errors[b])
+                        .filter(|e| e.is_finite())
+                        .map(|e| e * e)
+                        .sum::<f64>()
+                        .sqrt()
+                })
+        })
+        .collect();
+
+    // Visual stacked bars: accumulate non-negative layers only so zero or negative layers never inflate
+    // positive bins or SM total; log-scale clamping happens purely at draw time via `LogScale::row`.
     let mut running = vec![0.0; n];
     let mut tops = Vec::with_capacity(order.len());
     for &k in order.iter().rev() {
-        for (sum, v) in running.iter_mut().zip(&backgrounds[k].values) {
-            *sum += v.max(floor);
+        for (sum, &v) in running.iter_mut().zip(&backgrounds[k].values) {
+            if v.is_finite() && v > 0.0 {
+                *sum += v;
+            }
         }
         tops.push(running.clone());
     }
     tops.reverse();
-    let spread = (0..n).map(|b| backgrounds.iter().map(|s| s.errors[b] * s.errors[b]).sum::<f64>().sqrt()).collect();
-    Stacked { order, floor, largest, tops, spread }
+
+    let every_pos = backgrounds
+        .iter()
+        .flat_map(|s| s.values.iter())
+        .chain(&model)
+        .chain(&data.values)
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let floor = every_pos.reduce(f64::min).unwrap_or(0.1);
+
+    let mut largest = 0.0f64;
+    for b in 0..n {
+        if let Some(top) = tops.first() {
+            if top[b].is_finite() {
+                largest = largest.max(top[b]);
+            }
+        }
+        let bkg_hi = model[b] + spread[b];
+        if bkg_hi.is_finite() {
+            largest = largest.max(bkg_hi);
+        }
+        let dv = data.values[b];
+        if dv.is_finite() && dv > 0.0 {
+            let de = data_err_hi.get(b).copied().unwrap_or(data.errors[b]);
+            let data_hi = if de.is_finite() { dv + de.max(0.0) } else { dv };
+            largest = largest.max(data_hi);
+        }
+    }
+
+    Stacked { order, floor, largest, tops, model, spread }
 }
 
-/// The upper pad's logarithmic y axis (spec section 4).
+/// The upper pad's logarithmic y axis.
 #[derive(Clone, Copy)]
 struct LogScale {
     low: f64,
@@ -79,12 +143,17 @@ struct LogScale {
 
 impl LogScale {
     fn new(floor: f64, largest: f64, frame: Frame) -> LogScale {
-        LogScale { low: (0.9 * floor).max(0.5), high: 1.8 * largest, frame }
+        let low = if largest > 0.0 {
+            (0.9 * floor).max(0.5_f64.min(0.1 * largest))
+        } else {
+            (0.9 * floor).max(0.5)
+        };
+        LogScale { low, high: 1.8 * largest, frame }
     }
 
-    /// The row of `v`, unbounded; nothing positive is +infinity.
+    /// The row of `v`, unbounded; non-positive values or a degenerate scale return +infinity.
     fn row_free(&self, v: f64) -> f64 {
-        if v <= 0.0 {
+        if !v.is_finite() || v <= 0.0 || !(self.high > self.low && self.low > 0.0) {
             return f64::INFINITY;
         }
         let f = &self.frame;
@@ -92,9 +161,9 @@ impl LogScale {
         f.bottom - along * (f.bottom - f.top)
     }
 
-    /// The row of `v`, kept inside the frame; nothing positive sits on its bottom edge.
+    /// The row of `v`, kept inside the frame; non-positive values sit on the bottom edge.
     fn row(&self, v: f64) -> f64 {
-        if v <= 0.0 {
+        if !v.is_finite() || v <= 0.0 || !(self.high > self.low && self.low > 0.0) {
             return self.frame.bottom;
         }
         self.row_free(v).clamp(self.frame.top, self.frame.bottom)
@@ -102,7 +171,7 @@ impl LogScale {
 
     /// Ticks in increasing value: (value, whether it is a power of ten).
     fn ticks(&self) -> Vec<(f64, bool)> {
-        if self.high <= 0.0 {
+        if !(self.high > self.low && self.low > 0.0) {
             return Vec::new();
         }
         let (from, to) = (self.low * (1.0 - 1e-9), self.high * (1.0 + 1e-9));
@@ -132,29 +201,58 @@ fn decade_label(v: f64) -> String {
     }
 }
 
-/// Data over model in one bin, with its error (spec section 6).
+/// Data over model in one bin, with its (possibly asymmetric) errors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Quotient {
     r: f64,
-    err: f64,
+    err_lo: f64,
+    err_hi: f64,
+    valid: bool,
 }
 
-fn quotients(data: &Series, model: &[f64], spread: &[f64]) -> Vec<Quotient> {
+fn quotients(
+    data: &Series,
+    data_err_lo: &[f64],
+    data_err_hi: &[f64],
+    model: &[f64],
+    spread: &[f64],
+) -> Vec<Quotient> {
     let mut out = Vec::with_capacity(model.len());
     for (b, (&m, &sm)) in model.iter().zip(spread).enumerate() {
-        let (d, sd) = (data.values[b], data.errors[b]);
+        let d = data.values[b];
+        let sd_lo = data_err_lo.get(b).copied().unwrap_or(data.errors[b]);
+        let sd_hi = data_err_hi.get(b).copied().unwrap_or(data.errors[b]);
+        if !(m > 0.0 && m.is_finite() && d.is_finite() && sd_lo.is_finite() && sd_hi.is_finite() && sm.is_finite()) {
+            out.push(Quotient { r: 0.0, err_lo: 0.0, err_hi: 0.0, valid: false });
+            continue;
+        }
         let m2 = m * m;
-        out.push(Quotient { r: d / m, err: (sd * sd * m2 + sm * sm * d * d).sqrt() / m2 });
+        let r = d / m;
+        let err_lo = (sd_lo * sd_lo * m2 + sm * sm * d * d).sqrt() / m2;
+        let err_hi = (sd_hi * sd_hi * m2 + sm * sm * d * d).sqrt() / m2;
+        let valid = r.is_finite() && err_lo.is_finite() && err_hi.is_finite();
+        out.push(if valid {
+            Quotient { r, err_lo, err_hi, valid: true }
+        } else {
+            Quotient { r: 0.0, err_lo: 0.0, err_hi: 0.0, valid: false }
+        });
     }
     out
 }
 
-/// The lower pad's y range: the points with their errors and 5% room, never inside [0.6, 1.4].
+/// The lower pad's y range: the valid points with their errors and 5% room, never inside [0.6, 1.4].
 fn quotient_range(points: &[Quotient]) -> (f64, f64) {
-    let counted = points.iter().filter(|q| !(q.r == 0.0 && q.err == 0.0));
-    let (lo, hi) =
-        counted.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| (lo.min(q.r - q.err), hi.max(q.r + q.err)));
-    if lo > hi {
+    let counted = points.iter().filter(|q| {
+        q.valid
+            && q.r.is_finite()
+            && q.err_lo.is_finite()
+            && q.err_hi.is_finite()
+            && !(q.r == 0.0 && q.err_lo == 0.0 && q.err_hi == 0.0)
+    });
+    let (lo, hi) = counted.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
+        (lo.min(q.r - q.err_lo), hi.max(q.r + q.err_hi))
+    });
+    if lo > hi || !lo.is_finite() || !hi.is_finite() {
         return (0.6, 1.4);
     }
     // the low end never starts above 1e9 (seen on the reference program; spec section 6 leaves it out)
@@ -275,11 +373,15 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
         return Err(format!("group {group}: no background processes above 1e-7"));
     }
 
-    let stacked = stack_up(&input.backgrounds, data);
+    let n = input.channels.len();
+    let (data_err_lo, data_err_hi): (&[f64], &[f64]) = match &input.data_errors {
+        Some((lo, hi)) if lo.len() == n && hi.len() == n => (lo.as_slice(), hi.as_slice()),
+        _ => (data.errors.as_slice(), data.errors.as_slice()),
+    };
+    let stacked = stack_up(&input.backgrounds, data, data_err_hi, input.total_background.as_ref());
     // fallback colours go out in stacking order, before anything else asks for one
     let colors: Vec<Color> = stacked.order.iter().map(|&k| ku.color(&input.backgrounds[k].name)).collect();
-    let n = input.channels.len();
-    let model = &stacked.tops[0];
+    let model = &stacked.model;
     let black = thin(Color::BLACK);
 
     let mut c = Canvas::new(W, H, PT);
@@ -298,7 +400,7 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
         let y = scale.row(v);
         c.line(f.x1, y, f.x0, y, &dotted());
     }
-    layer(&mut c, &scale, &edges, model, Some(colors[0]), &black);
+    layer(&mut c, &scale, &edges, &stacked.tops[0], Some(colors[0]), &black);
 
     c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
     let x_tick = 0.03 * (f.x1 - f.x0) / W * UPPER.height();
@@ -322,15 +424,20 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     }
     layer(&mut c, &scale, &edges, model, None, &Stroke::solid(Color::RED, SUM_WIDTH));
 
-    for (b, (&v, &e)) in data.values.iter().zip(&data.errors).enumerate() {
-        if v > 0.0 {
-            let (lo, hi) = (scale.row_free(v - e), scale.row_free(v + e));
+    for b in 0..n {
+        let v = data.values[b];
+        if v.is_finite() && v > 0.0 {
+            let e_lo = data_err_lo[b].max(0.0);
+            let e_hi = data_err_hi[b].max(0.0);
+            let (lo, hi) = (scale.row_free(v - e_lo), scale.row_free(v + e_hi));
             point(&mut c, &f, edges[b], edges[b + 1], scale.row_free(v), lo, hi, DATA_RADIUS);
         }
     }
     for b in 0..n {
         let (m, s) = (model[b], stacked.spread[b]);
-        hatch(&mut c, &UPPER, edges[b], scale.row(m + s), edges[b + 1], scale.row(m - s));
+        if m.is_finite() && s.is_finite() && m + s > 0.0 {
+            hatch(&mut c, &UPPER, edges[b], scale.row(m + s), edges[b + 1], scale.row(m - s));
+        }
         centre_mark(&mut c, &f, 0.5 * (edges[b] + edges[b + 1]), scale.row_free(m));
     }
 
@@ -347,12 +454,22 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
         }
     };
     let header_y = pix(UPPER.y(0.94));
-    Latex::new("#bf{CMS} Preliminary", pix(LEFT * W), header_y, 0.06, 42, 11).draw(&mut c, &UPPER.text);
-    Latex::new(&heading, pix((1.0 - RIGHT) * W), header_y, 0.06, 42, 31).draw(&mut c, &UPPER.text);
+    let cms_x = pix(LEFT * W);
+    let cms_label = "#bf{CMS} Preliminary";
+    Latex::new(cms_label, cms_x, header_y, 0.06, 42, 11).draw(&mut c, &UPPER.text);
+    let right_x = pix((1.0 - RIGHT) * W);
+    let cms_end = cms_x + Latex::new(cms_label, 0.0, 0.0, 0.06, 42, 11).size(&UPPER.text).width;
+    let avail = (right_x - cms_end - 12.0).max(40.0);
+    let mut heading_size = 0.06;
+    let hw = Latex::new(&heading, 0.0, 0.0, heading_size, 42, 31).size(&UPPER.text).width;
+    if hw > avail {
+        heading_size *= avail / hw;
+    }
+    Latex::new(&heading, right_x, header_y, heading_size, 42, 31).draw(&mut c, &UPPER.text);
 
     // ---- lower pad
     let f = LOWER.frame(0.01, 0.35);
-    let points = quotients(data, model, &stacked.spread);
+    let points = quotients(data, data_err_lo, data_err_hi, model, &stacked.spread);
     let (low, high) = quotient_range(&points);
     let scale = LinearScale { low, high, frame: f };
     let (majors, minors) = linear_ticks(low, high, 5, 5);
@@ -366,15 +483,20 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
         c.line(f.x1, y, f.x0, y, &dotted());
     }
     for (b, q) in points.iter().enumerate() {
-        if q.r != 0.0 {
-            let (lo, hi) = (scale.row_free(q.r - q.err), scale.row_free(q.r + q.err));
+        if q.valid && q.r != 0.0 {
+            let (lo, hi) = (scale.row_free(q.r - q.err_lo), scale.row_free(q.r + q.err_hi));
             point(&mut c, &f, edges[b], edges[b + 1], scale.row_free(q.r), lo, hi, RATIO_RADIUS);
         }
     }
     for b in 0..n {
-        let t = stacked.spread[b] / model[b];
-        hatch(&mut c, &LOWER, edges[b], scale.row(1.0 + t), edges[b + 1], scale.row(1.0 - t));
-        centre_mark(&mut c, &f, 0.5 * (edges[b] + edges[b + 1]), scale.row_free(1.0));
+        let (m, s) = (model[b], stacked.spread[b]);
+        if m.is_finite() && m > 0.0 && s.is_finite() {
+            let t = s.abs() / m;
+            if t.is_finite() {
+                hatch(&mut c, &LOWER, edges[b], scale.row(1.0 + t), edges[b + 1], scale.row(1.0 - t));
+            }
+            centre_mark(&mut c, &f, 0.5 * (edges[b] + edges[b + 1]), scale.row_free(1.0));
+        }
     }
 
     c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
@@ -486,7 +608,13 @@ fn draw_key(c: &mut Canvas, ku: &Ku, input: &crate::stack::StackData, stacked: &
             Symbol::Hatched => hatch(c, &UPPER, xl, y - dy, xr, y + dy),
         }
         if !text.is_empty() {
-            Latex::new(text, text_x, grid.baseline(j), 0.05, 132, 11).draw(c, &UPPER.text);
+            let mut size = 0.05;
+            let avail = (W - text_x - 2.0).max(20.0);
+            let tw = Latex::new(text, 0.0, 0.0, size, 132, 11).size(&UPPER.text).width;
+            if tw > avail {
+                size *= avail / tw;
+            }
+            Latex::new(text, text_x, grid.baseline(j), size, 132, 11).draw(c, &UPPER.text);
         }
     }
 }
