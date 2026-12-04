@@ -1,0 +1,17 @@
+{
+  "cms_label": "#bf{CMS} #it{Preliminary}",
+  "lumi_label": "138 fb^{-1} (13 TeV)",
+  "x_title": "Signal strength #mu",
+  "x_range": [0.35, 1.75],
+  "ref_value": 1.00,
+  "ref_err": 0.04,
+  "ref_label": "SM (1.00 #pm 0.04)",
+  "entries": [
+    {"label": "2#it{l} (e^{+}e^{-})",      "value": 1.12, "stat": 0.16, "syst": 0.12},
+    {"label": "2#it{l} (#mu^{+}#mu^{-})",  "value": 0.96, "stat": 0.14, "syst": 0.10},
+    {"label": "2#it{l} (e^{#pm}#mu^{#mp})","value": 1.08, "stat": 0.13, "syst": 0.11},
+    {"label": "3#it{l} category",          "value": 0.89, "stat": 0.19, "syst": 0.12},
+    {"label": "4#it{l} category",          "value": 1.18, "stat": 0.24, "syst": 0.14},
+    {"label": "Combined",                  "value": 1.03, "stat_lo": 0.07, "stat_hi": 0.08, "syst_lo": 0.07, "syst_hi": 0.08, "bold": true, "divider_above": true}
+  ]
+}

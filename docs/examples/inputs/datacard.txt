@@ -1,0 +1,11 @@
+# Minimal datacard excerpt supplying lnN prior widths for `--style custom` scale factors
+JES      lnN 1.08 1.06 -
+JER      lnN 1.04 1.03 -
+BtagHF                     lnN 1.05 1.04 -
+BtagLF                     lnN 1.02 1.02 -
+MuR                        lnN 1.12 -    1.08
+MuF                        lnN 1.09 -    1.06
+PDF                        lnN 1.04 1.04 1.04
+PileUp                     lnN 1.03 1.03 1.03
+Prefire                    lnN 1.015 1.015 1.015
+METtrig                    lnN 1.02 1.02 1.02

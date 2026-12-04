@@ -3,23 +3,24 @@
 
 pub mod impacts;
 pub mod limits;
+pub mod plots;
 pub mod points;
 pub mod tables;
 pub mod zscore;
 
 use std::path::{Path, PathBuf};
 
-use hep_fig::render::canvas::save_pages;
-use hep_fig::styles::Figure;
+use crate::render::canvas::save_pages;
+use crate::styles::Figure;
 
 /// Print a line; a closed stdout (e.g. `| head`) is not an error.
-#[macro_export]
 macro_rules! say_line {
     ($($t:tt)*) => {{
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), $($t)*);
     }};
 }
+pub(crate) use say_line;
 
 /// The output options every figure takes.
 #[derive(Debug, Clone)]
@@ -81,8 +82,9 @@ pub fn is_file(out: &Path) -> bool {
 }
 
 /// Save figures under `out` (a directory: `<out>/<name>.<format>`), or as the one file `out` names when there is
-/// exactly one figure. Multi-page figures become one PDF, or one PNG/SVG per page. Prints and returns the files.
-pub fn save(figures: &[Figure], out: &Path, o: &Output, what: &str) -> Result<Vec<PathBuf>, String> {
+/// exactly one figure. Multi-page figures become one PDF, or one PNG/SVG per page. Returns the files written;
+/// prints each path to stdout unless `quiet` is true.
+pub fn save(figures: &[Figure], out: &Path, o: &Output, what: &str, quiet: bool) -> Result<Vec<PathBuf>, String> {
     let single = is_file(out);
     if single && figures.len() > 1 {
         return Err(format!(
@@ -95,8 +97,10 @@ pub fn save(figures: &[Figure], out: &Path, o: &Output, what: &str) -> Result<Ve
     for f in figures {
         let path = if single { out.to_path_buf() } else { out.join(format!("{}.{}", f.name.display(), o.format)) };
         let files = save_pages(&f.pages, &path, o.dpi)?;
-        for p in &files {
-            say_line!("{}", p.display());
+        if !quiet {
+            for p in &files {
+                say_line!("{}", p.display());
+            }
         }
         written.extend(files);
     }

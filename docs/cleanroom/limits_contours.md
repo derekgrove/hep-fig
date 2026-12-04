@@ -5,11 +5,11 @@ Clean-room behaviour specification for the mass-plane part of `src/styles/ku/lim
 figure (colours, palette, axes, texts, smoothing the contour) is outside this spec, and that code is unchanged.
 Test vectors come from running the reference implementation as a black box. They are inline below and in full in
 `limits_vectors.json`, which comes with this spec but is kept with the clean-room working files, not in the
-repository. The reference program `hepfig-oracle` can be run on any other input.
+repository. The reference program `hep-fig-oracle` can be run on any other input.
 
 ## 1. Input
 
-A list of mass points. Each point has an integer parent mass MP and LSP mass MC (GeV) and up to four optional upper
+A list of mass points. Each point has an integer parent mass MP and daughter mass MC (GeV) and up to four optional upper
 limits r on the signal strength: expected (`exp0`), expected +1σ (`exp+1`), expected −1σ (`exp-1`) and observed
 (`obs`). The mass splitting is dM = MP − MC. A *limit kind* is one of those four. There are two *planes*: the
 **MC plane** (y = MC) and the **dM plane** (y = dM). x is MP in both.
@@ -101,7 +101,7 @@ There are 24 such grids in `limits_vectors.json` → `contour_from_grid`, where 
 
 Axes and the number of non-zero cells (limit `exp0`) for each input in `limits_vectors.json` → `planes`. For every
 limit kind and plane, that file also has the contour points and the non-zero cells, either all of them as
-`[column, row, value]` (0-based) or, for the large `tchiwz_like` input, a sample. For the small inputs it also has
+`[column, row, value]` (0-based) or, for the large `dense_grid` input, a sample. For the small inputs it also has
 the grid right after step 1 of section 3.2 (`interpolated_cells`, non-zero cells only), so that steps 2 to 4 can be
 tested on their own.
 
@@ -112,7 +112,7 @@ tested on their own.
 | single_point | 1 | max MP 12, min MC 9, max MC 9, min dM 3, max dM 3 | 14 bins over [0, 13] | 4 bins over [10, 10] | 1 bins over [4, 4] | 0 | 0 |
 | one_column | 3 | max MP 20, min MC 10, max MC 18, min dM 2, max dM 10 | 22 bins over [0, 21] | 11 bins over [11, 19] | 9 bins over [3, 11] | 0 | 0 |
 | crossing | 24 | max MP 40, min MC 5, max MC 37, min dM 3, max dM 15 | 42 bins over [0, 41] | 36 bins over [6, 38] | 13 bins over [4, 16] | 490 | 252 |
-| tchiwz_like | 130 | max MP 500, min MC 50, max MC 497, min dM 3, max dM 150 | 502 bins over [0, 501] | 451 bins over [51, 498] | 148 bins over [4, 151] | 89827 | 44247 |
+| dense_grid | 130 | max MP 500, min MC 50, max MC 497, min dM 3, max dM 150 | 502 bins over [0, 501] | 451 bins over [51, 498] | 148 bins over [4, 151] | 89827 | 44247 |
 | real_datacards_Limits | 4 | max MP 300, min MC 250, max MC 280, min dM 20, max dM 50 | 302 bins over [0, 301] | 51 bins over [251, 281] | 31 bins over [21, 51] | 0 | 0 |
 
 `small_grid` input:
@@ -231,6 +231,6 @@ Notes on the other inputs:
 
 ## 6. End-to-end check
 
-`hepfig-oracle limits <file> --format svg --out <dir>` draws both canvases. The SVGs it wrote for the three inputs
-in `fixtures/` (`tchiwz_like_Limits.json`, `crossing_Limits.json`, `four_points_Limits.json`) come with the vectors
+`hep-fig-oracle limits <file> --format svg --out <dir>` draws both canvases. The SVGs it wrote for the three inputs
+in `fixtures/` (`dense_grid_Limits.json`, `crossing_Limits.json`, `four_points_Limits.json`) come with the vectors
 as `oracle_svg/limits/`. A finished implementation should give byte-identical SVGs.

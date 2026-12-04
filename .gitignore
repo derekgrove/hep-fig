@@ -1,4 +1,9 @@
 target/
+dist/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.egg-info/
 
 # Local GitLab project avatar source & renders
 .avatar/

@@ -4,9 +4,10 @@
 //! Empty / placeholder entries whose yield and error are both below 1e-7 in magnitude are left out; negative-yield
 //! and error-bearing components are kept so both SM total and Bkg unc. stay exact. Combine's `total_background` is
 //! preserved directly (carrying correlated pre-fit/post-fit uncertainties and Barlow-Beeston shifts), while other
-//! `total*` summary entries are excluded from individual stack layers. A name containing `SMS` or `Cascade` (or
-//! starting with `TChi`) is signal. Merged processes add their yields and their errors in quadrature, and exact
-//! asymmetric Garwood data errors are preserved alongside the symmetric average.
+//! `total*` summary entries are excluded from individual stack layers. Processes matching `--signal` wildcard patterns
+//! (or the default generic signal naming rules: `sig`, `sig_*`, `*_sig`, or containing `signal`) are classified as
+//! signals. Merged processes add their yields and their errors in quadrature, and exact asymmetric Garwood data errors
+//! are preserved alongside the symmetric average.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -51,9 +52,29 @@ pub struct StackData {
 /// A yield and uncertainty both below this in magnitude count as absent (Combine's empty-bin template floor is ~1e-9).
 pub const ABSENT: f64 = 1e-7;
 
-/// Is this process a signal?
+/// Is this process a signal under the default naming rules (`sig`, `sig_*`, `sig-*`, `*_sig`, `*_sig_*`, or
+/// containing `signal`, case-insensitive)?
 pub fn is_signal(name: &str) -> bool {
-    name.contains("SMS") || name.contains("Cascade") || name.starts_with("TChi")
+    let lower = name.to_ascii_lowercase();
+    lower == "sig"
+        || lower == "signal"
+        || lower.starts_with("sig_")
+        || lower.starts_with("sig-")
+        || lower.ends_with("_sig")
+        || lower.ends_with("-sig")
+        || lower.contains("_sig_")
+        || lower.contains("-sig-")
+        || lower.contains("signal")
+}
+
+/// Is this process a signal given optional user wildcard patterns (`--signal`)?
+/// When `patterns` is empty, falls back to [`is_signal`].
+pub fn is_signal_with(name: &str, patterns: &[String]) -> bool {
+    if patterns.is_empty() {
+        is_signal(name)
+    } else {
+        patterns.iter().any(|p| crate::groups::wildcard(p, name))
+    }
 }
 
 /// Is this one of Combine's summary histograms (`total`, `total_background`, `total_signal`, `total_*`)?
@@ -63,6 +84,12 @@ fn is_total_summary(name: &str) -> bool {
 
 /// Collect the channels' yields from `fit` and merge the backgrounds by `merges`.
 pub fn build(fit: &Fit, channels: &[String], merges: &[Pattern]) -> StackData {
+    build_with_signals(fit, channels, merges, &[])
+}
+
+/// Collect the channels' yields from `fit`, classifying signals with `signals` (wildcard patterns, or [`is_signal`]
+/// when empty) and merging backgrounds by `merges`.
+pub fn build_with_signals(fit: &Fit, channels: &[String], merges: &[Pattern], signals: &[String]) -> StackData {
     let channels: Vec<String> = channels.iter().filter(|c| fit.channels.contains_key(*c)).cloned().collect();
     let n = channels.len();
     let mut bkg: BTreeMap<String, Series> = BTreeMap::new();
@@ -99,7 +126,7 @@ pub fn build(fit: &Fit, channels: &[String], merges: &[Pattern]) -> StackData {
             if p.value.abs() < ABSENT && p.error.abs() < ABSENT {
                 continue;
             }
-            let target = if is_signal(&p.name) { &mut sig } else { &mut bkg };
+            let target = if is_signal_with(&p.name, signals) { &mut sig } else { &mut bkg };
             let s = target.entry(p.name.clone()).or_insert_with(|| Series::zeros(&p.name, n));
             s.values[i] = p.value;
             s.errors[i] = p.error;
@@ -183,7 +210,7 @@ mod tests {
                     ("total_background", 9.3, 0.85),
                     ("total_signal", 1.2, 0.1),
                     ("total", 10.5, 0.86),
-                    ("SMS_TChiWZ_300_250", 1.2, 0.1),
+                    ("signal_m300_m250", 1.2, 0.1),
                 ],
                 Some((9.0, 2.94, 4.11)),
             ),

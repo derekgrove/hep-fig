@@ -1,6 +1,5 @@
-//! Combine's own figures (HiggsAnalysis/CombinedLimit v10.3.1, drawn with ROOT 6.30): the impacts plot of
-//! `plotImpacts.py`, which CascadesCombine's `launchImpacts.sh` makes. Removing this style means deleting this
-//! directory and its lines in `src/styles/mod.rs`.
+//! Combine's own figures (HiggsAnalysis/CombinedLimit v10.3.1, drawn with ROOT 6.30 geometry): the impacts plot of
+//! `plotImpacts.py`. Removing this style means deleting this directory and its lines in `src/styles/mod.rs`.
 
 mod impacts;
 

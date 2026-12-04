@@ -1,7 +1,6 @@
-//! Post-fit z-score histograms: the `TH1`s in CascadesCombine's `Analysis.root` (written by `Zscore.x`), read
-//! without ROOT, with the statistics ROOT keeps beside the bins (`fTsumw`, `fTsumw2`, `fTsumwx`, `fTsumwx2`) so the
-//! mean and standard deviation come out as `TH1::GetMean` / `GetStdDev` give them, and the axis attributes the
-//! figure inherits.
+//! Post-fit z-score histograms: top-level `TH1` histograms in a ROOT file (e.g. `Analysis.root`), read
+//! without ROOT, preserving the stored statistics (`fTsumw`, `fTsumw2`, `fTsumwx`, `fTsumwx2`) so mean and standard
+//! deviation match `TH1::GetMean` / `GetStdDev`, along with the axis attributes the figure inherits.
 
 use std::path::{Path, PathBuf};
 
@@ -212,8 +211,7 @@ pub fn parse(class: &str, object: &[u8], origin: u64) -> R<Histogram> {
     hep_root::histogram::parse_histogram1d(class, object, origin).map(Histogram::from)
 }
 
-/// Every one-dimensional histogram at the top of the file, in key order (latest cycle of each name), as
-/// PlotZscore.C iterates them.
+/// Every one-dimensional histogram at the top of the file, in key order (latest cycle of each name).
 pub fn load(path: &Path) -> Result<Vec<Histogram>, String> {
     let e = |x: hep_root::Error| format!("{}: {x}", path.display());
     let file = RootFile::open(LocalFile::open(path).map_err(e)?).map_err(e)?;
@@ -231,8 +229,8 @@ pub fn load(path: &Path) -> Result<Vec<Histogram>, String> {
     Ok(out)
 }
 
-/// The `Analysis.root` behind an input: the file, `DIR/Analysis.root`, or a CascadesCombine run directory's
-/// `datacards/*/Analysis.root` (one per mass point, in name order).
+/// The `Analysis.root` behind an input: the file, `DIR/Analysis.root`, or a run directory's
+/// `datacards/*/Analysis.root` (one per signal point, in name order).
 pub fn resolve(input: &Path) -> Result<Vec<PathBuf>, String> {
     if input.is_file() {
         return Ok(vec![input.to_path_buf()]);
@@ -299,22 +297,5 @@ mod tests {
         assert!((h.mean_error() - h.std_dev() / 2.0).abs() < 1e-12);
         assert!((h.std_dev_error() - h.std_dev() / 8f64.sqrt()).abs() < 1e-12);
         assert_eq!(h.integral(), 4.0);
-    }
-
-    #[test]
-    fn reads_the_reference_analysis_root() {
-        // the 2026-10-07 reference run's Analysis.root, when it is on this machine
-        let p = Path::new(env!("HOME")).join(
-            "data/CascadesCombine_runs/run_Cascades_CRFit_Impacts_FD_234L_Run2_v430_October07_2026_1444/datacards/SMS_TChiWZ_Run2_SMS_50000_45000/Analysis.root",
-        );
-        if !p.is_file() {
-            return;
-        }
-        let hs = load(&p).unwrap();
-        assert_eq!(hs.len(), 27);
-        let h = hs.iter().find(|h| h.name == "histz").unwrap();
-        // PlotZscore's legend: mu = 0.022 +- 0.052, sigma = 1.112 +- 0.037
-        assert_eq!(format!("{:.3} {:.3}", h.mean(), h.mean_error()), "0.022 0.052");
-        assert_eq!(format!("{:.3} {:.3}", h.std_dev(), h.std_dev_error()), "1.112 0.037");
     }
 }

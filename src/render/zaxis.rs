@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn viridis_as_root_writes_it() {
-        // colours from PlotLimitJSON.C's PDFs: the first and the last palette box of 20
+        // reference kViridis samples: the first and the last palette box of 20
         let v = viridis();
         assert_eq!(v.len(), 255);
         let near = |c: Color, r: f64, g: f64, b: f64| (c.0 - r).abs() < 1e-5 && (c.1 - g).abs() < 1e-5 && (c.2 - b).abs() < 1e-5;

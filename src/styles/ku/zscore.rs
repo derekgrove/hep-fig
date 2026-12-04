@@ -1,5 +1,5 @@
-//! The z-score figures of CascadesCombine's `macro/PlotZscore.C` (60032a6, ROOT 6.30): one figure per z-score
-//! histogram of `Analysis.root`, written `<histogram>.pdf`.
+//! Post-fit z-score (pull) distribution figures: one figure per 1D histogram in `Analysis.root`, written
+//! `<histogram>.pdf`.
 //!
 //! - a 900x800 TCanvas (896x772 pixels drawn, a 20 cm wide page), ROOT's default style;
 //! - upper pad (canvas 0.3-1, bottom margin 0.02, grid): the histogram as `E1` points (marker 20), x zoomed to
@@ -48,7 +48,7 @@ fn dotted(c: &Canvas) -> Stroke {
     Stroke { color: Color::BLACK, width: c.line_unit(), dash: Some(vec![1.0 / PT, 2.0 / PT]) }
 }
 
-pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
+pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     if h.bins() == 0 {
         return Err(format!("{}: no bins", h.name));
     }
@@ -148,7 +148,10 @@ pub(super) fn draw(_ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     ];
     leg.draw(&mut c, &upper);
     let (left, top) = (f32v(0.1), 1.0 - f32v(0.1));
-    Latex::new("#bf{CMS} #it{Preliminary}", pix(upper.x(left)), pix(upper.y(top + 0.011)), 0.05, 42, 11).draw(&mut c, &ut);
+    let exp_lbl = ku.exp_label.as_deref().unwrap_or("#bf{CMS} #it{Preliminary}");
+    if !exp_lbl.is_empty() {
+        Latex::new(exp_lbl, pix(upper.x(left)), pix(upper.y(top + 0.011)), 0.05, 42, 11).draw(&mut c, &ut);
+    }
     c.end_clip();
 
     // ---- lower pad

@@ -1,0 +1,116 @@
+{
+  "POIs": [
+    {"name": "r", "fit": [0.88, 1.04, 1.22]}
+  ],
+  "method": "default",
+  "params": [
+    {
+      "name": "JES",
+      "fit": [-0.52, 0.24, 0.96],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["exp"],
+      "r": [0.95, 1.04, 1.14],
+      "impact_r": 0.10
+    },
+    {
+      "name": "MuR",
+      "fit": [-0.88, -0.15, 0.62],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["theory"],
+      "r": [1.12, 1.04, 0.96],
+      "impact_r": 0.08
+    },
+    {
+      "name": "BtagHF",
+      "fit": [-0.45, 0.31, 1.05],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["exp"],
+      "r": [0.97, 1.04, 1.11],
+      "impact_r": 0.07
+    },
+    {
+      "name": "scale_ttbar",
+      "fit": [0.91, 1.03, 1.16],
+      "prefit": [0.5, 1.0, 1.5],
+      "type": "Unconstrained",
+      "groups": ["norm"],
+      "r": [1.10, 1.04, 0.98],
+      "impact_r": 0.06
+    },
+    {
+      "name": "JER",
+      "fit": [-0.95, -0.22, 0.54],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["exp"],
+      "r": [0.99, 1.04, 1.09],
+      "impact_r": 0.05
+    },
+    {
+      "name": "PDF",
+      "fit": [-0.74, 0.11, 0.95],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["theory"],
+      "r": [1.08, 1.04, 1.00],
+      "impact_r": 0.04
+    },
+    {
+      "name": "MuF",
+      "fit": [-0.82, 0.08, 0.98],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["theory"],
+      "r": [1.07, 1.04, 1.01],
+      "impact_r": 0.035
+    },
+    {
+      "name": "PileUp",
+      "fit": [-0.58, 0.18, 0.91],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["exp"],
+      "r": [1.01, 1.04, 1.07],
+      "impact_r": 0.03
+    },
+    {
+      "name": "BtagLF",
+      "fit": [-1.08, -0.14, 0.78],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["exp"],
+      "r": [1.02, 1.04, 1.065],
+      "impact_r": 0.025
+    },
+    {
+      "name": "Prefire",
+      "fit": [-0.91, 0.05, 1.01],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["exp"],
+      "r": [1.022, 1.04, 1.058],
+      "impact_r": 0.018
+    },
+    {
+      "name": "METtrig",
+      "fit": [-1.02, -0.09, 0.85],
+      "prefit": [-1.0, 0.0, 1.0],
+      "type": "Gaussian",
+      "groups": ["exp"],
+      "r": [1.026, 1.04, 1.054],
+      "impact_r": 0.014
+    },
+    {
+      "name": "scale_diboson",
+      "fit": [0.84, 0.97, 1.11],
+      "prefit": [0.5, 1.0, 1.5],
+      "type": "Unconstrained",
+      "groups": ["norm"],
+      "r": [1.051, 1.04, 1.029],
+      "impact_r": 0.011
+    }
+  ]
+}

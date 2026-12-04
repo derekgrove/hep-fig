@@ -1,0 +1,24 @@
+{
+  "process_labels": {
+    "ttbar": "t#bar{t}",
+    "DY": "Z/#gamma* + jets",
+    "diboson": "Diboson",
+    "Wjets": "W + jets",
+    "Total Bkg": "Total Bkg",
+    "sig_m300": "Signal (m = 300 GeV)",
+    "sig_m500": "Signal (m = 500 GeV)"
+  },
+  "bin_labels": {
+    "SR_bin1": "p_{T} [50, 100]",
+    "SR_bin2": "p_{T} [100, 200]",
+    "SR_bin3": "p_{T} [200, 300]",
+    "SR_bin4": "p_{T} [300, 450]",
+    "SR_bin5": "p_{T} > 450 GeV"
+  },
+  "group_titles": {
+    "SignalRegion": "Signal Region Yield Summary"
+  },
+  "sum_rows": [
+    {"name": "Top + VV", "include": ["ttbar", "diboson"], "after": "diboson"}
+  ]
+}

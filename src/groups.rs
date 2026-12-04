@@ -1,11 +1,10 @@
 //! Which channels go in which figure, and which processes are drawn together.
 //!
-//! Read from CascadesCombine's FDpattern YAML (`bins:` and `processes: merge:`) or the same thing in TOML
-//! (combine-fit's `[[group]]` / `[[merge]]`, or `[[bins]]` / `[[processes.merge]]`). Matching follows the framework
-//! (PlottingHelpers.h `BuildMergedBinGroupsFromYaml`, `ApplyMergingRules`) so the same file gives the same figures:
-//! a channel is in a group if it matches an include pattern in full (`*` and `?` wildcards, everything else
-//! literal) and no exclude pattern matches anywhere in it; a process goes to the first merge rule (in file order)
-//! whose include matches it and whose excludes do not, with `fnmatch` rules (`*`, `?`, `[...]`).
+//! Read from YAML (`bins:` and `processes: merge:`) or TOML (`[[group]]` / `[[merge]]`, or
+//! `[[bins]]` / `[[processes.merge]]`). A channel is in a group if it matches an include pattern in full (`*` and `?`
+//! wildcards, everything else literal) and no exclude pattern matches anywhere in it; a process goes to the first
+//! merge rule (in file order) whose include matches it and whose excludes do not, with `fnmatch` rules
+//! (`*`, `?`, `[...]`).
 
 use std::path::Path;
 

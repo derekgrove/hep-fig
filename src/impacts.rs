@@ -111,8 +111,8 @@ pub fn load(path: &Path) -> Result<Impacts, String> {
     parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The impacts files behind an input path: the file itself, `DIR/impacts.json`, or a CascadesCombine run
-/// directory's `datacards/*/impacts.json` (one per mass point, in name order).
+/// The impacts files behind an input path: the file itself, `DIR/impacts.json`, or a run directory's
+/// `datacards/*/impacts.json` (one per signal point, in name order).
 pub fn resolve(input: &Path) -> Result<Vec<PathBuf>, String> {
     if input.is_file() {
         return Ok(vec![input.to_path_buf()]);

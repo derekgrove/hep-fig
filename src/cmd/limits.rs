@@ -1,44 +1,75 @@
-//! `hep-fig limits`: the limit planes of CascadesCombine's PlotLimitJSON.C.
+//! `hep-fig limits`: 2D mass-plane exclusion limits (`can_MC` and `can_dM`).
 
 use std::path::PathBuf;
 
-use hep_fig::styles;
+use crate::styles::{self, LimitsOptions};
 
 use super::{save, split};
 
 pub const HELP: &str = "\
-hep-fig limits <input> [options]: expected limits over the mass plane, as CascadesCombine's macro/PlotLimitJSON.C
-draws them for TChiWZ (launchCollectLimits.sh): <name>_can_MC (LSP mass against parent mass, with the histogram
-title) and <name>_can_dM (mass splitting against parent mass), the cross-section limit as a colour map (kViridis,
-log scale) with the expected and ±1σ contours
+hep-fig limits <input> [options]: 95% CL upper limits over a 2D mass plane
+
+Produces two canvases: <name>_can_MC (m2 vs m1) and <name>_can_dM (delta-m vs m1), drawing the
+upper limit as a log-scale kViridis colour map with smooth expected and ±1σ exclusion contours.
+With --xsec FILE, signal-strength limits r are scaled to cross-section limits (r * sigma); without
+--xsec, r is plotted directly.
 
 <input> is one of
-  datacards_Limits.json   CollectLimits' JSON ({\"<MP*10000+MC>.0\": {\"exp0\": r, \"exp+1\": r, ...}})
-  limits.json             combine-fit's `combine-fit limits --json` (keyed by signal name, e.g. SMS_TChiWZ_SMS_30000_29000)
-  RUN_DIR                 a CascadesCombine run directory (uses its datacards_Limits.json)
+  datacards_Limits.json   CollectLimits JSON ({\"<M1*10000+M2>.0\": {\"exp0\": r, \"exp+1\": r, ...}})
+  limits.json             combine-fit's `combine-fit limits --json` (keyed by signal name, e.g. sig_300_250)
+  RUN_DIR                 a run directory containing datacards_Limits.json
 
 options:
-  --out PATH        a directory (default: plots), written as <name>_can_MC.<ext> and <name>_can_dM.<ext>
-  --format EXT      pdf (default), png or svg inside an --out directory
-  --dpi N           PNG resolution (default 200)
-  --style NAME      the look (default: ku)
+  --xsec FILE         cross-section table (CSV/TSV/JSON/TOML: mass -> xsec in fb) to scale r
+  --x-title TEXT      x-axis title (default: \"m_{1} [GeV]\")
+  --y-title TEXT      y-axis title on the mass-mass plane (default: \"m_{2} [GeV]\")
+  --dm-title TEXT     y-axis title on the mass-splitting plane (default: \"#Delta m [GeV]\")
+  --z-title TEXT      colour-axis title (default: \"95% CL upper limit on r\", or cross-section UL with --xsec)
+  --cms-label TEXT    top-left experiment label (default: \"#bf{CMS} #it{Preliminary}\")
+  --lumi-label TEXT   optional top-right luminosity/energy label (e.g. \"138 fb^{-1} (13 TeV)\")
+  --out PATH          a directory (default: plots), written as <name>_can_MC.<ext> and <name>_can_dM.<ext>
+  --format EXT        pdf (default), png or svg inside an --out directory
+  --dpi N             PNG resolution (default 200)
+  --style NAME        the look (default: ku)
 
 examples:
-  hep-fig limits run_dir/datacards_Limits.json --out plots
-  hep-fig limits combine_fit_out/limits.json --format png --out plots
+  hep-fig limits limits.json --out plots
+  hep-fig limits limits.json --xsec xsec.csv --lumi-label \"138 fb^{-1} (13 TeV)\" --format png --out plots
 ";
 
-pub fn run(args: &[String]) -> Result<(), String> {
+pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
     let (input, output, rest) = split(args, &[])?;
-    if let Some((k, _)) = rest.first() {
-        return Err(format!("unknown option {k} (see hep-fig limits --help)"));
+    let mut opts = LimitsOptions::default();
+    let mut experiment: Option<crate::plots::Experiment> = None;
+    let mut status: Option<String> = None;
+    for (k, v) in rest {
+        let v = v.unwrap_or_default();
+        match k.as_str() {
+            "--xsec" => opts.xsec = Some(PathBuf::from(v)),
+            "--x-title" => opts.x_title = Some(v),
+            "--y-title" => opts.y_title = Some(v),
+            "--dm-title" => opts.dm_title = Some(v),
+            "--z-title" => opts.z_title = Some(v),
+            "--cms-label" | "--exp-label" => opts.cms_label = Some(v),
+            "--experiment" | "--exp" => {
+                experiment = Some(crate::plots::Experiment::parse(&v).ok_or_else(|| {
+                    format!("unknown --experiment '{v}' (use cms, atlas, lhcb, alice, dune, none)")
+                })?);
+            }
+            "--status" => status = Some(v),
+            "--lumi-label" => opts.lumi_label = Some(v),
+            other => return Err(format!("unknown option {other} (see hep-fig limits --help)")),
+        }
+    }
+    if opts.cms_label.is_none() && (experiment.is_some() || status.is_some()) {
+        let e = experiment.unwrap_or(crate::plots::Experiment::Cms);
+        opts.cms_label = Some(e.format_stamp(status.as_deref().unwrap_or("Preliminary")));
     }
     let input = input.ok_or("missing <input> (see hep-fig limits --help)")?;
     let style = styles::by_name(output.style.as_deref().unwrap_or("ku"))?;
-    let path = hep_fig::limits::resolve(&input)?;
-    let limits = hep_fig::limits::load(&path)?;
-    let figures = style.limits(&limits)?;
+    let path = crate::limits::resolve(&input)?;
+    let limits = crate::limits::load(&path)?;
+    let figures = style.limits_with(&limits, &opts)?;
     let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
-    save(&figures, &out, &output, "use a directory (the macro makes two canvases)")?;
-    Ok(())
+    save(&figures, &out, &output, "use a directory (limits produces two canvases)", quiet)
 }

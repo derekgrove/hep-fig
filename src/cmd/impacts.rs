@@ -2,29 +2,28 @@
 
 use std::path::{Path, PathBuf};
 
-use hep_fig::impacts::{self, Sort};
-use hep_fig::styles::{self, ImpactsOptions};
+use crate::impacts::{self, Sort};
+use crate::styles::{self, ImpactsOptions};
 
 use super::{save, split};
 
 pub const HELP: &str = "\
 hep-fig impacts <input> [options]: nuisance impacts and pulls
 
-With the default style, Combine's plotImpacts.py (v10.3.1) as CascadesCombine's launchImpacts.sh runs it
-(`--sort impact -o impacts`): pages of 30 parameters, each with its fit (θ̂-θ_I)/σ_I and error bar, its pull as a
-blue ×, its ±1σ impacts on the POI, and r̂ at the top right; one multi-page impacts.pdf.
+With the default style (`combine`), reproduces CMS Combine's plotImpacts.py (v10.3.1): pages of 30 parameters,
+each with its fit (θ̂-θ_I)/σ_I and error bar, its pull as a blue ×, its ±1σ impacts on the POI, and r̂ at the top
+right; one multi-page impacts.pdf.
 
-With --style custom, the custom KU impacts style: one figure per nuisance group (Btag, PTISR, LepCat, LepID, tnp,
-scale_rateParams, all_name, all_impact), the post-fit values as scale factors (lnN values from the datacard),
-written as <group>.pdf.
+With --style custom, draws grouped nuisance pulls or post-fit scale factors (using lnN values from a datacard),
+one figure per nuisance group, written as <group>.pdf.
 
 <input> is one of
   impacts.json            combineTool's `-M Impacts -o impacts.json`, or combine-fit's `combine-fit impacts` output
-  DIR                     a directory with impacts.json (e.g. a CascadesCombine datacards/<mass point>/ directory)
-  RUN_DIR                 a CascadesCombine run directory: every datacards/*/impacts.json, each in <out>/<mass point>/
+  DIR                     a directory containing impacts.json
+  RUN_DIR                 a run directory containing datacards/*/impacts.json, each written in <out>/<point>/
 
 options:
-  --style NAME      combine (default: Combine's plotImpacts.py) or custom (the custom KU impacts style)
+  --style NAME      combine (default: Combine's plotImpacts.py) or custom (grouped nuisance pulls/scale factors)
   --out PATH        a directory (default: plots), or one file (.pdf, .png, .svg) when one figure is made
   --format EXT      pdf (default), png or svg inside an --out directory (png and svg: one file per page,
                     <name>_page<i>)
@@ -40,22 +39,22 @@ options:
   --blind           do not print r̂
 
   custom style:
-  --datacard FILE   the datacard whose lnN values turn pulls into scale factors (default: <mass point>.txt next
+  --datacard FILE   the datacard whose lnN values turn pulls into scale factors (default: <dir name>.txt next
                     to impacts.json; without one every point is a pull)
   --pulls           every point a pull, no scale factors
   --group NAME      only this group (repeatable)
 
 examples:
-  hep-fig impacts run_dir/datacards/SMS_TChiWZ_Run2_SMS_50000_45000/impacts.json --out impacts.pdf
-  hep-fig impacts combine_fit_out/impacts.json --style custom --datacard card.txt --out plots
-  hep-fig impacts run_dir --style custom --group all_impact --format png --out plots
+  hep-fig impacts impacts.json --out impacts.pdf
+  hep-fig impacts impacts.json --style custom --datacard card.txt --out plots
+  hep-fig impacts impacts.json --style custom --pulls --group all_impact --format png --out plots
 ";
 
-pub fn run(args: &[String]) -> Result<(), String> {
+pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
     let (input, output, rest) = split(args, &["--relative", "--blind", "--pulls"])?;
     let input = input.ok_or("missing <input> (see hep-fig impacts --help)")?;
     let style_name = output.style.clone().unwrap_or_else(|| "combine".into());
-    let custom = matches!(style_name.to_ascii_lowercase().as_str(), "custom" | "ku" | "cascadescombine");
+    let custom = matches!(style_name.to_ascii_lowercase().as_str(), "custom" | "ku");
     let mut o = ImpactsOptions::default();
     let mut datacard: Option<PathBuf> = None;
     for (k, v) in &rest {
@@ -64,7 +63,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--sort" => o.sort = Sort::parse(&v).ok_or(format!("--sort: '{v}' is not impact, constraint or pull"))?,
             "--per-page" => o.per_page = v.parse().map_err(|_| "--per-page needs a number".to_string())?,
             "--poi" => o.poi = Some(v),
-            "--cms-label" => o.cms_label = v,
+            "--cms-label" | "--status" => o.cms_label = v,
+            "--experiment" | "--exp" => {
+                let e = crate::plots::Experiment::parse(&v)
+                    .ok_or_else(|| format!("unknown --experiment '{v}' (use cms, atlas, lhcb, alice, dune, none)"))?;
+                o.experiment = Some(e);
+            }
             "--translate" => o.translate = read_translate(Path::new(&v))?,
             "--relative" => o.relative = true,
             "--blind" => o.blind = true,
@@ -77,6 +81,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let style = styles::by_name(&style_name)?;
     let files = impacts::resolve(&input)?;
     let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
+    let mut written = Vec::new();
     for file in &files {
         let data = impacts::load(file)?;
         let mut opts = o.clone();
@@ -98,9 +103,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         } else {
             out.clone()
         };
-        save(&figures, &target, &output, "pick one with --group")?;
+        written.extend(save(&figures, &target, &output, "pick one with --group", quiet)?);
     }
-    Ok(())
+    Ok(written)
 }
 
 /// plotImpacts.py `--translate`: a JSON object of display names.

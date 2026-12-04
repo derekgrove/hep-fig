@@ -1,10 +1,8 @@
-# The KU (CascadesCombine) legend titles and fill colours, from PlottingHelpers.h loadFormatMaps()
-# (CascadesCombine 60032a6). Keys are merged process names; colours are the ROOT colour numbers' RGB.
-# The colours themselves come from two palettes: the "ROOT 70xx" ones are RestFrames' colours (src/RFPlot.cc,
-# GPL-2.0-or-later); `fallback` is the CMS colour set of M. Petroff (arXiv:2107.02270, its first 20 entries)
-# followed by RestFrames' colours 7000-7074 (the other 40). See NOTICE.
-# A process not listed here gets the next colour of `fallback` and an empty legend title, as in the framework.
-# Edit or extend with `hep-fig stack ... --processes my.toml` (same layout; your entries win).
+# Default legend titles and fill colours for common HEP SM background processes and data.
+# Keys are process names; colours are RGB hex codes from the RestFrames (ROOT 7000-7074) and Petroff CMS palettes.
+# See NOTICE for palette credits.
+# A process not listed here gets the next colour of `fallback` and its own name as its label.
+# Override or extend with `--processes my_processes.toml` (same layout; your entries win).
 
 fallback = ["#3F90DA", "#FFA90E", "#92DADD", "#94A4A2", "#832DB6", "#A96B59", "#BD1F01", "#B9AC70", "#E76300", "#92DADD", "#3F90DA", "#FFA90E", "#92DADD", "#94A4A2", "#832DB6", "#A96B59", "#BD1F01", "#FFA90E", "#A96B59", "#3F90DA", "#BFC7EE", "#BCF2C8", "#FFCBC6", "#FFEEC6", "#EFBAE5", "#B6E5EA", "#FFE1C6", "#F0FDC4", "#6C77A6", "#6FB87F", "#F49C93", "#F4D793", "#C07AB3", "#6CA3A8", "#FFCEA3", "#E1F59C", "#414D85", "#3D9350", "#C35C51", "#C3A151", "#99498A", "#3F7D82", "#D69B66", "#B4CC61", "#1D2A65", "#157029", "#94281C", "#94711C", "#6B135A", "#11545B", "#95541B", "#748E19", "#061040", "#004610", "#5D0900", "#5D4200", "#320029", "#00272B", "#462100", "#344300"]
 
@@ -275,67 +273,3 @@ color = "#6C77A6"  # ROOT 7001
 [process."Data_2016"]
 label = "Data"
 color = "#6C77A6"  # ROOT 7001
-
-[process."Cascades_300_300_289_260_240_220_220_209_200_190_180"]
-label = "Cascades 180"
-color = "#EFBAE5"  # ROOT 7040
-
-[process."Cascades_209_220_209_200_190_180"]
-label = "Cascades 180"
-color = "#EFBAE5"  # ROOT 7040
-
-[process."Cascades_220_220_209_200_190_180"]
-label = "Cascades 180"
-color = "#EFBAE5"  # ROOT 7040
-
-[process."Cascades_300_300_289_260_240_220"]
-label = "Cascades 220"
-color = "#E1F59C"  # ROOT 7071
-
-[process."Cascades_300_300_289_260_240_220_SMS"]
-label = "Cascades 220 SMS"
-color = "#E1F59C"  # ROOT 7071
-
-[process."Cascades_300_300_289_280_270_260"]
-label = "Cascades 260"
-color = "#C07AB3"  # ROOT 7041
-
-[process."Cascades_289_300_289_280_270_260"]
-label = "Cascades 260"
-color = "#C07AB3"  # ROOT 7041
-
-[process."Cascades_300_300_289_280_270_260_SMS"]
-label = "Cascades 260 SMS"
-color = "#C07AB3"  # ROOT 7041
-
-[process."Cascades_300_300_289_280_275_270"]
-label = "Cascades 270"
-color = "#FFCEA3"  # ROOT 7061
-
-[process."Cascades_300_300_289_280_275_270_SMS"]
-label = "Cascades 270 SMS"
-color = "#FFCEA3"  # ROOT 7061
-
-[process."SMS_Gluinos_SMS_1000_900"]
-label = "T1qqqq 1000 900"
-color = "#E1F59C"  # ROOT 7071
-
-[process."SMS_Gluinos_SMS_1100_1000"]
-label = "T1qqqq 1100 1000"
-color = "#C07AB3"  # ROOT 7041
-
-[process."SMS_Gluinos_SMS_1200_1100"]
-label = "T1qqqq 1200 1100"
-color = "#FFCEA3"  # ROOT 7061
-
-[process."SMS_Gluinos_SMS_1200_1176"]
-label = "T1qqqq 1200 1175"
-color = "#E1F59C"  # ROOT 7071
-
-[process."SMS_Gluinos_SMS_2000_1900"]
-label = "T1qqqq 2000 1900"
-color = "#C07AB3"  # ROOT 7041
-
-[process."SMS_Gluinos_SMS_1500_1400"]
-label = "T1qqqq 1500 1400"
-color = "#C07AB3"  # ROOT 7041

@@ -1,12 +1,11 @@
 //! Expected significances per signal: the input of the significance figure.
 //!
-//! Read from
-//! - CascadesCombine's `Significance_datacards.txt` (one `<signal> <Z>` line per signal; like PlotSignificances,
-//!   at most 20 lines are read and malformed lines are skipped), or a run directory holding it;
-//! - combine-fit's `significance --json` output, `{"<signal>": {"significance": Z, "q0": .., "best_r": ..}}`;
-//! - cascades_yields' `significance_full.json`, `{"<combination>": {"<run>": {"<signal>": {"significance": Z, ..}}}}`,
-//!   one figure per combination and run (or an `rvr_results` directory holding it);
-//! - cascades_yields' `SIGNIFICANCE.md` table (`| Combination | Run | <signal> ... |`, `—` for none).
+//! Read from:
+//! - plain text (`Significance_datacards.txt`: one `<signal> <Z>` line per signal, up to 20 valid lines);
+//! - single-set JSON (`{"<signal>": {"significance": Z, "q0": .., "best_r": ..}}` or `{"<signal>": Z}`);
+//! - multi-set JSON (`significance_full.json`: `{"<combination>": {"<run>": {"<signal>": {"significance": Z, ..}}}}`,
+//!   one figure per combination and run);
+//! - Markdown tables (`SIGNIFICANCE.md`: `| Combination | Run | <signal> ... |`, `—` for missing entries).
 
 use std::path::{Path, PathBuf};
 
@@ -25,15 +24,15 @@ pub struct Point {
 /// One figure's points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Set {
-    /// Empty for a single-figure input; `<combination> <run>` for cascades_yields' tables.
+    /// Empty for a single-figure input; `<combination> <run>` for multi-set inputs.
     pub name: String,
     pub points: Vec<Point>,
 }
 
-/// PlotSignificances reads at most this many signals.
+/// Maximum number of signals read from a plain-text significance file.
 pub const MAX_SIGNALS: usize = 20;
 
-/// The file behind an input path (a file, a CascadesCombine run directory or a cascades_yields results directory).
+/// The file behind an input path (a file or a directory holding one of the supported significance files).
 pub fn resolve(input: &Path) -> Result<PathBuf, String> {
     if !input.exists() {
         return Err(format!("{}: no such file or directory", input.display()));
@@ -48,7 +47,7 @@ pub fn resolve(input: &Path) -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "{}: found no Significance_datacards.txt (a CascadesCombine run), significance_full.json or SIGNIFICANCE.md here",
+        "{}: found no Significance_datacards.txt, significance_full.json or SIGNIFICANCE.md here",
         input.display()
     ))
 }
@@ -111,7 +110,7 @@ fn z_of(v: &Value) -> Option<f64> {
     }
 }
 
-/// combine-fit's `{signal: {significance, q0, best_r}}` or cascades_yields' `{combination: {run: {signal: {..}}}}`.
+/// Single-set `{signal: {significance, q0, best_r}}` or multi-set `{combination: {run: {signal: {..}}}}` JSON.
 pub fn from_json(text: &str) -> Result<Vec<Set>, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
     let top = v.as_object().ok_or("expected a JSON object")?;
@@ -141,7 +140,7 @@ pub fn from_json(text: &str) -> Result<Vec<Set>, String> {
     Ok(sets)
 }
 
-/// The `| Combination | Run | <signal> ... |` table of cascades_yields' SIGNIFICANCE.md.
+/// Markdown table with header `| Combination | Run | <signal> ... |`.
 pub fn from_markdown(text: &str) -> Result<Vec<Set>, String> {
     let cells = |l: &str| -> Vec<String> {
         let l = l.trim().trim_start_matches('|').trim_end_matches('|');
@@ -175,10 +174,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn framework_text() {
-        let s = from_text("SMS_TChiWZ_SMS_30000_25000 0.5185869755086171\n\nbad line\nX nan_or_text\nY 1.5e-2junk\n");
+    fn plain_text_input() {
+        let s = from_text("sig_m300_m250 0.5185869755086171\n\nbad line\nX nan_or_text\nY 1.5e-2junk\n");
         assert_eq!(s.points.len(), 2);
-        assert_eq!(s.points[0].signal, "SMS_TChiWZ_SMS_30000_25000");
+        assert_eq!(s.points[0].signal, "sig_m300_m250");
         assert!((s.points[0].z - 0.5185869755086171).abs() < 1e-15);
         assert!((s.points[1].z - 0.015).abs() < 1e-15);
         let many: String = (0..25).map(|i| format!("S{i} {i}\n")).collect();
@@ -186,12 +185,12 @@ mod tests {
     }
 
     #[test]
-    fn combine_fit_and_cascades_yields_json() {
-        let card = r#"{"TChiWZ_300_250": {"significance": 0.94, "q0": 0.886, "best_r": 1.0}, "Cascades_180": {"significance": 4.08, "q0": 16.6, "best_r": 1.0}}"#;
+    fn single_and_multi_set_json() {
+        let card = r#"{"sig_300_250": {"significance": 0.94, "q0": 0.886, "best_r": 1.0}, "sig_180": {"significance": 4.08, "q0": 16.6, "best_r": 1.0}}"#;
         let s = from_json(card).unwrap();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].points.len(), 2);
-        let full = r#"{"All regions": {"Run2": {"TChiWZ_300_250": {"significance": 0.94, "q0": 0.88, "best_r": 1.0}}, "Run3": {"Cascades_180": {"significance": 4.08, "q0": 16.6, "best_r": 1.0}}}, "2L0SJ": {"Run2": {}}}"#;
+        let full = r#"{"All regions": {"Run2": {"sig_300_250": {"significance": 0.94, "q0": 0.88, "best_r": 1.0}}, "Run3": {"sig_180": {"significance": 4.08, "q0": 16.6, "best_r": 1.0}}}, "2L0SJ": {"Run2": {}}}"#;
         let s = from_json(full).unwrap();
         let names: Vec<&str> = s.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"All regions Run2") && names.contains(&"All regions Run3") && names.contains(&"2L0SJ Run2"));
@@ -199,12 +198,12 @@ mod tests {
     }
 
     #[test]
-    fn cascades_yields_markdown() {
-        let md = "# title\n\ntext\n\n| Combination | Run | Slep Snu 180 | TChiWZ 300/250 |\n|---|---|---|---|\n| All regions | Run2 | — | 0.941 |\n| All regions | Run3 | 4.080 | 2.116 |\n\nmore text\n";
+    fn markdown_table_input() {
+        let md = "# title\n\ntext\n\n| Combination | Run | Signal A (180) | Signal B (300/250) |\n|---|---|---|---|\n| All regions | Run2 | — | 0.941 |\n| All regions | Run3 | 4.080 | 2.116 |\n\nmore text\n";
         let s = from_markdown(md).unwrap();
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].name, "All regions Run2");
-        assert_eq!(s[0].points, vec![Point { signal: "TChiWZ 300/250".into(), z: 0.941, label: Some("TChiWZ 300/250".into()) }]);
+        assert_eq!(s[0].points, vec![Point { signal: "Signal B (300/250)".into(), z: 0.941, label: Some("Signal B (300/250)".into()) }]);
         assert_eq!(s[1].points.len(), 2);
         assert!(from_markdown("| a | b |\n").is_err());
     }

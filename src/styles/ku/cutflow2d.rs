@@ -1,5 +1,4 @@
-//! The 2D yield tables of CascadesCombine's `PlotYields.x` (60032a6), as ROOT 6.30 draws a `TH2D` with option
-//! `COLZ`.
+//! 2D yield and metric tables (drawn as a ROOT-style `TH2D` with `COLZ` + `TEXT` formatting).
 //!
 //! - a 1200x700 canvas, margins left and right 0.13, bottom 0.17, top 0.06, grid in x and y;
 //! - one cell per (bin, process), coloured with the kBird palette in 20 levels, logarithmic for the yield, raw and
@@ -12,7 +11,7 @@
 //!   process titles along y;
 //! - the palette on the right with the table's title, and "#bf{CMS} Preliminary" at (0.13, 0.947).
 
-use crate::cutflow::{Kind, Mode, Table};
+use crate::cutflow::{Mode, Table};
 use crate::render::axis::{self, format_g, Side, VerticalAxis};
 use crate::render::{palette, zaxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
@@ -233,7 +232,10 @@ pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
         z_title_offset: 1.03,
     };
     let mut c = paint(&look, t)?;
-    Latex::new("#bf{CMS} Preliminary", pix(left_px), pix((1.0 - 0.947) * H), 0.04, 42, 11).draw(&mut c, &look.pad());
+    let exp_lbl = ku.exp_label.as_deref().unwrap_or("#bf{CMS} Preliminary");
+    if !exp_lbl.is_empty() {
+        Latex::new(exp_lbl, pix(left_px), pix((1.0 - 0.947) * H), 0.04, 42, 11).draw(&mut c, &look.pad());
+    }
     Ok(c)
 }
 
@@ -276,20 +278,32 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
         }
     }
 
-    // ---- y axis: process titles, then ticks and grid lines at the row edges
+    // ---- y axis: process titles (summary rows bold), then ticks and grid lines at the row edges
     c.line(x0, bottom, x0, top, &black);
+    let styled_y: Vec<String> = look
+        .y_labels
+        .iter()
+        .zip(&t.rows)
+        .map(|(l, r)| {
+            if r.kind.is_summary() && !l.starts_with("#bf{") {
+                format!("#bf{{{l}}}")
+            } else {
+                l.clone()
+            }
+        })
+        .collect();
     let y_gap = 3.0 * 0.005 * (x1 - x0).min(metric_w);
     let y_max_w = (x0 - y_gap - 4.0).max(20.0);
     let ysize = fit_text_size(
         &pad,
-        look.y_labels.iter().map(String::as_str),
+        styled_y.iter().map(String::as_str),
         look.y_label_size * 0.66666,
         42,
         32,
         y_max_w,
         0.90 * row_px,
     );
-    for (i, label) in look.y_labels.iter().enumerate() {
+    for (i, label) in styled_y.iter().enumerate() {
         let x = x0 - y_gap;
         Latex::new(label, pix(x), pix(uy(i as f64 + 1.0)), ysize, 42, 32).draw(&mut c, &pad);
     }
@@ -327,7 +341,7 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
         0.80 * row_px,
     );
     for (iy, (row, texts)) in t.rows.iter().zip(&formatted).enumerate() {
-        let masked = t.mode == Mode::Zbi && row.kind == Kind::Total;
+        let masked = t.mode == Mode::Zbi && row.kind.is_summary();
         let (below, above) = (iy as f64 + 0.5, iy as f64 + 1.5);
         for (ix, text) in texts.iter().enumerate() {
             let (left, right) = (ix as f64 + 0.5, ix as f64 + 1.5);
@@ -337,6 +351,24 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
             let ink = if masked { Color::BLACK } else { Color::RED };
             let (x, y) = (pix(ux(ix as f64 + 1.0)), pix(uy(iy as f64 + 1.0)));
             Latex::new(text, x, y, size, 42, 22).color(ink).draw(&mut c, &pad);
+        }
+    }
+    // Thick horizontal dividers around every summary row (Total Bkg and custom --sum-row entries),
+    // mirroring the thick vertical Sum-column rule so totals stand out immediately.
+    let divider = Stroke::solid(Color::BLACK, 2.5 * c.line_unit());
+    for (iy, row) in t.rows.iter().enumerate() {
+        if !row.kind.is_summary() {
+            continue;
+        }
+        // Top edge of row iy (separating it from the rows above it)
+        if iy + 1 < ny {
+            let y_top = uy(iy as f64 + 1.5);
+            c.line(x0, y_top, x1, y_top, &divider);
+        }
+        // Bottom edge of row iy (separating it from rows below it, e.g. signals or the next group)
+        if iy > 0 {
+            let y_bot = uy(iy as f64 + 0.5);
+            c.line(x0, y_bot, x1, y_bot, &divider);
         }
     }
     Ok(c)
@@ -428,6 +460,7 @@ fn paint_palette(c: &mut Canvas, pad: &Pad, t: &Table, (w, h): (f64, f64), x: (f
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cutflow::Kind;
     use crate::cutflow::Row;
 
     #[test]

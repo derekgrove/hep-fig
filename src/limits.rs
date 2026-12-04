@@ -1,11 +1,10 @@
 //! Expected and observed upper limits on the signal strength r per signal mass point, from CombineHarvester's
-//! CollectLimits JSON (as CascadesCombine's launchCollectLimits.sh writes `datacards_Limits.json`) or combine-fit's
-//! `combine-fit limits --json`.
+//! CollectLimits JSON (`datacards_Limits.json`) or combine-fit's `combine-fit limits --json`.
 //!
-//! - CollectLimits: `{"<MP*10000 + MC>.0": {"exp-2": r, "exp-1": r, "exp0": r, "exp+1": r, "exp+2": r, "obs": r}}`,
-//!   the key the mass encoding of CascadesCombine's `-m` (parent mass x 10000 + LSP mass, in GeV);
-//! - combine-fit: the same values keyed by signal name, `SMS_TChiWZ_SMS_<MP>_<MC>` (masses x 100 when the parent's is
-//!   10000 or more, as CascadesCombine's names carry them), or by the CollectLimits key.
+//! - CollectLimits: `{"<M1*10000 + M2>.0": {"exp-2": r, "exp-1": r, "exp0": r, "exp+1": r, "exp+2": r, "obs": r}}`,
+//!   encoding `(m1, m2)` in GeV as `m1 * 10000 + m2`;
+//! - combine-fit: the same values keyed by signal name `<prefix>_<M1>_<M2>` (masses divided by 100 when `M1 >= 10000`,
+//!   with `p` allowed as decimal separator, e.g. `sig_300_292p5`), or by the CollectLimits numeric key.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +15,7 @@ use serde_json::Value;
 pub struct Point {
     /// The key as written in the file.
     pub key: String,
-    /// Parent and LSP masses in GeV, whole numbers as PlotLimitJSON.C keeps them.
+    /// Parent and daughter masses in GeV, whole numbers.
     pub mp: i64,
     pub mc: i64,
     pub exp0: Option<f64>,
@@ -40,9 +39,8 @@ fn mass(s: &str) -> Option<f64> {
     (digits(int) && digits(frac)).then(|| format!("{int}.{frac}").parse().ok())?
 }
 
-/// The parent and LSP masses (GeV) of a key: a CollectLimits key (`3000180.0` -> 300, 180) or a signal name ending
-/// in `_<MP>_<MC>`, `p` for a decimal point (`TChiWZ_300_292p5`; divided by 100 when MP is 10000 or more), as
-/// combine-fit's `masses()` decodes them.
+/// The parent and daughter masses (GeV) of a key: a CollectLimits key (`3000180.0` -> 300, 180) or a signal name
+/// ending in `_<M1>_<M2>`, `p` for a decimal point (`sig_300_292p5`; divided by 100 when M1 is 10000 or more).
 pub fn masses(name: &str) -> Result<(f64, f64), String> {
     let mut parts = name.rsplitn(3, '_');
     if let (Some(b), Some(a)) = (parts.next(), parts.next()) {
@@ -86,7 +84,7 @@ pub fn load(path: &Path) -> Result<Limits, String> {
     parse(&text, name).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The limits file behind an input path: the file itself, or a CascadesCombine run directory's
+/// The limits file behind an input path: the file itself, or a run directory's
 /// `datacards_Limits.json` (or `datacards/datacards_Limits.json`).
 pub fn resolve(input: &Path) -> Result<PathBuf, String> {
     if input.is_file() {
@@ -111,15 +109,15 @@ mod tests {
     fn mass_keys() {
         assert_eq!(masses("3000180.0").unwrap(), (300.0, 180.0));
         assert_eq!(masses("1000097.0").unwrap(), (100.0, 97.0));
-        assert_eq!(masses("SMS_TChiWZ_SMS_10000_9700").unwrap(), (100.0, 97.0));
-        assert_eq!(masses("SMS_TChiWZ_Run2_SMS_50000_45000").unwrap(), (500.0, 450.0));
-        assert_eq!(masses("TChiWZ_300_290").unwrap(), (300.0, 290.0));
-        assert_eq!(masses("TChiWZ_300_292p5").unwrap(), (300.0, 292.5));
-        assert_eq!(masses("TChiWZ_300_299p25").unwrap(), (300.0, 299.25));
-        assert_eq!(masses("TChiWZ_112p5_100").unwrap(), (112.5, 100.0));
-        assert!(masses("TChiWZ_300_p5").is_err());
-        assert!(masses("TChiWZ_300_29p").is_err());
-        assert!(masses("TChiWZ_300_2p9p5").is_err());
+        assert_eq!(masses("sig_model_10000_9700").unwrap(), (100.0, 97.0));
+        assert_eq!(masses("sig_Run2_50000_45000").unwrap(), (500.0, 450.0));
+        assert_eq!(masses("sig_300_290").unwrap(), (300.0, 290.0));
+        assert_eq!(masses("sig_300_292p5").unwrap(), (300.0, 292.5));
+        assert_eq!(masses("sig_300_299p25").unwrap(), (300.0, 299.25));
+        assert_eq!(masses("sig_112p5_100").unwrap(), (112.5, 100.0));
+        assert!(masses("sig_300_p5").is_err());
+        assert!(masses("sig_300_29p").is_err());
+        assert!(masses("sig_300_2p9p5").is_err());
         assert!(masses("nothing").is_err());
     }
 
@@ -132,7 +130,7 @@ mod tests {
         assert_eq!((l.points[0].mp, l.points[0].mc), (300, 180));
         assert_eq!(l.points[0].exp_up, Some(12.1));
         assert_eq!(l.points[1].obs, None);
-        let combine_fit = r#"{"SMS_TChiWZ_SMS_10000_9700": {"exp-2": 0.27, "exp-1": 0.38, "exp0": 0.55, "exp+1": 0.77,
+        let combine_fit = r#"{"sig_model_10000_9700": {"exp-2": 0.27, "exp-1": 0.38, "exp0": 0.55, "exp+1": 0.77,
                           "exp+2": 1.1, "obs": 0.60}}"#;
         let l = parse(combine_fit, "x").unwrap();
         assert_eq!((l.points[0].mp, l.points[0].mc), (100, 97));

@@ -110,9 +110,10 @@ fn every_bin_of_a_channel_of_a_fit_diagnostics_file() {
     // what a stack of them draws: every bin a column, nothing of the channel left out
     let stack = hep_fig::stack::build(fit, &shapes.channels, &[]);
     assert_eq!(stack.channels, shapes.channels);
-    let series = |name: &str| stack.backgrounds.iter().find(|s| s.name == name).unwrap().values.clone();
-    assert_eq!(series("bkg"), [50.0, 40.0, 30.0, 20.0, 4.0, 12.5, 8.0, 5.0]);
-    assert_eq!(series("sig"), [3.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let bkg_series = |name: &str| stack.backgrounds.iter().find(|s| s.name == name).unwrap().values.clone();
+    let sig_series = |name: &str| stack.signals.iter().find(|s| s.name == name).unwrap().values.clone();
+    assert_eq!(bkg_series("bkg"), [50.0, 40.0, 30.0, 20.0, 4.0, 12.5, 8.0, 5.0]);
+    assert_eq!(sig_series("sig"), [3.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     assert_eq!(stack.data.unwrap().values, [54.0, 42.0, 33.0, 22.0, 3.0, 7.0, 9.0, 4.0]);
 }
 

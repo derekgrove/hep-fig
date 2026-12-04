@@ -635,7 +635,7 @@ fn refusals_t6() {
 fn signals_and_fit_change_nothing() {
     let plain = render(basic(), "fit_b").1.unwrap().svg();
     let mut with_signal = basic();
-    with_signal.signals.push(series("SMS_TChiWZ_300_250", &[1e4, 0.001, 3.0], &[1.0, 1.0, 1.0]));
+    with_signal.signals.push(series("sig_m300_m250", &[1e4, 0.001, 3.0], &[1.0, 1.0, 1.0]));
     assert_eq!(render(with_signal, "fit_b").1.unwrap().svg(), plain);
     assert_eq!(render(basic(), "prefit").1.unwrap().svg(), plain);
 }

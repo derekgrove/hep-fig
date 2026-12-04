@@ -313,46 +313,59 @@ impl Canvas {
         usvg::Tree::from_str(&self.svg(), &options).map_err(|e| e.to_string())
     }
 
+    /// Render this single canvas to PDF bytes.
+    pub fn to_pdf(&self) -> Result<Vec<u8>, String> {
+        let tree = self.tree()?;
+        svg2pdf::to_pdf(
+            &tree,
+            svg2pdf::ConversionOptions::default(),
+            svg2pdf::PageOptions { dpi: (72.0 / self.pt_per_px) as f32 },
+        )
+        .map_err(|e| format!("{e:?}"))
+    }
+
+    /// Render this single canvas to PNG bytes at `dpi` pixels per inch of the page.
+    pub fn to_png(&self, dpi: f64) -> Result<Vec<u8>, String> {
+        let tree = self.tree()?;
+        let scale = (self.pt_per_px * dpi / 72.0) as f32;
+        let size = tree.size().to_int_size().scale_by(scale).ok_or("the figure has no area")?;
+        let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the figure has no area")?;
+        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+        pixmap.encode_png().map_err(|e| e.to_string())
+    }
+
+    /// Render this single canvas to a self-contained SVG string with glyphs converted to paths
+    /// using the embedded fonts (identical across all SVG viewers and browsers).
+    pub fn to_svg_outlined(&self) -> Result<String, String> {
+        let tree = self.tree()?;
+        let options = usvg::WriteOptions {
+            indent: usvg::Indent::None,
+            attributes_indent: usvg::Indent::None,
+            coordinates_precision: 3,
+            ..usvg::WriteOptions::default()
+        };
+        // The page size in points (so viewers show it at the PDF's size), with a viewBox
+        // mapping the pixel coordinates onto that page.
+        let s = tree.to_string(&options);
+        let size = tree.size();
+        let header = svg_header(size.width() as f64, size.height() as f64, self.page);
+        let end = s.find('>').ok_or("usvg wrote no SVG element")?;
+        let keep: String = s[..end]
+            .split(' ')
+            .skip(1)
+            .filter(|a| !a.starts_with("width=") && !a.starts_with("height=") && !a.starts_with("viewBox="))
+            .map(|a| format!(" {a}"))
+            .collect();
+        Ok(format!("{header}{keep}{}", &s[end..]))
+    }
+
     /// Save as PDF, PNG (`dpi` pixels per inch of the page) or SVG, by the file extension.
     pub fn save(&self, path: &Path, dpi: f64) -> Result<(), String> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        let tree = self.tree()?;
         let bytes = match ext.as_str() {
-            "pdf" => svg2pdf::to_pdf(
-                &tree,
-                svg2pdf::ConversionOptions::default(),
-                svg2pdf::PageOptions { dpi: (72.0 / self.pt_per_px) as f32 },
-            )
-            .map_err(|e| format!("{e:?}"))?,
-            "png" => {
-                let scale = (self.pt_per_px * dpi / 72.0) as f32;
-                let size = tree.size().to_int_size().scale_by(scale).ok_or("the figure has no area")?;
-                let mut pixmap =
-                    tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the figure has no area")?;
-                resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-                pixmap.encode_png().map_err(|e| e.to_string())?
-            }
-            "svg" => {
-                let options = usvg::WriteOptions {
-                    indent: usvg::Indent::None,
-                    attributes_indent: usvg::Indent::None,
-                    coordinates_precision: 3,
-                    ..usvg::WriteOptions::default()
-                };
-                // The page size in points (so viewers show it at the PDF's size), with a viewBox
-                // mapping the pixel coordinates onto that page.
-                let s = tree.to_string(&options);
-                let size = tree.size();
-                let header = svg_header(size.width() as f64, size.height() as f64, self.page);
-                let end = s.find('>').ok_or("usvg wrote no SVG element")?;
-                let keep: String = s[..end]
-                    .split(' ')
-                    .skip(1)
-                    .filter(|a| !a.starts_with("width=") && !a.starts_with("height=") && !a.starts_with("viewBox="))
-                    .map(|a| format!(" {a}"))
-                    .collect();
-                format!("{header}{keep}{}", &s[end..]).into_bytes()
-            }
+            "pdf" => self.to_pdf()?,
+            "png" => self.to_png(dpi)?,
+            "svg" => self.to_svg_outlined()?.into_bytes(),
             other => {
                 return Err(format!(
                     "{}: unknown figure format '{other}'; use .pdf, .png or .svg",
@@ -362,6 +375,45 @@ impl Canvas {
         };
         write(path, &bytes)
     }
+}
+
+/// Render one or more canvases as a single (possibly multi-page) PDF in memory.
+pub fn pages_to_pdf(pages: &[Canvas]) -> Result<Vec<u8>, String> {
+    if pages.is_empty() {
+        return Err("no pages to encode".into());
+    }
+    if pages.len() == 1 {
+        return pages[0].to_pdf();
+    }
+    use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
+    let mut alloc = Ref::new(1);
+    let catalog = alloc.bump();
+    let tree_ref = alloc.bump();
+    let page_refs: Vec<(Ref, Ref)> = pages.iter().map(|_| (alloc.bump(), alloc.bump())).collect();
+    let mut pdf = Pdf::new();
+    pdf.catalog(catalog).pages(tree_ref);
+    pdf.pages(tree_ref).kids(page_refs.iter().map(|p| p.0)).count(pages.len() as i32);
+    for (canvas, &(page_ref, content_ref)) in pages.iter().zip(&page_refs) {
+        let tree = canvas.tree()?;
+        let (chunk, svg_ref) =
+            svg2pdf::to_chunk(&tree, svg2pdf::ConversionOptions::default()).map_err(|e| format!("{e:?}"))?;
+        let mut map = std::collections::HashMap::new();
+        let chunk = chunk.renumber(|old| *map.entry(old).or_insert_with(|| alloc.bump()));
+        let svg_ref = map[&svg_ref];
+        // the page in points; the SVG (pixels) scaled onto it
+        let (w, h) = (tree.size().width() as f64 * canvas.pt_per_px, tree.size().height() as f64 * canvas.pt_per_px);
+        let mut page = pdf.page(page_ref);
+        page.media_box(Rect::new(0.0, 0.0, w as f32, h as f32));
+        page.parent(tree_ref);
+        page.contents(content_ref);
+        page.resources().x_objects().pair(Name(b"S1"), svg_ref);
+        page.finish();
+        let mut content = Content::new();
+        content.transform([w as f32, 0.0, 0.0, h as f32, 0.0, 0.0]).x_object(Name(b"S1"));
+        pdf.stream(content_ref, &content.finish());
+        pdf.extend(&chunk);
+    }
+    Ok(pdf.finish())
 }
 
 /// Create the parent directory and write the file.
@@ -391,34 +443,7 @@ pub fn save_pages(pages: &[Canvas], path: &Path, dpi: f64) -> Result<Vec<std::pa
         }
         return Ok(out);
     }
-    use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
-    let mut alloc = Ref::new(1);
-    let catalog = alloc.bump();
-    let tree_ref = alloc.bump();
-    let page_refs: Vec<(Ref, Ref)> = pages.iter().map(|_| (alloc.bump(), alloc.bump())).collect();
-    let mut pdf = Pdf::new();
-    pdf.catalog(catalog).pages(tree_ref);
-    pdf.pages(tree_ref).kids(page_refs.iter().map(|p| p.0)).count(pages.len() as i32);
-    for (canvas, &(page_ref, content_ref)) in pages.iter().zip(&page_refs) {
-        let tree = canvas.tree()?;
-        let (chunk, svg_ref) = svg2pdf::to_chunk(&tree, svg2pdf::ConversionOptions::default()).map_err(|e| format!("{e:?}"))?;
-        let mut map = std::collections::HashMap::new();
-        let chunk = chunk.renumber(|old| *map.entry(old).or_insert_with(|| alloc.bump()));
-        let svg_ref = map[&svg_ref];
-        // the page in points; the SVG (pixels) scaled onto it
-        let (w, h) = (tree.size().width() as f64 * canvas.pt_per_px, tree.size().height() as f64 * canvas.pt_per_px);
-        let mut page = pdf.page(page_ref);
-        page.media_box(Rect::new(0.0, 0.0, w as f32, h as f32));
-        page.parent(tree_ref);
-        page.contents(content_ref);
-        page.resources().x_objects().pair(Name(b"S1"), svg_ref);
-        page.finish();
-        let mut content = Content::new();
-        content.transform([w as f32, 0.0, 0.0, h as f32, 0.0, 0.0]).x_object(Name(b"S1"));
-        pdf.stream(content_ref, &content.finish());
-        pdf.extend(&chunk);
-    }
-    write(path, &pdf.finish())?;
+    write(path, &pages_to_pdf(pages)?)?;
     Ok(vec![path.to_path_buf()])
 }
 

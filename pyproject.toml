@@ -1,0 +1,68 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "hep-fig"
+dynamic = ["version"]
+description = "Analysis-agnostic, cross-experiment (CMS, ATLAS, LHCb, ALICE, DUNE) publication figures for HEP workflows, without ROOT"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT AND OFL-1.1 AND LPPL-1.3c+ AND APAFML"
+license-files = [
+    "LICENSE",
+    "NOTICE",
+    "assets/fonts/GUST-FONT-LICENSE.txt",
+    "assets/fonts/LPPL-1.3c.txt",
+    "assets/fonts/LICENSE_LIBERATION",
+    "assets/metrics/readme.txt",
+]
+authors = [{ name = "Derek Grove", email = "derek.william.grove@cern.ch" }]
+keywords = [
+    "hep",
+    "physics",
+    "plotting",
+    "root",
+    "combine",
+    "cms",
+    "atlas",
+    "lhcb",
+    "alice",
+    "scientific-visualization",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Topic :: Scientific/Engineering :: Visualization",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://gitlab.cern.ch/dgrove/hep-fig"
+Repository = "https://gitlab.cern.ch/dgrove/hep-fig"
+Mirror = "https://github.com/derekgrove/hep-fig"
+Documentation = "https://gitlab.cern.ch/dgrove/hep-fig/-/blob/main/docs/figures.md"
+Issues = "https://gitlab.cern.ch/dgrove/hep-fig/-/issues"
+
+[project.scripts]
+hep-fig = "hep_fig._cli:main"
+
+[tool.maturin]
+python-source = "python"
+module-name = "hep_fig._native"
+features = ["python"]
+bindings = "pyo3"
+strip = true
+exclude = ["docs/examples/figures/", ".avatar/", ".github/"]

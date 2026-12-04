@@ -455,7 +455,7 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     };
     let header_y = pix(UPPER.y(0.94));
     let cms_x = pix(LEFT * W);
-    let cms_label = "#bf{CMS} Preliminary";
+    let cms_label = ku.exp_label.as_deref().unwrap_or("#bf{CMS} Preliminary");
     Latex::new(cms_label, cms_x, header_y, 0.06, 42, 11).draw(&mut c, &UPPER.text);
     let right_x = pix((1.0 - RIGHT) * W);
     let cms_end = cms_x + Latex::new(cms_label, 0.0, 0.0, 0.06, 42, 11).size(&UPPER.text).width;

@@ -1,0 +1,11 @@
+# Synthetic reference signal cross-section table (mass [GeV], cross section [fb])
+mass,xsec_fb
+200,500.0
+250,240.0
+300,115.0
+350,55.0
+400,26.5
+450,12.8
+500,6.2
+550,3.0
+600,1.45

@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUST: "1.91"
+  MATURIN: "1.15.0"
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install $RUST --profile minimal --component clippy && rustup default $RUST
+      - run: cargo clippy --lib --bins --locked -- -D warnings
+      - run: cargo test --all-targets --locked
+      - run: cargo test --doc --locked
+      - run: cargo package --locked --no-verify
+
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: pip install maturin==$MATURIN pytest
+      - run: maturin build --locked --out dist
+      - run: pip install --no-index --no-deps --find-links dist hep-fig
+      - run: pytest -v tests/python/test_hep_fig.py
+      - run: hep-fig --version && hep-fig schema

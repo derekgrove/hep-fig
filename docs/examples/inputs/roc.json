@@ -1,0 +1,39 @@
+{
+  "cms_label": "#bf{CMS} #it{Simulation}",
+  "lumi_label": "13 TeV",
+  "x_title": "Signal efficiency #varepsilon_{S}",
+  "y_title": "Background efficiency #varepsilon_{B}",
+  "log_y": true,
+  "y_range": [1e-4, 1.0],
+  "show_auc": true,
+  "show_random": true,
+  "legend_pos": "top-left",
+  "curves": [
+    {
+      "label": "Graph NN",
+      "color": "#3F90DA",
+      "style": "solid",
+      "sig_eff": [0.10, 0.25, 0.40, 0.55, 0.70, 0.80, 0.88, 0.90, 0.94, 0.98, 1.00],
+      "bkg_eff": [0.00018, 0.00055, 0.0014, 0.0036, 0.0095, 0.022, 0.055, 0.075, 0.14, 0.38, 1.00],
+      "working_points": [
+        {"label": "Tight",  "sig_eff": 0.55, "bkg_eff": 0.0036, "marker": 20},
+        {"label": "Medium", "sig_eff": 0.80, "bkg_eff": 0.022,  "marker": 21},
+        {"label": "Loose",  "sig_eff": 0.90, "bkg_eff": 0.075,  "marker": 22}
+      ]
+    },
+    {
+      "label": "Boosted Decision Tree",
+      "color": "#FFA90E",
+      "style": "dashed",
+      "sig_eff": [0.10, 0.25, 0.40, 0.55, 0.70, 0.80, 0.88, 0.94, 0.98, 1.00],
+      "bkg_eff": [0.00045, 0.0014, 0.0038, 0.0098, 0.025, 0.055, 0.12, 0.26, 0.54, 1.00]
+    },
+    {
+      "label": "Cut-based selection",
+      "color": "#BD1F01",
+      "style": "dotted",
+      "sig_eff": [0.10, 0.25, 0.40, 0.55, 0.70, 0.80, 0.88, 0.94, 0.98, 1.00],
+      "bkg_eff": [0.0022, 0.0068, 0.017, 0.039, 0.088, 0.16, 0.29, 0.49, 0.74, 1.00]
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "title": "Expected significance, 138 fb^{-1} (13 TeV)",
+  "series": [
+    ["Channel A", {
+      "sig_m200": 2.85,
+      "sig_m300": 2.30,
+      "sig_m400": 1.72,
+      "sig_m500": 1.18,
+      "sig_m600": 0.74
+    }],
+    ["Channel B", {
+      "sig_m200": 3.12,
+      "sig_m300": 2.58,
+      "sig_m400": 1.96,
+      "sig_m500": 1.41,
+      "sig_m600": 0.92
+    }],
+    ["Combined", {
+      "sig_m200": 4.28,
+      "sig_m300": 3.45,
+      "sig_m400": 2.61,
+      "sig_m500": 1.84,
+      "sig_m600": 1.19
+    }]
+  ],
+  "signals": ["sig_m200", "sig_m300", "sig_m400", "sig_m500", "sig_m600"],
+  "labels": {
+    "sig_m200": "m_{X} = 200 GeV",
+    "sig_m300": "m_{X} = 300 GeV",
+    "sig_m400": "m_{X} = 400 GeV",
+    "sig_m500": "m_{X} = 500 GeV",
+    "sig_m600": "m_{X} = 600 GeV"
+  }
+}

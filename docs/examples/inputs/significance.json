@@ -1,0 +1,8 @@
+{
+  "sig_m200": {"significance": 4.28, "q0": 18.32, "best_r": 1.0},
+  "sig_m300": {"significance": 3.45, "q0": 11.90, "best_r": 1.0},
+  "sig_m400": {"significance": 2.61, "q0": 6.81, "best_r": 1.0},
+  "sig_m500": {"significance": 1.84, "q0": 3.39, "best_r": 1.0},
+  "sig_m600": {"significance": 1.19, "q0": 1.42, "best_r": 1.0},
+  "sig_m750": {"significance": 0.64, "q0": 0.41, "best_r": 1.0}
+}

@@ -1,25 +1,15 @@
-//! The limit figures of CascadesCombine's `macro/PlotLimitJSON.C` (60032a6, ROOT 6.30) for TChiWZ without the
-//! observed contour, as `launchCollectLimits.sh` runs it: two canvases, `can_MC` (LSP mass against parent mass)
-//! and `can_dM` (mass splitting against parent mass).
+//! 2D mass-plane exclusion limit figures: two canvases, `can_MC` (daughter mass `m_2` against parent mass `m_1`) and
+//! `can_dM` (mass splitting `#Delta m = m_1 - m_2` against parent mass `m_1`).
 //!
-//! What the macro does, quirks included:
-//! - each plane is a TH2D of 1/r interpolated from the points as `TGraph2D::Interpolate` does (linear in Delaunay
-//!   triangles with ROOT's choice of diagonal in grid cells: [`crate::render::delaunay`], written clean-room), gaps
-//!   filled from the neighbouring bin to the right (then above), and inverted back to r; the `can_MC` plane stops
-//!   below the smallest mass splitting of the input;
-//! - the parent-mass axis starts at 0 with max(MP) + 2 bins up to max(MP) + 1 (`m_min_MP` is never set, so it stays
-//!   -1); the `can_MC` y axis has max(MP) + 1 - min(MC) bins from min(MC) + 1 to max(MC) + 1;
-//! - the colours are r x the TChiWZ cross section ([`super::xsec`], fb) on a log scale, palette kViridis, 20 levels;
-//!   `can_dM`'s colours come from the observed limits, its contours from the expected ones;
-//! - the contours are, row by row, the first bin from the left (then the last from the right, top down) where
-//!   r <= 1, drawn as smooth curves (`TGraph::Draw("C")`): expected solid (width 5), ±1σ dashed (width 4); colour
-//!   7043 (undefined in ROOT, so white) in `can_MC`, magenta in `can_dM`;
-//! - `can_MC` keeps the histogram title "h_exp_MC"; `can_dM` shows x 100-500, y 3-150 with a grid;
-//! - the axis titles are TMathText strings, which ROOT's PDF output draws with TLatex after turning `\` into `#`
-//!   (so `\~{\chi}` prints as "#~{" and a Symbol chi); the decay-chain texts (`DrawMathText`) do not appear in PDFs.
+//! - Each plane interpolates `1/r` over Delaunay triangles ([`crate::render::delaunay`]), fills boundary gaps from
+//!   the right and above, and inverts back to `r`; the `can_MC` plane stays below the smallest mass splitting of the
+//!   input (`docs/cleanroom/limits_contours.md`).
+//! - When a cross-section table (`--xsec FILE`) is supplied, filled bins are scaled to `r * sigma(m_1)` (fb);
+//!   otherwise the signal-strength upper limit `r` is plotted directly on a log kViridis scale (20 levels).
+//! - Expected and ±1σ exclusion contours (`r <= 1`) are drawn as smooth curves: solid for expected, dashed for ±1σ.
 
+use super::xsec::XsecTable;
 use super::Ku;
-use super::xsec;
 use crate::limits::{Limits, Point};
 use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
 use crate::render::colors;
@@ -29,7 +19,7 @@ use crate::render::hist;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::zaxis::{self, viridis, PaletteAxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
-use crate::styles::Figure;
+use crate::styles::{Figure, LimitsOptions};
 
 /// The drawn canvas of `TCanvas(700, 600)`.
 const W: f64 = 696.0;
@@ -91,9 +81,10 @@ struct Hist {
     c: Vec<Vec<f64>>,
 }
 
-/// The masses as the macro's Limit class keeps them.
+/// The mass-plane extremes over all input points.
 struct Plane<'a> {
     points: &'a [Point],
+    min_mp: i64,
     max_mp: i64,
     min_mc: i64,
     max_mc: i64,
@@ -111,6 +102,7 @@ impl<'a> Plane<'a> {
         };
         Plane {
             points,
+            min_mp: extreme(|p| p.mp, false),
             max_mp: extreme(|p| p.mp, true),
             min_mc: extreme(|p| p.mc, false),
             max_mc: extreme(|p| p.mc, true),
@@ -245,10 +237,10 @@ fn edges(h: &Hist, dm: bool) -> Vec<(f64, f64)> {
     out
 }
 
-/// Turn r into a cross-section limit: every filled bin times the TChiWZ cross section at its parent mass.
-fn scale_by_xsec(h: &mut Hist) {
+/// Scale every filled bin by the user-supplied cross-section table at its parent mass.
+fn scale_by_xsec(h: &mut Hist, table: &XsecTable) {
     for (ix, column) in h.c.iter_mut().enumerate() {
-        let sigma = xsec::tchiwz(h.x.center(ix));
+        let sigma = table.at(h.x.center(ix));
         column.iter_mut().filter(|v| **v > 0.0).for_each(|v| *v *= sigma);
     }
 }
@@ -426,31 +418,6 @@ fn paint_contours(c: &mut Canvas, f: &Frame, lines: &[(Vec<(f64, f64)>, Stroke)]
     }
 }
 
-/// `THistPainter::PaintTitle` with the Modern style: the histogram title centred at the top, in a hollow box sized
-/// to the text.
-fn paint_title(c: &mut Canvas, text: &Pad, title: &str) {
-    if title.is_empty() {
-        return;
-    }
-    // PaintTitle measures with a bare TLatex (gStyle's text font, 62); the pave draws in the title font (42)
-    let size = |s: f64, font: u16| Latex::new(title, 0.0, 0.0, s, font, 22).size(text);
-    // the Modern style's title font size, 0.05 (`SetTitleSize(0.05, "")`)
-    let mut ht = 1.1 * 0.05f32 as f64;
-    let fs = size(ht, 62);
-    ht = ht.max(1.2 * fs.height().trunc() / H);
-    let wt = (0.02 + fs.width.trunc() / W).min(0.7);
-    let (x1, x2) = (0.5 - wt / 2.0, 0.5 + wt / 2.0);
-    let (y1, y2) = (0.995 - ht, 0.995);
-    // TPaveText::PaintPrimitives: size 0.85 of the line's height, smaller if the text is wider than 92% of the box
-    let mut ts = 0.85 * (y2 - y1);
-    let longest = size(ts, 42).width.trunc() / W;
-    if longest > 0.92 * (x2 - x1) {
-        ts *= 0.92 * (x2 - x1) / longest;
-    }
-    let canvas = PadRect::canvas(W, H);
-    Latex::new(title, pix(canvas.x(0.5 * (x1 + x2))), pix(canvas.y(0.5 * (y1 + y2))), ts, 42, 22).draw(c, text);
-}
-
 fn ndc_latex(c: &mut Canvas, text: &Pad, s: &str, x: f64, y: f64, size: f64, align: u8) {
     let canvas = PadRect::canvas(W, H);
     Latex::new(s, pix(canvas.x(x)), pix(canvas.y(y)), size, 42, align).draw(c, text);
@@ -461,73 +428,109 @@ fn ndc_line(c: &mut Canvas, x1: f64, y1: f64, x2: f64, y2: f64, s: &Stroke) {
     c.line(canvas.x(x1), canvas.y(y1), canvas.x(x2), canvas.y(y2), s);
 }
 
-pub(super) fn draw(_ku: &Ku, limits: &Limits) -> Result<Vec<Figure>, String> {
+fn draw_contour_key(c: &mut Canvas, text: &Pad, x: f64, y: f64, solid_color: Color, band_color: Color) {
+    let canvas = PadRect::canvas(W, H);
+    let box_x = canvas.x(x - 0.012);
+    let box_y = canvas.y(y + 0.032);
+    let box_w = canvas.x(x + 0.255) - box_x;
+    let box_h = canvas.y(y - 0.032) - box_y;
+    let border = Stroke::solid(Color(0.75, 0.75, 0.75), c.line_unit());
+    c.rect(box_x, box_y, box_w, box_h, Some(Color::WHITE), Some(&border));
+    ndc_latex(c, text, "expected #pm 1 #sigma", x + 0.05, y, 0.035, 12);
+    ndc_line(c, x, y, x + 0.04, y, &stroke(solid_color, 2.5, 1));
+    ndc_line(c, x, y + 0.012, x + 0.04, y + 0.012, &stroke(band_color, 2.0, 3));
+    ndc_line(c, x, y - 0.012, x + 0.04, y - 0.012, &stroke(band_color, 2.0, 3));
+}
+
+fn data_x_range(h: &Hist, plane: &Plane) -> (usize, usize) {
+    if plane.min_mp >= 0 && plane.min_mp < plane.max_mp {
+        let (a, b) = h.x.zoom(plane.min_mp as f64, plane.max_mp as f64);
+        (a.max(1), b.min(h.x.n))
+    } else {
+        (1, h.x.n)
+    }
+}
+
+pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result<Vec<Figure>, String> {
+    let xsec = match &options.xsec {
+        Some(path) => Some(XsecTable::load(path)?),
+        None => None,
+    };
     let plane = Plane::new(&limits.points);
     let text = PadRect::canvas(W, H).text();
-    let white = colors::root(colors::K_WHITE).unwrap_or(Color::WHITE);
     let magenta = colors::root(colors::K_MAGENTA).unwrap_or(Color::BLACK);
     let magenta1 = colors::root(colors::K_MAGENTA + 1).unwrap_or(Color::BLACK);
+    let xtitle = options.x_title.as_deref().unwrap_or("m_{1} [GeV]");
+    let ytitle = options.y_title.as_deref().unwrap_or("m_{2} [GeV]");
+    let dmtitle = options.dm_title.as_deref().unwrap_or("#Delta m [GeV]");
+    let default_z = if xsec.is_some() {
+        "95% CL cross-section upper limit [fb]"
+    } else {
+        "95% CL upper limit on r"
+    };
+    let ztitle = options.z_title.as_deref().unwrap_or(default_z);
+    let cms = options.cms_label.as_deref().unwrap_or("#bf{CMS} #it{Preliminary}");
+    let lumi = options.lumi_label.as_deref();
 
-    // ---- MC vs MP
+    // ---- m2 vs m1 (can_MC)
     let mut h = plane.hist(Kind::Exp, false);
-    scale_by_xsec(&mut h);
+    if let Some(table) = &xsec {
+        scale_by_xsec(&mut h, table);
+    }
     let view = View {
         hist: &h,
-        xr: (1, h.x.n),
+        xr: data_x_range(&h, &plane),
         yr: (1, h.y.n),
-        xtitle: "m_{\\~{\\chi}^{\\pm}_{1}} [GeV]",
-        ytitle: "m_{\\~{\\chi}^{0}_{1}} [GeV]",
-        ztitle: "95% C.L. cross-section U.L. [fb]",
-        grid: false,
+        xtitle,
+        ytitle,
+        ztitle,
+        grid: true,
         mc: true,
     };
     let (mut c, f) = paint_hist(&view);
-    ndc_latex(&mut c, &text, "138 fb^{-1} (13 TeV)", 0.8, 0.95, 0.04, 31);
-    ndc_latex(&mut c, &text, "#bf{#it{CMS}} work-in-progress", 0.16, 0.95, 0.04, 11);
-    // colour 7043 is not defined: ROOT's PDF writes white
+    ndc_latex(&mut c, &text, cms, 0.15, 0.95, 0.04, 11);
+    if let Some(l) = lumi {
+        ndc_latex(&mut c, &text, l, 0.80, 0.95, 0.04, 31);
+    }
     let lines = vec![
-        (plane.contour(Kind::Exp, false), stroke(white, 5.0, 1)),
-        (plane.contour(Kind::Up, false), stroke(white, 4.0, 7)),
-        (plane.contour(Kind::Down, false), stroke(white, 4.0, 7)),
+        (plane.contour(Kind::Exp, false), stroke(magenta, 5.0, 1)),
+        (plane.contour(Kind::Up, false), stroke(magenta1, 4.0, 7)),
+        (plane.contour(Kind::Down, false), stroke(magenta1, 4.0, 7)),
     ];
     paint_contours(&mut c, &f, &lines);
-    ndc_latex(&mut c, &text, "expected #pm 1 #sigma", 0.23, 0.83, 0.035, 12);
-    ndc_line(&mut c, 0.18, 0.83, 0.22, 0.83, &stroke(white, 2.0, 1));
-    ndc_line(&mut c, 0.18, 0.842, 0.22, 0.842, &stroke(white, 2.0, 3));
-    ndc_line(&mut c, 0.18, 0.818, 0.22, 0.818, &stroke(white, 2.0, 3));
-    paint_title(&mut c, &text, "h_exp_MC");
+    draw_contour_key(&mut c, &text, 0.18, 0.85, magenta, magenta1);
     let can_mc = c;
 
-    // ---- dM vs MP: colours from the observed limits, contours from the expected ones
-    let mut h = plane.hist(Kind::Obs, true);
-    scale_by_xsec(&mut h);
+    // ---- dM vs m1 (can_dM): colours from observed limits when present, else expected; contours from expected
+    let has_obs = limits.points.iter().any(|p| p.obs.is_some());
+    let mut h = plane.hist(if has_obs { Kind::Obs } else { Kind::Exp }, true);
+    if let Some(table) = &xsec {
+        scale_by_xsec(&mut h, table);
+    }
     let view = View {
         hist: &h,
-        xr: h.x.zoom(100.0, 500.0),
-        yr: h.y.zoom(3.0, 150.0),
-        xtitle: "m_{( \\~{\\chi}^{\\pm}_{1}, \\~{\\chi}^{0}_{2})} [GeV]",
-        ytitle: "\\Delta m(\\~{\\chi}^{\\pm}_{1}, \\~{\\chi}^{0}_{1}) [GeV]",
-        ztitle: "95% CL upper limit [fb]",
+        xr: data_x_range(&h, &plane),
+        yr: (1, h.y.n),
+        xtitle,
+        ytitle: dmtitle,
+        ztitle,
         grid: true,
         mc: false,
     };
     let (mut c, f) = paint_hist(&view);
-    ndc_latex(&mut c, &text, "#bf{CMS} #it{Preliminary}", 0.16, 0.95, 0.04, 11);
+    ndc_latex(&mut c, &text, cms, 0.15, 0.95, 0.04, 11);
+    if let Some(l) = lumi {
+        ndc_latex(&mut c, &text, l, 0.80, 0.95, 0.04, 31);
+    }
     let lines = vec![
         (plane.contour(Kind::Exp, true), stroke(magenta, 5.0, 1)),
         (plane.contour(Kind::Up, true), stroke(magenta1, 4.0, 7)),
         (plane.contour(Kind::Down, true), stroke(magenta1, 4.0, 7)),
     ];
     paint_contours(&mut c, &f, &lines);
-    // the key: a solid line for the expected contour with dotted ones just above and below it for ±1σ
-    ndc_latex(&mut c, &text, "expected #pm 1 #sigma", 0.23, 0.25, 0.035, 12);
-    ndc_line(&mut c, 0.18, 0.25, 0.22, 0.25, &stroke(magenta, 2.0, 1));
-    for y in [0.262, 0.238] {
-        ndc_line(&mut c, 0.18, y, 0.22, y, &stroke(magenta1, 2.0, 3));
-    }
+    draw_contour_key(&mut c, &text, 0.18, 0.85, magenta, magenta1);
     let can_dm = c;
 
-    // the macro's names, <file>_can_MC and <file>_can_dM (no dots: the output extension is appended)
     let stem = limits.name.replace('.', "_");
     Ok(vec![
         Figure { name: format!("{stem}_can_MC").into(), pages: vec![can_mc] },
@@ -615,7 +618,7 @@ mod tests {
         }
     }
 
-    /// `small_grid` of section 5: five parent masses, four LSP masses each.
+    /// `small_grid` of section 5: five parent masses, four daughter masses each.
     fn small_grid() -> Vec<Point> {
         let exp0 = [
             0.26, 0.32, 0.38, 0.44, 0.51, 0.57, 0.63, 0.69, 0.76, 0.82, 0.88, 0.94, 1.01, 1.07, 1.13, 1.19, 1.26, 1.32,

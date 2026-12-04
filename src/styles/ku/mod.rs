@@ -1,9 +1,7 @@
-//! The KU look: hep-fig's reproduction of the figures CascadesCombine (60032a6) draws with ROOT 6.30. This file holds
-//! the shared pieces (process titles, colours, canvas size); `stack_figure.rs` draws the stack plots of
-//! `PlotFitDiagnostics.x`, `significance.rs` the figure of `PlotSignificances.x`, `cutflow2d.rs` the tables of
-//! `PlotYields.x`. Two figures of cascades_yields' own (tools/analysis.py) are here too, as library calls:
-//! [`yield_tables`] (the tables in plot_yields.py's `derek` look) and [`points`] (significances of one or more
-//! fits per signal).
+//! The KU style: publication-ready HEP fit figures drawn without ROOT. This file holds the shared pieces
+//! (process titles, colours, canvas size); `stack_figure.rs` draws pre/post-fit stack plots, `significance.rs`
+//! expected significances, `cutflow2d.rs` 2D yield tables, [`yield_tables`] styled yield tables with a leading
+//! `Sum` column, and [`points`] multi-fit significance comparison plots.
 //!
 //! The stack plots follow the KU layout with clean statistical semantics:
 //! - a 1200x700 TCanvas (1196x672 pixels drawn, a 20 cm wide PDF page); top pad 0.5-1, ratio pad 0.05-0.5;
@@ -30,8 +28,8 @@ mod xsec;
 mod yield_tables;
 mod zscore;
 
-pub use points::{points, write_points, Series};
-pub use yield_tables::{write_yield_tables, yield_tables, TableLabels};
+pub use points::{points, points_with_label, write_points, Series};
+pub use yield_tables::{write_yield_tables, yield_tables, yield_tables_with_options, yield_tables_with_signals, TableLabels};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -41,7 +39,7 @@ use crate::render::axis::linear;
 use crate::render::latex::LINE_UNIT;
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
-use super::{Figure, ImpactsOptions, StackFigure, Style};
+use super::{Figure, ImpactsOptions, LimitsOptions, StackFigure, Style};
 
 /// Canvas size in pixels (ROOT's drawing area of a 1200x700 TCanvas).
 const W: f64 = 1196.0;
@@ -103,13 +101,15 @@ pub struct Ku {
     assigned: RefCell<(usize, HashMap<String, Color>)>,
     /// Labels from `--processes` files: these win over every built-in rule.
     user_labels: HashMap<String, String>,
+    /// Optional experiment/status label override (`--experiment` / `--exp-label`).
+    pub(super) exp_label: Option<String>,
 }
 
 impl Ku {
     pub fn new() -> Ku {
         let mut table = Table { labels: HashMap::new(), colors: HashMap::new(), fallback: Vec::new() };
         Table::parse(include_str!("processes.toml"), &mut table).expect("the built-in process table");
-        Ku { table, assigned: RefCell::new((0, HashMap::new())), user_labels: HashMap::new() }
+        Ku { table, assigned: RefCell::new((0, HashMap::new())), user_labels: HashMap::new(), exp_label: None }
     }
 
     fn color(&self, process: &str) -> Color {
@@ -135,27 +135,18 @@ impl Ku {
         self.table.labels.get(process).filter(|l| !l.is_empty()).cloned()
     }
 
-    /// A signal's axis label in PlotSignificances: a `--processes` label, else the framework's title, else the
-    /// TChiWZ masses, else the name.
+    /// A signal's axis label in significance plots: a `--processes` label, else the built-in title, else the name.
     fn significance_label(&self, signal: &str) -> String {
         if let Some(l) = self.user_labels.get(signal) {
             return l.clone();
         }
-        match self.table.labels.get(signal) {
-            Some(l) => l.clone(),
-            None if signal.contains("TChiWZ") => sms_title(signal),
-            None => signal.to_string(),
-        }
+        self.table.labels.get(signal).cloned().unwrap_or_else(|| signal.to_string())
     }
 
-    /// A row label in PlotYields' tables: a `--processes` label, else the TChiWZ masses, else the framework's
-    /// title, else the name.
+    /// A row label in 2D yield tables: a `--processes` label, else the built-in title, else the name.
     fn cutflow_label(&self, process: &str) -> String {
         if let Some(l) = self.user_labels.get(process) {
             return l.clone();
-        }
-        if process.contains("TChiWZ") {
-            return sms_title(process);
         }
         self.title(process).unwrap_or_else(|| process.to_string())
     }
@@ -258,51 +249,6 @@ fn point(c: &mut Canvas, f: &Frame, xl: f64, xh: f64, y: f64, ylo: f64, yhi: f64
 /// A set name as a file name: letters, digits, `-` and `.` kept, everything else `_`.
 fn file_name(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect()
-}
-
-/// C's leading-integer reading of a text (white space, optional sign, digits; the rest ignored), when it has digits
-/// and fits 64 bits.
-fn leading_integer(s: &str) -> Option<i64> {
-    let s = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
-    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
-    let digits = unsigned.len() - unsigned.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    if digits == 0 {
-        return None;
-    }
-    s[..s.len() - unsigned.len() + digits].parse().ok()
-}
-
-/// A signal's label from its name (`docs/cleanroom/bins_and_brackets.md` section 10): the particles, then the
-/// parent, middle and LSP masses from the last two `_` fields (in GeV/100 above 10000), or `Invalid`.
-fn sms_title(key: &str) -> String {
-    let ww =
-        !(key.contains("TChiWZ") || key.contains("TChiHZ")) && (key.contains("TChipmWW") || key.contains("TChiWW"));
-    let particles = if key.contains("TChiWZ") || key.contains("TChiHZ") {
-        "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1}"
-    } else if ww {
-        "#tilde{#chi}^{#pm}_{1} #tilde{#chi}^{#mp}_{1}"
-    } else {
-        "#tilde{#chi} #tilde{#chi}"
-    };
-    let fields: Vec<&str> = key.split('_').collect();
-    let masses = match fields[..] {
-        [.., parent, lsp] => leading_integer(parent).zip(leading_integer(lsp)),
-        _ => None,
-    };
-    let Some((parent, lsp)) = masses else {
-        return "Invalid".into();
-    };
-    let middle =
-        if key.contains("Sandwich") && !ww { ((i128::from(parent) + i128::from(lsp)) / 2) as i64 } else { parent };
-    let shown = |m: i64| if parent >= 10000 { (m as f32 / 100.0f32).trunc() as i64 } else { m };
-    let mut prefix = String::new();
-    if key.contains("preUL") {
-        prefix.push_str("preUL ");
-    }
-    if key.contains("TEST") {
-        prefix.push_str("TEST ");
-    }
-    format!("{prefix}{particles} {}, {}, {}", shown(parent), shown(middle), shown(lsp))
 }
 
 /// The x-axis tick labels for `n` bins (`docs/cleanroom/bins_and_brackets.md` section 8): vertical beyond 30 bins,
@@ -443,7 +389,6 @@ impl Style for Ku {
     }
 
     fn significance_path(&self, set: &str, ext: &str) -> PathBuf {
-        // PlotSignificances: pdfs/Significance.pdf; one per combination and run for cascades_yields' tables
         if set.is_empty() {
             PathBuf::from(format!("Significance.{ext}"))
         } else {
@@ -456,7 +401,6 @@ impl Style for Ku {
     }
 
     fn cutflow2d_path(&self, group: &str, mode: &str, ext: &str) -> PathBuf {
-        // PlotYields: pdfs/<group>_Cutflow2D_<mode>.pdf, spaces and slashes in the group made '_'
         PathBuf::from(format!("{}_Cutflow2D_{mode}.{ext}", group.replace([' ', '/'], "_")))
     }
 
@@ -464,8 +408,8 @@ impl Style for Ku {
         impacts::draw(self, impacts, options)
     }
 
-    fn limits(&self, limits: &crate::limits::Limits) -> Result<Vec<Figure>, String> {
-        limits::draw(self, limits)
+    fn limits_with(&self, limits: &crate::limits::Limits, options: &LimitsOptions) -> Result<Vec<Figure>, String> {
+        limits::draw(self, limits, options)
     }
 
     fn zscore(&self, histogram: &crate::zscore::Histogram) -> Result<Vec<Figure>, String> {
@@ -474,6 +418,10 @@ impl Style for Ku {
 
     fn stack(&self, fig: &StackFigure) -> Result<Canvas, String> {
         stack_figure::draw(self, fig)
+    }
+
+    fn set_exp_label(&mut self, label: Option<String>) {
+        self.exp_label = label;
     }
 }
 
@@ -492,33 +440,14 @@ mod tests {
     }
 
     #[test]
-    fn signal_labels_spec_section_10() {
-        let wz = "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1}";
-        let ww = "#tilde{#chi}^{#pm}_{1} #tilde{#chi}^{#mp}_{1}";
-        for (name, label) in [
-            ("SMS_TChiWZ_Run2_SMS_50000_45000", format!("{wz} 500, 500, 450")),
-            ("TChiWZ_9999_100", format!("{wz} 9999, 9999, 100")),
-            ("TChiWZ_12345_6789", format!("{wz} 123, 123, 67")),
-            ("TChiWZ_Sandwich_301_250", format!("{wz} 301, 275, 250")),
-            ("TChiHZ_Sandwich_400_301", format!("{wz} 400, 350, 301")),
-            ("TChipmWW_Sandwich_500_400", format!("{ww} 500, 500, 400")),
-            ("SMS_TChiXX_Sandwich_500_400", "#tilde{#chi} #tilde{#chi} 500, 450, 400".into()),
-            ("TChiWZ_TEST_preUL_300_250", format!("preUL TEST {wz} 300, 300, 250")),
-            ("TChiWZ_300x_250y", format!("{wz} 300, 300, 250")),
-            ("TChiWZ_+300_-250", format!("{wz} 300, 300, -250")),
-            ("TChiWZ_ 300_250", format!("{wz} 300, 300, 250")),
-            ("TChiWZ_99999_1", format!("{wz} 999, 999, 0")),
-            ("TChiWZ_-20000_100", format!("{wz} -20000, -20000, 100")),
-            ("TChiWZ_Sandwich_-5_2", format!("{wz} -5, -1, 2")),
-            ("TChiWZ_99999999999_1", format!("{wz} 1000000000, 1000000000, 0")),
-            ("TChiWZ_16777217_100", format!("{wz} 167772, 167772, 1")),
-            ("TChiWZ_300", "Invalid".into()),
-            ("TChiWZ_abc_250", "Invalid".into()),
-            ("TChiWZ_300_", "Invalid".into()),
-            ("TChiWZ_99999999999999999999_1", "Invalid".into()),
-        ] {
-            assert_eq!(sms_title(name), label, "{name}");
-        }
+    fn process_label_overrides_and_fallbacks() {
+        let mut ku = Ku::new();
+        assert_eq!(ku.significance_label("sig_m300"), "sig_m300");
+        assert_eq!(ku.cutflow_label("ttbar"), "t #bar{t} + X");
+        assert_eq!(ku.cutflow_label("sig_m300"), "sig_m300");
+        ku.user_labels.insert("sig_m300".into(), "Signal (m = 300 GeV)".into());
+        assert_eq!(ku.significance_label("sig_m300"), "Signal (m = 300 GeV)");
+        assert_eq!(ku.cutflow_label("sig_m300"), "Signal (m = 300 GeV)");
     }
 
     #[test]

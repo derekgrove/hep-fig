@@ -1,6 +1,59 @@
-# Build and test on every push, with the Rust image from CERN's mirror of Docker Hub.
-test:
+# Build, test, and package hep-fig (Rust crate + Python PyO3/maturin abi3 wheel).
+
+stages:
+  - test
+  - package
+  - publish
+
+test-rust:
+  stage: test
   image: registry.cern.ch/docker.io/library/rust:1.91
   script:
     - cargo test --all-targets --locked
     - cargo test --doc --locked
+
+test-python:
+  stage: test
+  image: registry.cern.ch/docker.io/library/rust:1.91
+  script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 python3-venv python3-pip
+    - python3 -m venv .venv
+    - .venv/bin/pip install --upgrade pip "maturin>=1.7,<2.0" pytest
+    - .venv/bin/maturin build --locked -o target/wheels
+    - .venv/bin/pip install --force-reinstall target/wheels/hep_fig-*.whl
+    - .venv/bin/pytest -v tests/python/test_hep_fig.py
+    - .venv/bin/hep-fig --version
+    - .venv/bin/hep-fig schema
+
+build-wheels-linux:
+  stage: package
+  image:
+    name: ghcr.io/pyo3/maturin:v1.15.0
+    entrypoint: [""]
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: true
+  script:
+    - maturin build --release --locked --compatibility manylinux2014 -o dist
+    - maturin sdist -o dist
+    - ls -lh dist/
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 14 days
+
+publish-pypi:
+  stage: publish
+  image: registry.cern.ch/docker.io/library/python:3.12-slim
+  needs:
+    - job: build-wheels-linux
+      artifacts: true
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+      when: manual
+  script:
+    - pip install --quiet twine
+    - twine check dist/*
+    - TWINE_USERNAME=__token__ TWINE_PASSWORD="${PYPI_API_TOKEN}" twine upload dist/*

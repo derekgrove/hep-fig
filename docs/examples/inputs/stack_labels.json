@@ -1,0 +1,38 @@
+{
+  "figures": [
+    {
+      "name": "dilepton_regions",
+      "heading": "2#it{l} Analysis, 138 fb^{-1} (13 TeV)",
+      "channels": [
+        "sr_lo_ee", "sr_lo_mumu",
+        "sr_mid_ee", "sr_mid_mumu",
+        "sr_hi_ee", "sr_hi_mumu",
+        "sr_tail_ee", "sr_tail_mumu"
+      ],
+      "ticks": [
+        "e^{+}e^{-}", "#mu^{+}#mu^{-}",
+        "e^{+}e^{-}", "#mu^{+}#mu^{-}",
+        "e^{+}e^{-}", "#mu^{+}#mu^{-}",
+        "e^{+}e^{-}", "#mu^{+}#mu^{-}"
+      ],
+      "tiers": [
+        {
+          "caption": "p_{T}(ll)",
+          "brackets": [
+            [1, 2, "[50, 100]"],
+            [3, 4, "[100, 200]"],
+            [5, 6, "[200, 350]"],
+            [7, 8, "> 350 GeV"]
+          ]
+        },
+        {
+          "caption": "Cat.",
+          "brackets": [
+            [1, 4, "Control"],
+            [5, 8, "Signal"]
+          ]
+        }
+      ]
+    }
+  ]
+}

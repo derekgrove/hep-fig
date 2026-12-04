@@ -1,0 +1,42 @@
+{
+  "SR_bin1": {
+    "ttbar": {"nominal": [4820, 185.0, 9.4]},
+    "DY": {"nominal": [3190, 148.0, 8.8]},
+    "diboson": {"nominal": [1410, 46.0, 3.6]},
+    "Wjets": {"nominal": [620, 28.0, 3.8]},
+    "sig_m300": {"nominal": [980, 24.5, 1.4]},
+    "sig_m500": {"nominal": [640, 8.2, 0.6]}
+  },
+  "SR_bin2": {
+    "ttbar": {"nominal": [2340, 82.0, 5.2]},
+    "DY": {"nominal": [1260, 52.0, 4.4]},
+    "diboson": {"nominal": [890, 27.0, 2.3]},
+    "Wjets": {"nominal": [290, 11.5, 2.1]},
+    "sig_m300": {"nominal": [1120, 29.8, 1.5]},
+    "sig_m500": {"nominal": [810, 11.4, 0.7]}
+  },
+  "SR_bin3": {
+    "ttbar": {"nominal": [840, 27.5, 2.6]},
+    "DY": {"nominal": [410, 14.0, 2.0]},
+    "diboson": {"nominal": [560, 15.5, 1.7]},
+    "Wjets": {"nominal": [95, 3.6, 0.9]},
+    "sig_m300": {"nominal": [890, 21.4, 1.2]},
+    "sig_m500": {"nominal": [920, 13.8, 0.8]}
+  },
+  "SR_bin4": {
+    "ttbar": {"nominal": [240, 6.2, 1.1]},
+    "DY": {"nominal": [95, 2.8, 0.7]},
+    "diboson": {"nominal": [230, 5.8, 0.9]},
+    "Wjets": {"nominal": [28, 0.9, 0.4]},
+    "sig_m300": {"nominal": [420, 9.6, 0.8]},
+    "sig_m500": {"nominal": [760, 11.2, 0.7]}
+  },
+  "SR_bin5": {
+    "ttbar": {"nominal": [72, 1.8, 0.5]},
+    "DY": {"nominal": [24, 0.7, 0.3]},
+    "diboson": {"nominal": [94, 2.1, 0.5]},
+    "Wjets": {"nominal": [8, 0.3, 0.2]},
+    "sig_m300": {"nominal": [135, 3.1, 0.4]},
+    "sig_m500": {"nominal": [520, 7.9, 0.5]}
+  }
+}

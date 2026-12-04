@@ -1,0 +1,14 @@
+{
+  "JES": "Jet energy scale (total)",
+  "JER": "Jet energy resolution",
+  "BtagHF": "b-tagging (heavy flavour)",
+  "BtagLF": "b-tagging (light flavour)",
+  "MuR": "Renormalisation scale (#mu_{R})",
+  "MuF": "Factorisation scale (#mu_{F})",
+  "PDF": "PDF uncertainty",
+  "PileUp": "Pileup reweighting",
+  "Prefire": "L1 prefiring efficiency",
+  "METtrig": "Trigger efficiency",
+  "scale_ttbar": "t#bar{t} normalisation",
+  "scale_diboson": "Diboson normalisation"
+}

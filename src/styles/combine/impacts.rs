@@ -1,6 +1,5 @@
-//! The Combine-style impacts figure (as CascadesCombine's `launchImpacts.sh` makes it with Combine's
-//! `plotImpacts.py`): pages of parameters, each a row with its fit and pull on the left and its ±1σ impacts on the
-//! POI on the right, and the rounded best-fit POI at the top right.
+//! The Combine-style impacts figure (`plotImpacts.py`): pages of parameters, each a row with its fit and pull on
+//! the left and its ±1σ impacts on the POI on the right, and the rounded best-fit POI at the top right.
 //!
 //! A page is a 20 cm wide canvas cut into horizontal bands, one per parameter, alternating grey and white. Two
 //! frames share the bands: the pulls on the left (a fixed ±2.9σ range) and the impacts on the right (symmetric about
@@ -213,9 +212,22 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     // ---- header and legends
     let top_margin = MARGIN_TOP * HEIGHT;
     let cms_y = pulls.top - 0.2 * top_margin;
-    label("CMS", pulls.x0, cms_y, 0.048, 62, 11).draw(&mut c, &s.text);
-    let label_x = pulls.x0 + 0.25 * (pulls.x1 - pulls.x0);
-    label(&s.o.cms_label, label_x, cms_y, 0.0365, 52, 11).draw(&mut c, &s.text);
+    let exp = s.o.experiment.unwrap_or(crate::plots::Experiment::Cms);
+    let (exp_word, exp_font, status_font) = match exp {
+        crate::plots::Experiment::Cms => ("CMS", 62, 52),
+        crate::plots::Experiment::Atlas => ("ATLAS", 72, 42),
+        crate::plots::Experiment::Lhcb => ("LHCb", 132, 132),
+        crate::plots::Experiment::Alice => ("ALICE", 62, 42),
+        crate::plots::Experiment::Dune => ("DUNE", 62, 42),
+        crate::plots::Experiment::None => ("", 62, 42),
+    };
+    if !exp_word.is_empty() {
+        label(exp_word, pulls.x0, cms_y, 0.048, exp_font, 11).draw(&mut c, &s.text);
+    }
+    let label_x = if exp_word.is_empty() { pulls.x0 } else { pulls.x0 + 0.28 * (pulls.x1 - pulls.x0) };
+    if !s.o.cms_label.is_empty() {
+        label(&s.o.cms_label, label_x, cms_y, 0.0365, status_font, 11).draw(&mut c, &s.text);
+    }
     if !s.o.blind {
         let [lo, v, hi] = s.poi_fit;
         let text = format!("#hat{{{poi}}} = {}", with_errors(v, lo, hi));

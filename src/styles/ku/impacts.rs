@@ -1,5 +1,5 @@
-//! The KU style's custom impacts figures: one figure per nuisance group, laid out as CascadesCombine's impacts
-//! script (at 60032a6) draws them with ROOT 6.30's default style.
+//! Custom grouped nuisance impacts / scale-factor figures: one figure per nuisance group, drawn in ROOT's classic
+//! single-pad style.
 //!
 //! - Groups: a parameter belongs to a group when its name contains one of the group's strings; the two catch-all
 //!   groups take every parameter except `prop_*`, one ordered by name and one by impact; empty groups are skipped.
@@ -329,7 +329,7 @@ pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Ve
         if entries.is_empty() {
             continue;
         }
-        figures.push(Figure { name: (*name).into(), pages: vec![draw_group(&entries)] });
+        figures.push(Figure { name: (*name).into(), pages: vec![draw_group(&entries, o)] });
     }
     if figures.is_empty() {
         return Err("no nuisance group has parameters in this file".into());
@@ -338,7 +338,7 @@ pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Ve
 }
 
 /// The figure of one group.
-fn draw_group(entries: &[Plotted]) -> Canvas {
+fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
     let n = entries.len();
     let nf = n as f64;
     let (ymin, ymax) = y_range(entries);
@@ -451,7 +451,14 @@ fn draw_group(entries: &[Plotted]) -> Canvas {
     if pulls < n {
         reference(&mut c, 1.0);
     }
-    Latex::new("#bf{#it{CMS}} Preliminary", pix(pad.x(0.07)), pix(pad.y(0.96)), f32v(0.036), 42, 11).draw(&mut c, &text);
+    let exp_lbl = options
+        .experiment
+        .map(|e| e.format_stamp(&options.cms_label))
+        .unwrap_or_else(|| "#bf{#it{CMS}} Preliminary".into());
+    if !exp_lbl.is_empty() {
+        let font = if options.experiment == Some(crate::plots::Experiment::Lhcb) { 132 } else { 42 };
+        Latex::new(&exp_lbl, pix(pad.x(0.07)), pix(pad.y(0.96)), f32v(0.036), font, 11).draw(&mut c, &text);
+    }
     draw_name_column(&mut c, &pad, &text, entries, &labels);
     // RedrawAxis: the axes again, without labels
     x_axis(&mut c, false);

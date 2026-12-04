@@ -34,7 +34,7 @@ mod tests {
 
     #[test]
     fn colours_as_root_writes_them() {
-        // from CascadesCombine's Cutflow2D PDFs: the top colour and the first of 20 levels
+        // reference kBird anchors: the top colour and the first of 20 levels
         let near = |c: Color, r: f64, g: f64, b: f64| (c.0 - r).abs() < 1e-5 && (c.1 - g).abs() < 1e-5 && (c.2 - b).abs() < 1e-5;
         assert!(near(level_color(19, 20), 0.977, 0.977044, 0.0583656));
         assert!(near(level_color(0, 20), 0.150523, 0.241303, 0.660565));

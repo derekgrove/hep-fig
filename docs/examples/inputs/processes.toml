@@ -1,0 +1,37 @@
+[process."ttbar"]
+label = "t#bar{t}"
+color = "#6FB87F"
+
+[process."DY"]
+label = "Z/#gamma* + jets"
+color = "#BFC7EE"
+
+[process."diboson"]
+label = "Diboson"
+color = "#99498A"
+
+[process."Wjets"]
+label = "W + jets"
+color = "#6C77A6"
+
+[process."QCD"]
+label = "Nonprompt"
+color = "#F49C93"
+
+[process."sig_m200"]
+label = "Signal (m = 200 GeV)"
+
+[process."sig_m300"]
+label = "Signal (m = 300 GeV)"
+
+[process."sig_m400"]
+label = "Signal (m = 400 GeV)"
+
+[process."sig_m500"]
+label = "Signal (m = 500 GeV)"
+
+[process."sig_m600"]
+label = "Signal (m = 600 GeV)"
+
+[process."sig_m750"]
+label = "Signal (m = 750 GeV)"

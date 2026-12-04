@@ -1,27 +1,25 @@
-//! The yield tables cascades_yields draws for every region (tools/analysis.py `yield_tables`): the tables of
-//! [`super::cutflow2d`] in plot_yields.py's `derek` look, as `plot_yields.py --style derek --sum-col` draws them
-//! with ROOT 6.38.
+//! Styled 2D yield tables with a leading `"Sum"` column, custom row/column labels, optional `R_ISR` brackets,
+//! and tight cropped pages.
 //!
-//! - a 1200x900 canvas, margins left 0.19, right 0.14, bottom 0.30, top 0.07, grid in x and y;
-//! - a first column "Sum": the table's bins merged (yields and raw events added, errors in quadrature, each
-//!   table's formula applied to the merged numbers), set off by a thick line; sums are taken as Python's `sum()`
-//!   takes them, so every printed number is plot_yields.py's;
+//! - a 1200x900 base canvas (widened automatically for dense multi-column tables), margins left 0.19, right 0.14,
+//!   bottom 0.30, top 0.07, grid in x and y;
+//! - a first column `"Sum"`: all bins of the table merged (yields and raw events added with Neumaier compensated
+//!   summation, errors in quadrature, each table's formula applied to the merged totals), set off by a thick line;
 //! - column labels from the labels file's `bin_labels` (else a short form of the bin name), tilted down by 20
-//!   degrees, size 0.022 beyond 6 columns (0.032 up to 6); row labels from `process_labels` (else the signal's
-//!   masses or the process name), size 0.03 beyond 12 rows (0.035 up to 12);
-//! - the numbers at 0.04 less 0.0016 per column beyond 10, at most 3/4 of a row's and 0.34 of a column's share of
-//!   the frame, at least 0.01;
-//! - under the column labels, when the table spans several R_ISR bins, one bracket line per run of columns of the
-//!   same R_ISR with "R_{ISR} lo-hi" under it (hi from `risr_upper`, else lo + 0.1);
-//! - the CMS label at the top left, the table's title (`group_titles`, else its name) at the top right;
-//! - the page cut down to the drawing, 6 points around it (`pdfcrop --margins 6`).
+//!   degrees, size 0.022 beyond 6 columns (0.032 up to 6); row labels from `process_labels` (else the process name
+//!   without a `_Run2`/`_Run3` suffix), size 0.03 beyond 12 rows (0.035 up to 12);
+//! - cell text sized dynamically so numbers never collide across columns;
+//! - under the column labels, when the table spans several `R_ISR` bins, one bracket line per run of columns of the
+//!   same `R_ISR` with `R_{ISR} lo-hi` under it (`hi` from `risr_upper`, else `lo + 0.1`);
+//! - the experiment label at the top left, the table's title (`group_titles`, else its name) at the top right;
+//! - the page cropped to the drawing with a 6 pt margin.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::cutflow::{self, Mode, Summation, Table, Yields};
+use crate::cutflow::{self, Mode, SumRow, Summation, Table, Yields};
 use crate::groups::Groups;
 use crate::render::axis::format_g;
 use crate::render::{Canvas, Color, Latex, Stroke};
@@ -39,7 +37,7 @@ const TOP: f32 = 0.07;
 /// `pdfcrop --margins`, points.
 const CROP_MARGIN: f64 = 6.0;
 
-/// How the tables are labelled (plot_yields.py's `--labels` file); every map may be empty.
+/// How the tables are labelled (`--labels` JSON file); every map may be empty.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableLabels {
     /// Row label of a process.
@@ -50,11 +48,13 @@ pub struct TableLabels {
     pub risr_upper: HashMap<String, f64>,
     /// Title of a table, by its name.
     pub group_titles: HashMap<String, String>,
+    /// Optional custom summary rows inserted into the table.
+    pub sum_rows: Vec<SumRow>,
 }
 
 impl TableLabels {
     /// From the labels JSON: `{"process_labels": {..}, "bin_labels": {..}, "risr_upper": {..}, "group_titles":
-    /// {..}}`, each optional.
+    /// {..}, "sum_rows": [{"name": .., "include": [..], "after": ..}]}`, each optional.
     pub fn from_json(text: &str) -> Result<TableLabels, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
         let section = |key: &str| v.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
@@ -68,11 +68,34 @@ impl TableLabels {
             .into_iter()
             .map(|(k, x)| x.as_f64().map(|f| (k.clone(), f)).ok_or(format!("risr_upper.{k}: not a number")))
             .collect::<Result<_, _>>()?;
+        let mut sum_rows = Vec::new();
+        if let Some(arr) = v.get("sum_rows").and_then(Value::as_array) {
+            for (i, item) in arr.iter().enumerate() {
+                if let Some(spec) = item.as_str() {
+                    sum_rows.push(SumRow::parse(spec)?);
+                    continue;
+                }
+                let obj = item.as_object().ok_or(format!("sum_rows[{i}]: expected object or string"))?;
+                let name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or(format!("sum_rows[{i}]: missing string \"name\""))?
+                    .to_string();
+                let include: Vec<String> = obj
+                    .get("include")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let after = obj.get("after").and_then(Value::as_str).map(String::from);
+                sum_rows.push(SumRow { name, include, after });
+            }
+        }
         Ok(TableLabels {
             process_labels: texts("process_labels")?,
             bin_labels: texts("bin_labels")?,
             risr_upper,
             group_titles: texts("group_titles")?,
+            sum_rows,
         })
     }
 
@@ -84,9 +107,8 @@ impl TableLabels {
 
 /// The yield tables of every table in `tables` that has bins in `yields`, one figure per table and mode
 /// (`<table>_Cutflow2D_<mode>`), tables in name order. `yields` keeps its numbers as given ([`cutflow::load_exact`]);
-/// `tables` lists each table's bins (plot_yields.py's `--config`, merge rules applied if it has any); `lumi` (fb^-1)
-/// is printed in the yield table's colour-axis title as `%g`; `cms_label` is the text at the top left, e.g.
-/// `"#bf{CMS} Simulation"`.
+/// `tables` lists each table's bins (merge rules applied if it has any); `lumi` (fb^-1) is printed in the yield
+/// table's colour-axis title as `%g`; `cms_label` is the text at the top left, e.g. `"#bf{CMS} Simulation"`.
 pub fn yield_tables(
     yields: &Yields,
     tables: &Groups,
@@ -95,11 +117,42 @@ pub fn yield_tables(
     cms_label: &str,
     modes: &[Mode],
 ) -> Result<Vec<Figure>, String> {
+    yield_tables_with_signals(yields, tables, labels, lumi, cms_label, modes, &[])
+}
+
+/// [`yield_tables`] with optional `--signal` wildcard patterns (empty falls back to default signal detection).
+pub fn yield_tables_with_signals(
+    yields: &Yields,
+    tables: &Groups,
+    labels: &TableLabels,
+    lumi: f64,
+    cms_label: &str,
+    modes: &[Mode],
+    signals: &[String],
+) -> Result<Vec<Figure>, String> {
+    yield_tables_with_options(yields, tables, labels, lumi, cms_label, modes, signals, &[])
+}
+
+/// [`yield_tables`] with explicit `--signal` patterns and extra CLI `--sum-row` specifications
+/// (appended to any `labels.sum_rows`).
+#[allow(clippy::too_many_arguments)]
+pub fn yield_tables_with_options(
+    yields: &Yields,
+    tables: &Groups,
+    labels: &TableLabels,
+    lumi: f64,
+    cms_label: &str,
+    modes: &[Mode],
+    signals: &[String],
+    extra_sum_rows: &[SumRow],
+) -> Result<Vec<Figure>, String> {
+    let mut sum_rows = labels.sum_rows.clone();
+    sum_rows.extend_from_slice(extra_sum_rows);
     let mut out = Vec::new();
     for g in cutflow::group(yields, tables) {
         let g = g.with_sum(Summation::Compensated);
         for &mode in modes {
-            if let Some(t) = g.table_summed(mode, yields.has_data, Summation::Compensated) {
+            if let Some(t) = g.table_with_options(mode, yields.has_data, Summation::Compensated, signals, &sum_rows) {
                 let key = file_key(&t.group);
                 let name = PathBuf::from(format!("{key}_Cutflow2D_{}", mode.name()));
                 out.push(Figure { name, pages: vec![draw(&t, labels, lumi, cms_label)?] });
@@ -128,7 +181,7 @@ pub fn write_yield_tables(
     Ok(files)
 }
 
-/// The table's name as plot_yields.py puts it in file names (spaces and slashes made `_`).
+/// The table's filename key (spaces and slashes replaced with `_`).
 fn file_key(group: &str) -> String {
     group.replace([' ', '/'], "_")
 }
@@ -366,30 +419,8 @@ fn short_label(b: &str) -> String {
     }
 }
 
-/// A row label without a `process_labels` entry: an SMS signal's LSP mass and mass splitting (masses x 100 in the
-/// name), a TChiWZ name's three masses, else the name without a `_Run2`/`_Run3` ending.
+/// A row label without a `process_labels` entry: strips a trailing `_Run2` or `_Run3` suffix if present.
 fn row_label(p: &str) -> String {
-    let masses = |key: &str| -> Option<(i64, i64)> {
-        let mut it = key.rsplitn(3, '_');
-        let (m3, m1, _) = (it.next()?, it.next()?, it.next()?);
-        Some((m1.parse().ok()?, m3.parse().ok()?))
-    };
-    if p.contains("SMS") {
-        return match masses(p) {
-            Some((m1, m3)) => {
-                let (lsp, split) = (format_g(m3 as f64 / 100.0, 6), format_g((m1 - m3) as f64 / 100.0, 6));
-                format!("#tilde{{#chi}}^{{0}}_{{1}} {lsp}, #Deltam {split}")
-            }
-            None => p.to_string(),
-        };
-    }
-    if p.contains("TChiWZ") {
-        let Some((m1, m3)) = masses(p) else { return "Invalid".into() };
-        let ww = p.contains("TChipmWW") || p.contains("TChiWW");
-        let m2 = if p.contains("Sandwich") && !ww { (m1 + m3).div_euclid(2) } else { m1 };
-        let extra = format!("{}{}", if p.contains("preUL") { "preUL " } else { "" }, if p.contains("TEST") { "TEST " } else { "" });
-        return format!("{extra}#tilde{{#chi}}^{{0}}_{{2}} #tilde{{#chi}}^{{#pm}}_{{1}} {m1}, {m2}, {m3}");
-    }
     p.strip_suffix("_Run2").or_else(|| p.strip_suffix("_Run3")).unwrap_or(p).to_string()
 }
 
@@ -415,11 +446,9 @@ mod tests {
 
     #[test]
     fn row_labels() {
-        assert_eq!(row_label("SMS_TChiWZ_SMS_30000_25000"), "#tilde{#chi}^{0}_{1} 250, #Deltam 50");
-        assert_eq!(row_label("SMS_TChiWZ_300_250"), "#tilde{#chi}^{0}_{1} 2.5, #Deltam 0.5");
-        assert_eq!(row_label("TChiWZ_300_250"), "#tilde{#chi}^{0}_{2} #tilde{#chi}^{#pm}_{1} 300, 300, 250");
         assert_eq!(row_label("top_Run3"), "top");
-        assert_eq!(row_label("SMS_x"), "SMS_x");
+        assert_eq!(row_label("boson_Run2"), "boson");
+        assert_eq!(row_label("sig_m300"), "sig_m300");
     }
 
     #[test]

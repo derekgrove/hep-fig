@@ -1,5 +1,5 @@
-//! The significance points of cascades_yields (tools/analysis.py `points_plot`, its ROOT half `draw_points`):
-//! one or more fits' expected significances per signal, one marker style per fit, as ROOT 6.38 draws them.
+//! Multi-fit expected significance comparison figures: one marker style per fit (up to four series) per signal,
+//! with printed values, a legend when comparing multiple fits, and a cropped page.
 //!
 //! - a 1600x700 canvas, margins left 0.07, right 0.02, bottom 0.20, top 0.07, grid in y;
 //! - the signals that have a value in some fit along x as bin labels (size 0.03, tilted down by 20 degrees), y from
@@ -47,6 +47,17 @@ pub struct Series {
 /// The figure: `title` at the top right, `series` the fits (at most four), `signals` the signals in x order,
 /// `labels` their axis labels (a signal without one is labelled by its name).
 pub fn points(title: &str, series: &[Series], signals: &[String], labels: &HashMap<String, String>) -> Result<Canvas, String> {
+    points_with_label(title, series, signals, labels, "#bf{CMS} Simulation")
+}
+
+/// [`points`] with a custom top-left experiment/status label.
+pub fn points_with_label(
+    title: &str,
+    series: &[Series],
+    signals: &[String],
+    labels: &HashMap<String, String>,
+    exp_label: &str,
+) -> Result<Canvas, String> {
     let k = series.len();
     if k == 0 || k > STYLES.len() {
         return Err(format!("{title}: {k} fits; the figure takes 1 to {}", STYLES.len()));
@@ -143,7 +154,9 @@ pub fn points(title: &str, series: &[Series], signals: &[String], labels: &HashM
         legend.draw(&mut c, &PadRect::canvas(W, H));
     }
 
-    Latex::new("#bf{CMS} Simulation", pix(LEFT * W), pix((1.0 - 0.945) * H), 0.045, 42, 11).draw(&mut c, &pad);
+    if !exp_label.is_empty() {
+        Latex::new(exp_label, pix(LEFT * W), pix((1.0 - 0.945) * H), 0.045, 42, 11).draw(&mut c, &pad);
+    }
     Latex::new(title, pix(0.98 * W), pix((1.0 - 0.945) * H), 0.04, 42, 31).draw(&mut c, &pad);
     c.crop_to_ink(6.0)?;
     Ok(c)

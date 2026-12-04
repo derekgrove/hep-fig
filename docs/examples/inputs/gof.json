@@ -1,0 +1,16 @@
+{
+  "cms_label": "#bf{CMS} #it{Preliminary}",
+  "lumi_label": "138 fb^{-1} (13 TeV)",
+  "x_title": "Saturated test statistic t = -2 ln #lambda",
+  "y_title": "Toy experiments / 2.0",
+  "observed": 23.6,
+  "ndof": 20,
+  "edges": [
+    4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26,
+    28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48
+  ],
+  "counts": [
+    0, 3, 12, 29, 55, 86, 114, 126, 125, 113, 94, 73,
+    55, 39, 27, 19, 12, 8, 5, 3, 1, 1
+  ]
+}

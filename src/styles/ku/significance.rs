@@ -1,5 +1,5 @@
-//! The expected-significance figure of CascadesCombine's `PlotSignificances.x` (src/PlotSignificances.cpp, 60032a6,
-//! drawn by ROOT 6.30): one marker per signal with its value printed next to it, signals along x as bin labels.
+//! Expected-significance figures: one marker per signal with its value printed next to it, and signals along x as
+//! bin labels.
 //!
 //! - a 1200x700 canvas, margins left 0.08, right 0.04, bottom 0.12, top 0.08, grid in x and y;
 //! - y from 0 to 5 whatever the values (the code's `SetRangeUser(0, 5)` replaces its 1.3 x max), title
@@ -120,6 +120,9 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
         Latex::new(&format!("{:.3}", p.z), pix(at.0), pix(at.1), 0.032, 42, 12).draw(&mut c, &pad);
     }
 
-    Latex::new("#bf{CMS} Simulation Preliminary", pix(0.085 * W), pix((1.0 - 0.938) * H), 0.04, 42, 11).draw(&mut c, &pad);
+    let exp_lbl = ku.exp_label.as_deref().unwrap_or("#bf{CMS} Simulation Preliminary");
+    if !exp_lbl.is_empty() {
+        Latex::new(exp_lbl, pix(0.085 * W), pix((1.0 - 0.938) * H), 0.04, 42, 11).draw(&mut c, &pad);
+    }
     Ok(c)
 }

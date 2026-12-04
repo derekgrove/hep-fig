@@ -1,0 +1,34 @@
+{
+  "cms_label": "#bf{CMS} #it{Simulation}",
+  "lumi_label": "138 fb^{-1} (13 TeV)",
+  "x_title": "Leading jet p_{T} [GeV]",
+  "y_title": "Normalized events",
+  "normalize": true,
+  "ratio": true,
+  "ratio_ref": 0,
+  "ratio_title": "Var. / Nom.",
+  "ratio_range": [0.76, 1.24],
+  "edges": [30, 55, 80, 110, 145, 185, 230, 285, 350, 425, 500],
+  "series": [
+    {
+      "label": "Nominal",
+      "color": "#1F5A99",
+      "style": "solid",
+      "fill_alpha": 0.22,
+      "values": [420, 860, 1120, 980, 740, 510, 330, 195, 110, 58],
+      "errors": [18, 25, 28, 26, 23, 19, 15, 12, 9, 7]
+    },
+    {
+      "label": "JES up (+1#sigma)",
+      "color": "#BD1F01",
+      "style": "dashed",
+      "values": [372, 812, 1108, 1005, 782, 555, 368, 224, 130, 70]
+    },
+    {
+      "label": "JES down (-1#sigma)",
+      "color": "#3D9350",
+      "style": "dotted",
+      "values": [468, 905, 1126, 948, 694, 464, 292, 168, 92, 47]
+    }
+  ]
+}

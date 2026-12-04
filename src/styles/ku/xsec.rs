@@ -1,92 +1,160 @@
-//! The signal cross section the KU limit plots scale r to: the published wino-like chargino-neutralino (C1N2)
-//! production cross sections at 13 TeV (LHC SUSY Cross Section Working Group, NLO+NLL), in fb, used for TChiWZ.
+//! Generic signal cross-section interpolation tables for scaling signal-strength limits `r` to cross-section
+//! upper limits (`r * sigma(mass)`).
+//!
+//! Supported file formats (via `--xsec FILE`):
+//! - CSV / TSV / whitespace-delimited text: two numeric columns `<mass> <xsec>` (or `<mass>,<xsec>`), ignoring blank
+//!   lines, `#` comments, and optional header rows;
+//! - JSON: `{"100": 22.6, ...}` or `[[100, 22.6], ...]`;
+//! - TOML: `[xsec]` map (`"100" = 22.6`) or `[[point]]` list (`mass = 100.0`, `xsec = 22.6`).
 
-/// (parent mass in GeV, cross section in fb).
-const C1N2_WINO: [(f64, f64); 57] = [
-    (100.0, 22670.1),
-    (125.0, 10034.8),
-    (150.0, 5180.86),
-    (175.0, 2953.28),
-    (200.0, 1807.39),
-    (225.0, 1165.09),
-    (250.0, 782.487),
-    (275.0, 543.03),
-    (300.0, 386.936),
-    (325.0, 281.911),
-    (350.0, 209.439),
-    (375.0, 158.06),
-    (400.0, 121.013),
-    (425.0, 93.771),
-    (450.0, 73.4361),
-    (475.0, 58.0811),
-    (500.0, 46.3533),
-    (525.0, 37.2636),
-    (550.0, 30.1656),
-    (575.0, 24.5798),
-    (600.0, 20.1372),
-    (625.0, 16.5706),
-    (650.0, 13.7303),
-    (675.0, 11.3975),
-    (700.0, 9.51032),
-    (725.0, 7.9595),
-    (750.0, 6.69356),
-    (775.0, 5.63562),
-    (800.0, 4.75843),
-    (825.0, 4.02646),
-    (850.0, 3.42026),
-    (875.0, 2.90547),
-    (900.0, 2.49667),
-    (925.0, 2.12907),
-    (950.0, 1.8164),
-    (975.0, 1.56893),
-    (1000.0, 1.34352),
-    (1025.0, 1.15949),
-    (1050.0, 0.997903),
-    (1075.0, 0.86504),
-    (1100.0, 0.740372),
-    (1125.0, 0.647288),
-    (1150.0, 0.555594),
-    (1175.0, 0.486863),
-    (1200.0, 0.415851),
-    (1225.0, 0.362455),
-    (1250.0, 0.316975),
-    (1275.0, 0.276522),
-    (1300.0, 0.240739),
-    (1325.0, 0.20999),
-    (1350.0, 0.185601),
-    (1375.0, 0.161343),
-    (1400.0, 0.131074),
-    (1425.0, 0.121045),
-    (1450.0, 0.110889),
-    (1475.0, 0.0906868),
-    (1500.0, 0.0813221),
-];
+use std::path::Path;
 
-/// The TChiWZ (wino-like chargino-neutralino) cross section in fb at parent mass `mass` GeV: exponential (straight
-/// in log) between the two neighbouring table points, 0 off the table.
-pub fn tchiwz(mass: f64) -> f64 {
-    let (first, last) = (C1N2_WINO[0].0, C1N2_WINO[C1N2_WINO.len() - 1].0);
-    if !(first..=last).contains(&mass) {
-        return 0.0;
+use serde_json::Value;
+
+/// Sorted `(mass, cross_section)` table interpolated exponentially (log-linearly) in cross section.
+#[derive(Debug, Clone, PartialEq)]
+pub struct XsecTable {
+    points: Vec<(f64, f64)>,
+}
+
+impl XsecTable {
+    /// Load a cross-section table from a CSV, TSV, TXT, JSON, or TOML file.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        Self::parse(&text, &ext).map_err(|e| format!("{}: {e}", path.display()))
     }
-    // the first point at or above `mass`, never the very first, and the one before it
-    let k = C1N2_WINO.partition_point(|&(m, _)| m < mass).max(1);
-    let ((m0, s0), (m1, s1)) = (C1N2_WINO[k - 1], C1N2_WINO[k]);
-    let falloff = (s0 / s1).ln() / (m1 - m0);
-    s0 * (-(falloff * (mass - m0))).exp()
+
+    /// Parse a cross-section table given file text and extension (`json`, `toml`, or delimited text).
+    pub fn parse(text: &str, ext: &str) -> Result<Self, String> {
+        let mut points = match ext {
+            "json" => parse_json(text)?,
+            "toml" => parse_toml(text)?,
+            _ => parse_delimited(text)?,
+        };
+        points.retain(|&(m, s)| m.is_finite() && s.is_finite() && s > 0.0);
+        if points.is_empty() {
+            return Err("no valid (mass, positive cross-section) entries found".into());
+        }
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        points.dedup_by(|a, b| (a.0 - b.0).abs() <= 1e-12);
+        Ok(XsecTable { points })
+    }
+
+    /// Interpolated cross section at `mass`: exponential (straight in log) between neighbouring points, 0 outside
+    /// the table's mass range or on non-finite input.
+    pub fn at(&self, mass: f64) -> f64 {
+        if !mass.is_finite() || self.points.is_empty() {
+            return 0.0;
+        }
+        let first = self.points[0].0;
+        let last = self.points[self.points.len() - 1].0;
+        if !(first..=last).contains(&mass) {
+            return 0.0;
+        }
+        if self.points.len() == 1 {
+            return self.points[0].1;
+        }
+        let k = self.points.partition_point(|&(m, _)| m < mass).max(1);
+        let ((m0, s0), (m1, s1)) = (self.points[k - 1], self.points[k]);
+        if (m1 - m0).abs() <= 1e-12 {
+            return s0;
+        }
+        let falloff = (s0 / s1).ln() / (m1 - m0);
+        s0 * (-(falloff * (mass - m0))).exp()
+    }
+}
+
+fn parse_delimited(text: &str) -> Result<Vec<(f64, f64)>, String> {
+    let mut out = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line
+            .split(|c: char| c == ',' || c == '\t' || c.is_ascii_whitespace())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.len() < 2 {
+            if idx == 0 {
+                continue;
+            }
+            return Err(format!("line {}: expected `<mass> <xsec>`", idx + 1));
+        }
+        match (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
+            (Ok(m), Ok(s)) => out.push((m, s)),
+            _ if out.is_empty() => continue, // skip optional header row
+            _ => return Err(format!("line {}: expected numbers, got `{}`, `{}`", idx + 1, parts[0], parts[1])),
+        }
+    }
+    Ok(out)
+}
+
+fn parse_json(text: &str) -> Result<Vec<(f64, f64)>, String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    let mut out = Vec::new();
+    if let Some(obj) = v.as_object() {
+        for (k, val) in obj {
+            let m: f64 = k.parse().map_err(|_| format!("mass key `{k}` is not a number"))?;
+            let s = val.as_f64().ok_or_else(|| format!("xsec for mass `{k}` is not a number"))?;
+            out.push((m, s));
+        }
+    } else if let Some(arr) = v.as_array() {
+        for item in arr {
+            let pair = item.as_array().filter(|a| a.len() >= 2).ok_or("expected [mass, xsec] pairs")?;
+            let m = pair[0].as_f64().ok_or("mass is not a number")?;
+            let s = pair[1].as_f64().ok_or("xsec is not a number")?;
+            out.push((m, s));
+        }
+    } else {
+        return Err("expected JSON object {\"mass\": xsec} or array [[mass, xsec], ...]".into());
+    }
+    Ok(out)
+}
+
+fn parse_toml(text: &str) -> Result<Vec<(f64, f64)>, String> {
+    let v: toml::Value = text.parse().map_err(|e| format!("not valid TOML: {e}"))?;
+    let mut out = Vec::new();
+    let num = |val: &toml::Value| val.as_float().or_else(|| val.as_integer().map(|i| i as f64));
+    if let Some(table) = v.get("xsec").and_then(toml::Value::as_table) {
+        for (k, val) in table {
+            let m: f64 = k.parse().map_err(|_| format!("mass key `{k}` is not a number"))?;
+            let s = num(val).ok_or_else(|| format!("xsec for mass `{k}` is not a number"))?;
+            out.push((m, s));
+        }
+    }
+    if let Some(points) = v.get("point").and_then(toml::Value::as_array) {
+        for item in points {
+            let m = item.get("mass").and_then(num).ok_or("[[point]] missing numeric `mass`")?;
+            let s = item.get("xsec").and_then(num).ok_or("[[point]] missing numeric `xsec`")?;
+            out.push((m, s));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::XsecTable;
+
     #[test]
-    fn table_points_and_between() {
-        assert_eq!(super::tchiwz(100.0), 22670.1);
-        assert!((super::tchiwz(300.0) - 386.936).abs() < 1e-9);
-        let mid = super::tchiwz(112.5);
-        assert!((mid - (22670.1f64 * 10034.8).sqrt()).abs() < 1e-6);
-        assert_eq!(super::tchiwz(99.9), 0.0);
-        assert_eq!(super::tchiwz(1500.1), 0.0);
-        assert!((super::tchiwz(1500.0) - 0.0813221).abs() < 1e-12);
-        assert_eq!(super::tchiwz(f64::NAN), 0.0);
+    fn parses_csv_json_and_toml_and_interpolates_exponentially() {
+        let csv = "# mass [GeV], xsec [fb]\nmass,xsec_fb\n100, 1000.0\n200, 100.0\n300, 10.0\n";
+        let t = XsecTable::parse(csv, "csv").unwrap();
+        assert!((t.at(100.0) - 1000.0).abs() < 1e-12);
+        assert!((t.at(150.0) - (1000.0_f64 * 100.0).sqrt()).abs() < 1e-9);
+        assert!((t.at(300.0) - 10.0).abs() < 1e-12);
+        assert_eq!(t.at(99.9), 0.0);
+        assert_eq!(t.at(300.1), 0.0);
+        assert_eq!(t.at(f64::NAN), 0.0);
+
+        let json = r#"{"100": 1000.0, "200": 100.0}"#;
+        let tj = XsecTable::parse(json, "json").unwrap();
+        assert!((tj.at(150.0) - (1000.0_f64 * 100.0).sqrt()).abs() < 1e-9);
+
+        let toml = "[xsec]\n\"100\" = 1000.0\n\"200\" = 100.0\n";
+        let tt = XsecTable::parse(toml, "toml").unwrap();
+        assert!((tt.at(150.0) - (1000.0_f64 * 100.0).sqrt()).abs() < 1e-9);
     }
 }

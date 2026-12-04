@@ -7,7 +7,7 @@
 //! ([`Style::cutflow2d`]), nuisance impacts ([`Style::impacts`]), limit scans ([`Style::limits`]) and z-score
 //! distributions ([`Style::zscore`]).
 //!
-//! Styles: `ku` (CascadesCombine's own figures) and `combine` (Combine's `plotImpacts.py`).
+//! Styles: `ku` (multi-pad CMS/KU figure suite) and `combine` (Combine's `plotImpacts.py`).
 
 use std::path::{Path, PathBuf};
 
@@ -162,8 +162,13 @@ pub trait Style {
         Err("this style has no impacts figure".into())
     }
 
-    /// Draw the limit figures of one set of limits.
-    fn limits(&self, _limits: &crate::limits::Limits) -> Result<Vec<Figure>, String> {
+    /// Draw the limit figures of one set of limits using default options.
+    fn limits(&self, limits: &crate::limits::Limits) -> Result<Vec<Figure>, String> {
+        self.limits_with(limits, &LimitsOptions::default())
+    }
+
+    /// Draw the limit figures of one set of limits with custom options (`--xsec`, axis titles, labels).
+    fn limits_with(&self, _limits: &crate::limits::Limits, _options: &LimitsOptions) -> Result<Vec<Figure>, String> {
         Err("this style has no limits figure".into())
     }
 
@@ -176,6 +181,10 @@ pub trait Style {
     fn add_processes(&mut self, _path: &Path) -> Result<(), String> {
         Err("this style has no process table".into())
     }
+
+    /// Override the experiment/status stamp (e.g. `#bf{#it{ATLAS}} Preliminary`, `LHCb Preliminary`,
+    /// `#bf{ALICE} Performance`, or empty string for unbranded figures).
+    fn set_exp_label(&mut self, _label: Option<String>) {}
 }
 
 /// What an impacts figure is drawn from besides the impacts file (each style uses what it needs).
@@ -187,20 +196,41 @@ pub struct ImpactsOptions {
     pub sort: crate::impacts::Sort,
     /// Parameters per page.
     pub per_page: usize,
-    /// The text after "CMS".
+    /// The text after the experiment stamp (e.g. "Internal", "Preliminary").
     pub cms_label: String,
+    /// Optional experiment override (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
+    pub experiment: Option<crate::plots::Experiment>,
     /// Hide the fitted POI value.
     pub blind: bool,
     /// Impacts relative to the POI's uncertainty.
     pub relative: bool,
     /// Display names of parameters (plotImpacts.py `--translate`).
     pub translate: Vec<(String, String)>,
-    /// The datacard (CascadesCombine's custom impacts: lnN values for absolute scale factors).
+    /// The datacard (custom impacts style: lnN values for absolute scale factors).
     pub datacard: Option<PathBuf>,
-    /// CascadesCombine's custom impacts: every point a pull (`--no-absolute`).
+    /// Custom impacts style: every point a pull (`--no-absolute`).
     pub pulls: bool,
-    /// CascadesCombine's custom impacts: only these groups (names; empty for all).
+    /// Custom impacts style: only these groups (names; empty for all).
     pub groups: Vec<String>,
+}
+
+/// What a limit-plane figure uses besides the limits JSON (`--xsec`, axis titles, experiment labels).
+#[derive(Debug, Clone, Default)]
+pub struct LimitsOptions {
+    /// Optional cross-section table (mass -> xsec) to scale signal-strength `r` limits into cross-section limits.
+    pub xsec: Option<PathBuf>,
+    /// X-axis title (default: `m_{1} [GeV]`).
+    pub x_title: Option<String>,
+    /// Y-axis title on the mass-mass plane (default: `m_{2} [GeV]`).
+    pub y_title: Option<String>,
+    /// Y-axis title on the mass-splitting plane (default: `#Delta m [GeV]`).
+    pub dm_title: Option<String>,
+    /// Colour-axis title (default: `95% CL upper limit on r`, or `95% CL cross-section upper limit [fb]` with `--xsec`).
+    pub z_title: Option<String>,
+    /// Top-left experiment/status label (default: `#bf{CMS} #it{Preliminary}`).
+    pub cms_label: Option<String>,
+    /// Optional top-right luminosity/energy label (e.g. `138 fb^{-1} (13 TeV)`).
+    pub lumi_label: Option<String>,
 }
 
 impl Default for ImpactsOptions {
@@ -210,6 +240,7 @@ impl Default for ImpactsOptions {
             sort: crate::impacts::Sort::Impact,
             per_page: 30,
             cms_label: "Internal".into(),
+            experiment: None,
             blind: false,
             relative: false,
             translate: Vec::new(),
@@ -225,7 +256,7 @@ pub const NAMES: &[&str] = &["ku", "combine"];
 
 pub fn by_name(name: &str) -> Result<Box<dyn Style>, String> {
     match name.to_ascii_lowercase().as_str() {
-        "ku" | "cascadescombine" | "custom" => Ok(Box::new(ku::Ku::new())),
+        "ku" | "custom" => Ok(Box::new(ku::Ku::new())),
         "combine" => Ok(Box::new(combine::Combine)),
         other => Err(format!("unknown style '{other}' (available: {})", NAMES.join(", "))),
     }

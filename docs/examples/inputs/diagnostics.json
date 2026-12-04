@@ -1,0 +1,102 @@
+{
+  "bins": [
+    "sr_lo_ee", "sr_lo_mumu",
+    "sr_mid_ee", "sr_mid_mumu",
+    "sr_hi_ee", "sr_hi_mumu",
+    "sr_tail_ee", "sr_tail_mumu"
+  ],
+  "data": {
+    "sr_lo_ee": 412,
+    "sr_lo_mumu": 458,
+    "sr_mid_ee": 176,
+    "sr_mid_mumu": 189,
+    "sr_hi_ee": 64,
+    "sr_hi_mumu": 57,
+    "sr_tail_ee": 16,
+    "sr_tail_mumu": 19
+  },
+  "fit_b": {
+    "bins": {
+      "sr_lo_ee": {
+        "processes": {
+          "ttbar": [185.0, 14.2],
+          "DY": [148.0, 12.1],
+          "diboson": [46.0, 4.8],
+          "Wjets": [28.0, 4.1],
+          "QCD": [14.0, 3.2]
+        },
+        "total_background": [421.0, 19.5]
+      },
+      "sr_lo_mumu": {
+        "processes": {
+          "ttbar": [204.0, 15.6],
+          "DY": [162.0, 13.0],
+          "diboson": [51.0, 5.1],
+          "Wjets": [26.0, 3.9],
+          "QCD": [11.0, 2.8]
+        },
+        "total_background": [454.0, 20.8]
+      },
+      "sr_mid_ee": {
+        "processes": {
+          "ttbar": [82.0, 7.4],
+          "DY": [52.0, 5.6],
+          "diboson": [27.0, 3.1],
+          "Wjets": [11.5, 2.2],
+          "QCD": [5.5, 1.5]
+        },
+        "total_background": [178.0, 10.2]
+      },
+      "sr_mid_mumu": {
+        "processes": {
+          "ttbar": [91.0, 8.0],
+          "DY": [58.0, 6.1],
+          "diboson": [29.0, 3.3],
+          "Wjets": [10.0, 2.0],
+          "QCD": [4.0, 1.2]
+        },
+        "total_background": [192.0, 10.8]
+      },
+      "sr_hi_ee": {
+        "processes": {
+          "ttbar": [27.5, 3.3],
+          "DY": [14.0, 2.4],
+          "diboson": [15.5, 2.2],
+          "Wjets": [3.6, 1.0],
+          "QCD": [1.8, 0.7]
+        },
+        "total_background": [62.4, 4.9]
+      },
+      "sr_hi_mumu": {
+        "processes": {
+          "ttbar": [29.0, 3.5],
+          "DY": [15.5, 2.5],
+          "diboson": [16.0, 2.3],
+          "Wjets": [3.2, 0.9],
+          "QCD": [1.3, 0.6]
+        },
+        "total_background": [65.0, 5.1]
+      },
+      "sr_tail_ee": {
+        "processes": {
+          "ttbar": [6.2, 1.3],
+          "DY": [2.8, 0.8],
+          "diboson": [5.8, 1.1],
+          "Wjets": [0.9, 0.4],
+          "QCD": [0.5, 0.3]
+        },
+        "total_background": [16.2, 2.0]
+      },
+      "sr_tail_mumu": {
+        "processes": {
+          "ttbar": [7.1, 1.4],
+          "DY": [3.1, 0.9],
+          "diboson": [6.4, 1.2],
+          "Wjets": [0.8, 0.4],
+          "QCD": [0.4, 0.25]
+        },
+        "total_background": [17.8, 2.1]
+      }
+    }
+  }
+}
