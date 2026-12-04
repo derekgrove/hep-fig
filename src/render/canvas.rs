@@ -22,14 +22,20 @@ impl Color {
     pub const WHITE: Color = Color(1.0, 1.0, 1.0);
     pub const RED: Color = Color(1.0, 0.0, 0.0);
 
-    /// From `#rrggbb`.
+    /// From `#rrggbb` or `#rgb`.
     pub fn hex(s: &str) -> Option<Color> {
         let s = s.trim().trim_start_matches('#');
-        if s.len() != 6 {
-            return None;
+        match s.len() {
+            6 => {
+                let c = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok().map(|v| v as f64 / 255.0);
+                Some(Color(c(0)?, c(2)?, c(4)?))
+            }
+            3 => {
+                let c = |i: usize| u8::from_str_radix(&s[i..i + 1], 16).ok().map(|v| (v * 17) as f64 / 255.0);
+                Some(Color(c(0)?, c(1)?, c(2)?))
+            }
+            _ => None,
         }
-        let c = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok().map(|v| v as f64 / 255.0);
-        Some(Color(c(0)?, c(2)?, c(4)?))
     }
 
     fn svg(self) -> String {
@@ -168,6 +174,22 @@ impl Canvas {
         let _ = writeln!(
             self.body,
             "<line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\" {}/>",
+            stroke.svg()
+        );
+    }
+
+    /// A line drawn with stroke opacity `alpha` (`0..1`).
+    pub fn line_alpha(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, stroke: &Stroke, alpha: f64) {
+        if alpha >= 1.0 {
+            self.line(x1, y1, x2, y2, stroke);
+            return;
+        }
+        if alpha <= 0.0 {
+            return;
+        }
+        let _ = writeln!(
+            self.body,
+            "<line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\" {} stroke-opacity=\"{alpha:.4}\"/>",
             stroke.svg()
         );
     }

@@ -25,7 +25,8 @@ Analysis-agnostic publication figures for HEP statistical fits, without a ROOT i
 | `hep-fig roc` | ROC / classifier performance curves with automatic trapezoidal AUC & working points | JSON specification (`roc.json`) |
 | `hep-fig massfit` | Invariant-mass / observable fit with component PDFs and lower pull panel | JSON specification (`massfit.json`) |
 | `hep-fig spectrum` | Data spectrum / $R_{AA}$ with stat bars, syst boxes, theory bands, and global norm box | JSON specification (`spectrum.json`) |
-| `hep-fig hist2d` | Continuous 2D density / Dalitz / phase-space heatmap with colour bar and zero masking | JSON specification (`hist2d.json`) |
+| `hep-fig hist` (`hist1d`) | Generic 1D histogram (pre-binned or raw samples; step, filled, hatched, bar, points, stacked; log-x/y; grids) | JSON specification (`hist.json`) |
+| `hep-fig hist2d` | Generic 2D histogram / Dalitz heatmap (pre-binned or raw x/y; log-x/y/z; 13 palettes; grids; contours; box) | JSON specification (`hist2d.json`) |
 | `hep-fig schema` | Machine-readable JSON input schema and CLI syntax for any figure (for scripts & LLMs) | `[figure]` or `--all` |
 
 ROOT files are read natively via [hep-root](https://crates.io/crates/hep-root); no ROOT install is required. All outputs can be written as vector `.pdf`, `.svg`, or raster `.png` (`--format`, `--dpi`).
@@ -57,7 +58,7 @@ Or install directly from Git (`cargo install --git https://gitlab.cern.ch/dgrove
 
 ## Python API (`import hep_fig`)
 
-Every standard plot (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist2d`, `points`) accepts a Python `dict`, a `.json` file path, or keyword arguments (NumPy arrays are accepted automatically without requiring `numpy` as a dependency) and returns a native `hep_fig.Figure` object:
+Every standard plot (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist1d`, `hist2d`, `points`) accepts a Python `dict`, a `.json` file path, or keyword arguments (NumPy arrays are accepted automatically without requiring `numpy` as a dependency) and returns a native `hep_fig.Figure` object:
 
 ```python
 import hep_fig
@@ -81,7 +82,7 @@ svg_text  = fig.to_svg()
 
 - **Jupyter / IPython display:** `Figure` implements `_repr_png_()`, so evaluating `fig` as the last expression in a notebook cell renders the publication figure inline with embedded fonts.
 - **Fit-framework helpers:** `hep_fig.stack(...)`, `hep_fig.significance(...)`, `hep_fig.cutflow2d(...)`, `hep_fig.tables(...)`, `hep_fig.impacts(...)`, `hep_fig.limits(...)`, and `hep_fig.zscore(...)` wrap the full CLI workflows natively and return the list of written output paths.
-- **Schema discovery & LLM workflows:** `hep_fig.available_plots()` lists all 19 figure types, `hep_fig.available_experiments()` lists all 6 experiment themes (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`), `hep_fig.schema("brazil")` returns the structured input schema as a `dict`, and `hep_fig.render(kind, spec)` dispatches generically by plot name.
+- **Schema discovery & LLM workflows:** `hep_fig.available_plots()` lists all 20 figure types, `hep_fig.available_experiments()` lists all 6 experiment themes (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`), `hep_fig.schema("hist")` returns the structured input schema as a `dict`, and `hep_fig.render(kind, spec)` dispatches generically by plot name.
 - **In-process CLI:** `hep_fig.cli(["brazil", "brazil.json", "--out", "brazil.pdf"])` runs any CLI command in-process, or run `hep-fig` / `python -m hep_fig` from the shell.
 
 ## `hep-fig stack`
@@ -277,7 +278,7 @@ hep-fig spectrum spectrum.json --experiment alice --status Preliminary --out ali
 
 ## Standard JSON-Driven Plot Catalogue & `hep-fig schema`
 
-In addition to fit-framework outputs, `hep-fig` provides 11 self-contained, analysis-agnostic JSON-driven plots covering the most common HEP publication figures across CMS, ATLAS, LHCb, ALICE, and DUNE:
+In addition to fit-framework outputs, `hep-fig` provides 12 self-contained, analysis-agnostic JSON-driven plots covering the most common HEP publication figures across CMS, ATLAS, LHCb, ALICE, and DUNE:
 
 ```bash
 hep-fig brazil   brazil.json   --out brazil.pdf    # 1D 95% CL Brazil-band exclusion limits
@@ -290,14 +291,15 @@ hep-fig eff      eff.json      --out eff.pdf       # Efficiency / turn-on curves
 hep-fig roc      roc.json      --out roc.pdf       # ROC / classifier performance curves + automatic AUC
 hep-fig massfit  massfit.json  --out massfit.pdf   # Invariant-mass fit with PDFs + pull panel
 hep-fig spectrum spectrum.json --out spectrum.pdf  # Data spectrum / R_AA (stat bars + syst boxes)
-hep-fig hist2d   hist2d.json   --out hist2d.pdf    # Continuous 2D Dalitz / phase-space density map
+hep-fig hist     hist.json     --out hist.pdf      # Generic 1D histogram (step/fill/hatch/bar/points/stacked, log-x/y, grids)
+hep-fig hist2d   hist2d.json   --out hist2d.pdf    # Generic 2D histogram / Dalitz map (log-x/y/z, 13 palettes, grids, contours)
 ```
 
 Inspect any figure's exact JSON specification and CLI options at any time (useful for both scripts and LLM workflows):
 
 ```bash
-hep-fig schema           # list all 19 supported figure names
-hep-fig schema massfit   # print JSON fields and minimal example for `massfit`
+hep-fig schema           # list all 20 supported figure names
+hep-fig schema hist      # print JSON fields and minimal example for `hist`
 hep-fig schema --all     # dump all schemas
 ```
 
@@ -355,7 +357,7 @@ label = "Signal (m = 300 GeV)"
 | `src/impacts.rs` | `impacts.json` parser, pull/impact ranking, PDG rounding |
 | `src/limits.rs` | Limits JSON parser and mass-pair decoding |
 | `src/zscore.rs` | Top-level ROOT `TH1` reader preserving stored statistics |
-| `src/plots/` | Cross-experiment themes (`theme.rs`), 11 standardized JSON-driven HEP plots (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist2d`), and `schema` registry |
+| `src/plots/` | Cross-experiment themes (`theme.rs`), 12 standardized JSON-driven HEP plots (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist2d`), and `schema` registry |
 | `src/cli.rs` & `src/cmd/` | Shared CLI implementation backing both the Rust binary and Python `hep-fig` console script |
 | `src/python.rs` | Optional PyO3 (`abi3-py39`) native module (`hep_fig._native`) and `Figure` class |
 | `python/hep_fig/` | Typed Python package (`import hep_fig`), NumPy-friendly wrappers, and console script entry point |

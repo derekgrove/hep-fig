@@ -27,7 +27,7 @@ class _ArrayLike:
 def test_metadata_and_schemas() -> None:
     assert isinstance(hep_fig.__version__, str) and "." in hep_fig.__version__
     plots = hep_fig.available_plots()
-    assert len(plots) == 19
+    assert len(plots) == 20
     exps = hep_fig.available_experiments()
     assert set(["cms", "atlas", "lhcb", "alice", "dune", "none"]).issubset(exps)
     for name in plots:
@@ -36,6 +36,7 @@ def test_metadata_and_schemas() -> None:
         assert "command" in parsed
         raw = hep_fig.schema(name, raw=True)
         assert isinstance(raw, str) and name in raw
+    assert hep_fig.schema("hist1d") == hep_fig.schema("hist")
 
     try:
         hep_fig.schema("does_not_exist")
@@ -56,6 +57,7 @@ def test_all_standard_figures_from_files_and_in_memory_exports(tmp_path: Path) -
         ("roc", hep_fig.roc, INPUTS / "roc.json"),
         ("massfit", hep_fig.massfit, INPUTS / "massfit.json"),
         ("spectrum", hep_fig.spectrum, INPUTS / "spectrum.json"),
+        ("hist", hep_fig.hist, INPUTS / "hist.json"),
         ("hist2d", hep_fig.hist2d, INPUTS / "hist2d.json"),
         ("points", hep_fig.points, INPUTS / "points_spec.json"),
     ]
@@ -101,6 +103,37 @@ def test_kwargs_and_array_like_duck_typing(tmp_path: Path) -> None:
     )
     assert out_pdf.read_bytes().startswith(b"%PDF-")
     assert fig.kind == "brazil"
+
+    # Generic 1D & 2D histograms from raw samples, log scales on all axes, grids, and contours
+    h1 = hep_fig.hist1d(
+        samples=_ArrayLike([12, 18, 25, 34, 48, 62, 88, 120, 180, 240, 410]),
+        bins=8,
+        log_x=True,
+        log_y=True,
+        grid=True,
+        minor_grid=True,
+        color="crimson",
+        style="longdash",
+        hatch="/",
+        stats_box=True,
+        experiment="none",
+    )
+    assert h1.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    h2 = hep_fig.hist2d(
+        x=_ArrayLike([10, 15, 22, 35, 50, 75, 110, 160, 220, 310]),
+        y=_ArrayLike([12, 19, 28, 42, 61, 88, 130, 190, 260, 380]),
+        bins=[5, 5],
+        log_x=True,
+        log_y=True,
+        log_z=True,
+        palette="inferno",
+        grid=True,
+        minor_grid=True,
+        contours=3,
+        experiment="none",
+    )
+    assert h2.to_png(dpi=90.0).startswith(b"\x89PNG")
 
 
 def test_fit_framework_wrappers(tmp_path: Path) -> None:

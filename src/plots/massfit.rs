@@ -15,7 +15,7 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    dotted_grid, draw_axes_and_titles, draw_legend_box, draw_meta_header, json_f64_vec, json_opt_f64_vec,
+    dotted_grid, draw_axes_with_grid, draw_legend_box, draw_meta_header, json_f64_vec, json_opt_f64_vec,
     redraw_frame_ticks, Experiment, LegendItem, LineStyle, Meta, TitleAlign, PT, W,
 };
 
@@ -269,7 +269,7 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     f.logy = spec.meta.log_y;
 
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
-    draw_axes_and_titles(
+    draw_axes_with_grid(
         &mut c,
         &pad,
         &pad_rect,
@@ -278,6 +278,7 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
         &spec.meta.y_title,
         !spec.show_pulls,
         theme,
+        spec.meta.grid,
     );
 
     let clamp_lo = if f.logy { f.ymin * 0.5 } else { f.ymin };

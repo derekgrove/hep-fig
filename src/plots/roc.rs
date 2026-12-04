@@ -14,7 +14,7 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex};
 
 use super::{
-    draw_axes_and_titles, draw_legend_box, draw_meta_header, json_f64_vec, parse_color, redraw_frame_ticks,
+    draw_axes_with_grid, draw_legend_box, draw_meta_header, json_f64_vec, parse_color, redraw_frame_ticks,
     LegendItem, LineStyle, Meta, H, PT, W,
 };
 
@@ -177,7 +177,7 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
     f.logy = spec.meta.log_y;
 
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
-    draw_axes_and_titles(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme);
+    draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
 
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
 

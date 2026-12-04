@@ -421,9 +421,9 @@ fn main() {
         ],
     );
 
-    // 12–22. Standard JSON-driven HEP publication figures
+    // 12–23. Standard JSON-driven HEP publication figures
     for kind in [
-        "brazil", "nll", "matrix", "overlay", "forest", "gof", "eff", "roc", "massfit", "spectrum", "hist2d",
+        "brazil", "nll", "matrix", "overlay", "forest", "gof", "eff", "roc", "massfit", "spectrum", "hist", "hist2d",
     ] {
         run_cli(
             &bin,
@@ -434,6 +434,65 @@ fn main() {
                 "180",
                 "--out",
                 &fig(&format!("{kind}.png")),
+            ],
+        );
+    }
+
+    // 24. Generic 2D log-x / log-y / log-z histogram with over-cell major+minor grid and iso-contours
+    {
+        let n = 16usize;
+        let edges: Vec<f64> = (0..=n)
+            .map(|i| (10f64.powf(1.0 + 2.0 * (i as f64 / n as f64)) * 100.0).round() / 100.0)
+            .collect();
+        let mut rows = Vec::with_capacity(n);
+        for iy in 0..n {
+            let ly = 0.5 * (edges[iy].log10() + edges[iy + 1].log10());
+            let mut row = Vec::with_capacity(n);
+            for ix in 0..n {
+                let lx = 0.5 * (edges[ix].log10() + edges[ix + 1].log10());
+                let d1 = ((lx - 2.02) + (ly - 1.92)) / 0.50;
+                let d2 = ((lx - 2.02) - (ly - 1.92)) / 0.23;
+                let z = 1800.0 * (-0.5 * (d1 * d1 + d2 * d2)).exp()
+                    + 260.0 * (-0.5 * (((lx - 1.55) / 0.28).powi(2) + ((ly - 2.25) / 0.25).powi(2))).exp();
+                let rounded = if z < 1.2 { 0.0 } else { (z * 10.0).round() / 10.0 };
+                row.push(rounded);
+            }
+            rows.push(row);
+        }
+        let spec = serde_json::json!({
+            "experiment": "none",
+            "lumi_label": "#sqrt{s} = 13.6 TeV",
+            "x_title": "Leading jet p_{T} [GeV]",
+            "y_title": "Subleading jet p_{T} [GeV]",
+            "z_title": "Events / bin",
+            "x_edges": edges,
+            "y_edges": edges,
+            "values": rows,
+            "palette": "inferno",
+            "log_x": true,
+            "log_y": true,
+            "log_z": true,
+            "grid": true,
+            "minor_grid": true,
+            "grid_style": "dashed",
+            "contours": [15.0, 90.0, 420.0, 1200.0],
+            "contour_color": "white",
+            "contour_width": 1.6
+        });
+        fs::write(
+            inputs.join("hist2d_log.json"),
+            serde_json::to_string_pretty(&spec).expect("serialize hist2d_log.json"),
+        )
+        .expect("write hist2d_log.json");
+        run_cli(
+            &bin,
+            &[
+                "hist2d",
+                &inp("hist2d_log.json"),
+                "--dpi",
+                "180",
+                "--out",
+                &fig("hist2d_log.png"),
             ],
         );
     }

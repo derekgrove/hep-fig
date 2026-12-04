@@ -240,12 +240,35 @@ pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
     // with many decades only every k-th is labelled, and the first and last
     let every = (decades.len() as i32 / n1).max(1) as usize;
     let last = decades.len().saturating_sub(1);
-    let labels = decades
+    let mut labels: Vec<Label> = decades
         .iter()
         .enumerate()
         .filter(|(i, _)| i % every == 0 || *i == last)
         .map(|(_, &(d, a))| Label { at: a, text: decade_text(d) })
         .collect();
+    // Narrow log spans (< 2 whole decades inside [wmin, wmax], e.g. [2, 8] or [1.5, 25]):
+    // also label the 2x and 5x multiples so the axis is never unlabelled.
+    if labels.len() < 2 {
+        let mut sub_labels: Vec<(f64, Label)> = labels.into_iter().map(|l| (l.at, l)).collect();
+        for d in d0..=d1 {
+            let p = 10f64.powi(d);
+            for m in [2, 5] {
+                let v = m as f64 * p;
+                let a = at(v);
+                if inside(a) {
+                    let ac = a.clamp(0.0, 1.0);
+                    let txt = if (-3..=4).contains(&d) {
+                        label_text(v, (-d).max(0) as usize)
+                    } else {
+                        format!("{m}#times10^{{{}}}", if d < 0 { format!("#minus{}", -d) } else { d.to_string() })
+                    };
+                    sub_labels.push((ac, Label { at: ac, text: txt }));
+                }
+            }
+        }
+        sub_labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+        labels = sub_labels.into_iter().map(|(_, l)| l).collect();
+    }
     Divisions { ticks, labels, exponent: 0, low: 0.0, high: 0.0 }
 }
 
@@ -360,7 +383,9 @@ impl HorizontalAxis<'_> {
         if !self.labels || self.label_size <= 0.0 {
             return;
         }
-        let baseline = pixel(self.y + (self.label_offset + 0.8 * self.label_size) * self.pad_h);
+        let has_sup = self.divisions.labels.iter().any(|l| l.text.contains('^'));
+        let sup_extra = if has_sup { 0.18 * self.label_size } else { 0.0 };
+        let baseline = pixel(self.y + (self.label_offset + sup_extra + 0.8 * self.label_size) * self.pad_h);
         for l in &self.divisions.labels {
             Latex::new(&l.text, pixel(x_of(l.at)), baseline, self.label_size, self.font, 21).draw(c, pad);
         }

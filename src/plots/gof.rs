@@ -13,7 +13,7 @@ use crate::render::{Canvas, Color, Stroke};
 use crate::stats::ln_gamma;
 
 use super::{
-    draw_axes_and_titles, draw_legend_box, draw_meta_header, json_f64_vec, json_opt_f64_vec, redraw_frame_ticks,
+    draw_axes_with_grid, draw_legend_box, draw_meta_header, json_f64_vec, json_opt_f64_vec, redraw_frame_ticks,
     LegendItem, LineStyle, Meta, H, PT, W,
 };
 
@@ -149,7 +149,7 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
     f.logy = spec.meta.log_y;
 
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
-    draw_axes_and_titles(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme);
+    draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
 
     let blue_fill = Color::hex("#3F90DA").unwrap();
     let blue_line = Color::hex("#1B4F8A").unwrap();

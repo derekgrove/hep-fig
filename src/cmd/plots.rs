@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use crate::plots::{
-    self, brazil, eff, forest, gof, hist2d, massfit, matrix, nll, overlay, roc, spectrum, theme,
+    self, brazil, eff, forest, gof, hist, hist2d, massfit, matrix, nll, overlay, roc, spectrum, theme,
 };
 use crate::render::Canvas;
 use crate::styles::Figure;
@@ -13,7 +13,8 @@ use crate::styles::Figure;
 use super::{save, say_line, split};
 
 pub const PLOT_NAMES: &[&str] = &[
-    "brazil", "nll", "matrix", "overlay", "forest", "gof", "eff", "roc", "massfit", "spectrum", "hist2d",
+    "brazil", "nll", "matrix", "overlay", "forest", "gof", "eff", "roc", "massfit", "spectrum", "hist", "hist1d",
+    "hist2d",
 ];
 
 pub const HELP_SCHEMA: &str = "\
@@ -39,10 +40,16 @@ pub fn help_for(kind: &str) -> String {
         "roc" => "ROC / classifier performance curves with automatic AUC and working-point markers",
         "massfit" => "invariant-mass / observable fit with component PDFs and lower pull panel",
         "spectrum" => "data spectrum / nuclear modification factor R_AA with stat bars, syst boxes, and theory bands",
-        "hist2d" => "continuous 2D density / Dalitz / phase-space histogram heatmap with colour bar",
+        "hist" | "hist1d" => {
+            "generic 1D histogram (pre-binned or raw samples, step/fill/hatch/bar/points/stacked, log-x/log-y, grids)"
+        }
+        "hist2d" => {
+            "generic 2D histogram / density / Dalitz heatmap (pre-binned or raw x/y, log-x/log-y/log-z, palettes, grids, contours)"
+        }
         _ => "standard JSON-driven publication plot",
     };
-    let schema = plots::schema(kind).unwrap_or("");
+    let schema_key = if kind == "hist1d" { "hist" } else { kind };
+    let schema = plots::schema(schema_key).unwrap_or("");
     format!(
         "hep-fig {kind} <spec.json> [options]: {summary}\n\n\
 options:\n\
@@ -57,7 +64,7 @@ JSON specification (`hep-fig schema {kind}`):\n\
     )
 }
 
-/// Render any of the 11 standard JSON-driven plots directly from a JSON string.
+/// Render any of the 12 standard JSON-driven plots directly from a JSON string.
 pub fn draw_json(kind: &str, text: &str) -> Result<Canvas, String> {
     match kind {
         "brazil" => brazil::draw(&brazil::BrazilSpec::from_json(text)?),
@@ -70,6 +77,7 @@ pub fn draw_json(kind: &str, text: &str) -> Result<Canvas, String> {
         "roc" => roc::draw(&roc::RocSpec::from_json(text)?),
         "massfit" => massfit::draw(&massfit::MassFitSpec::from_json(text)?),
         "spectrum" => spectrum::draw(&spectrum::SpectrumSpec::from_json(text)?),
+        "hist" | "hist1d" => hist::draw(&hist::HistSpec::from_json(text)?),
         "hist2d" => hist2d::draw(&hist2d::Hist2dSpec::from_json(text)?),
         _ => Err(format!("unknown plot '{kind}'")),
     }

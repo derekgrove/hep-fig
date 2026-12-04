@@ -31,7 +31,8 @@ usage:
   hep-fig roc <spec.json> [options]        ROC / classifier performance curves with automatic AUC
   hep-fig massfit <spec.json> [options]    invariant-mass fit with component PDFs and pull panel (LHCb/CMS/ATLAS/ALICE)
   hep-fig spectrum <spec.json> [options]   data spectrum / R_AA with stat bars, syst boxes, and theory bands
-  hep-fig hist2d <spec.json> [options]     continuous 2D density / Dalitz / phase-space heatmap with colour bar
+  hep-fig hist <spec.json> [options]       generic 1D histogram (alias: hist1d; step/fill/hatch/bar/points/stacked, log-x/y, grids)
+  hep-fig hist2d <spec.json> [options]     generic 2D histogram / Dalitz heatmap (log-x/y/z, 13 palettes, grids, contours, box)
   hep-fig schema [figure]                  print machine-readable JSON input schema for any figure
   hep-fig groups <groups file>             convert a groups file (YAML or TOML) to TOML
   hep-fig licences                         the licence of hep-fig and those of the fonts, metrics and data it carries

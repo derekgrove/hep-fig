@@ -4,7 +4,7 @@ Every figure type `hep-fig` produces, rendered from self-contained synthetic inp
 
 Run `hep-fig schema <figure>` (or `hep-fig schema --all`) to print machine-readable JSON input schemas and CLI syntax for scripts or LLM-assisted figure generation.
 
-To regenerate all 22 figures, cross-experiment theme previews, and synthetic binary inputs (`limits.json`, `zscore.root`) in one step:
+To regenerate all 24 figures, cross-experiment theme previews, and synthetic binary inputs (`limits.json`, `zscore.root`) in one step:
 
 ```bash
 cargo run --example render_gallery
@@ -44,7 +44,9 @@ Every plot supports collaboration-authentic styling modeled on official LHC/HEP 
 | **19. ROC / Classifier Performance Curves** (`hep-fig roc`)<br>Signal efficiency vs. background efficiency (or background rejection `1/ε_B`) on a log y-axis, with automatic trapezoidal AUC in the legend, random-classifier diagonal, and labelled working-point markers.<br><br>![ROC classifier performance curves with AUC and working points](examples/figures/roc.png) | `hep-fig roc docs/examples/inputs/roc.json --out roc.png`<br><br>Input: [roc.json](examples/inputs/roc.json) · Schema: `hep-fig schema roc`<br>[Minimal input snippet ↓](#16-roc--classifier-performance-curves) |
 | **20. Invariant-Mass Fit & Pulls** (`hep-fig massfit`, shown in **LHCb** theme)<br>Binned data with Poisson error bars, smooth total fit curve, shaded/styled signal and background PDF components, and lower pull panel with ±1σ/±2σ reference bands. Shown here in LHCb serif (`TeX Gyre Termes`) styling.<br><br>![LHCb-styled invariant-mass fit with component PDFs and pull panel](examples/figures/massfit.png) | `hep-fig massfit docs/examples/inputs/massfit.json --out massfit.png`<br><br>Input: [massfit.json](examples/inputs/massfit.json) · Schema: `hep-fig schema massfit`<br>[Minimal input snippet ↓](#17-invariant-mass-fit--pulls) |
 | **21. Spectrum / *R*<sub>AA</sub> with Stat Bars & Syst Boxes** (`hep-fig spectrum`, shown in **ALICE** theme)<br>Measured data points with vertical statistical bars and translucent outlined systematic uncertainty boxes, optional theory bands, reference unity line, and pinned global normalization uncertainty box.<br><br>![ALICE-styled nuclear modification factor R_AA with stat bars and syst boxes](examples/figures/spectrum.png) | `hep-fig spectrum docs/examples/inputs/spectrum.json --out spectrum.png`<br><br>Input: [spectrum.json](examples/inputs/spectrum.json) · Schema: `hep-fig schema spectrum`<br>[Minimal input snippet ↓](#18-spectrum--r_aa-with-stat-bars--syst-boxes) |
-| **22. 2D Phase-Space / Dalitz Density Map** (`hep-fig hist2d`, shown in **ATLAS** theme)<br>Continuous 2D binned heatmap (`viridis`, `bird`, `plasma`, `rdbu`), optional log-z scale, zero-bin masking for kinematic boundaries, overlaid curves, and colour bar. Shown here in bold-italic **ATLAS** styling.<br><br>![ATLAS-styled 2D Dalitz phase-space density heatmap](examples/figures/hist2d.png) | `hep-fig hist2d docs/examples/inputs/hist2d.json --out hist2d.png`<br><br>Input: [hist2d.json](examples/inputs/hist2d.json) · Schema: `hep-fig schema hist2d`<br>[Minimal input snippet ↓](#19-2d-phase-space--dalitz-density-map) |
+| **22. Generic 1D Histogram** (`hep-fig hist` / `hist1d`)<br>Simple, general-purpose 1D histogram accepting pre-binned `edges`/`values` or raw unbinned `samples` + `bins`, with `step`, `stepfilled`, `bar`, `points`, `line`, and `stacked` modes, named/hex/theme colours, hatch patterns, 8 line styles, log-x and log-y scales, major/minor grids, reference cut lines, and optional stats box.<br><br>![Generic 1D log-log histogram with hatch, dashed outline, data points, minor grid, and cut line](examples/figures/hist.png) | `hep-fig hist docs/examples/inputs/hist.json --out hist.png`<br><br>Input: [hist.json](examples/inputs/hist.json) · Schema: `hep-fig schema hist`<br>[Minimal input snippet ↓](#19-generic-1d-histogram) |
+| **23. 2D Phase-Space / Dalitz Density Map** (`hep-fig hist2d`, shown in **ATLAS** theme)<br>Continuous 2D binned heatmap with 13 reversible palettes (`viridis`, `bird`, `plasma`, `inferno`, `magma`, `cividis`, `turbo`, `coolwarm`, `rdbu`, `blues`, `reds`, `greens`, `greys` + `*_r`), zero-bin masking for kinematic boundaries, overlaid curves, and colour bar. Shown here in bold-italic **ATLAS** styling.<br><br>![ATLAS-styled 2D Dalitz phase-space density heatmap](examples/figures/hist2d.png) | `hep-fig hist2d docs/examples/inputs/hist2d.json --out hist2d.png`<br><br>Input: [hist2d.json](examples/inputs/hist2d.json) · Schema: `hep-fig schema hist2d`<br>[Minimal input snippet ↓](#20-generic-2d-histogram--dalitz-density-map) |
+| **24. Generic 2D Histogram — Log-X, Log-Y, Log-Z + Grid + Contours** (`hep-fig hist2d`)<br>Generic 2D histogram demonstrating logarithmic scaling on all three axes (`log_x`, `log_y`, `log_z`), `inferno` palette, dashed major & minor over-cell grid lines, and marching-squares iso-contours. Also supports raw unbinned `(x, y)` binning, proportional `box` mode, and cell text values.<br><br>![Generic 2D log-x/log-y/log-z histogram with inferno palette, grid lines, and white iso-contours](examples/figures/hist2d_log.png) | `hep-fig hist2d docs/examples/inputs/hist2d_log.json --out hist2d_log.png`<br><br>Input: [hist2d_log.json](examples/inputs/hist2d_log.json) · Schema: `hep-fig schema hist2d`<br>[Minimal input snippet ↓](#20-generic-2d-histogram--dalitz-density-map) |
 
 ---
 
@@ -502,23 +504,51 @@ hep-fig spectrum docs/examples/inputs/spectrum.json --out spectrum.png
 }
 ```
 
-### 19. 2D Phase-Space / Dalitz Density Map
+### 19. Generic 1D Histogram
 
 ```bash
-hep-fig hist2d docs/examples/inputs/hist2d.json --out hist2d.png
+hep-fig hist docs/examples/inputs/hist.json --out hist.png
+# Alias: `hep-fig hist1d ...`  |  Python: `hep_fig.hist(...)` / `hep_fig.hist1d(...)`
 ```
 
-`hist2d.json` (excerpt — [full file](examples/inputs/hist2d.json)):
+`hist.json` (accepts pre-binned `edges`/`values`, raw unbinned `samples` + `bins`, or multiple overlaid/stacked `histograms` — [full file](examples/inputs/hist.json)):
 
 ```json
 {
-  "experiment": "atlas",
-  "status": "Simulation Preliminary",
-  "label_loc": "top-right",
-  "lumi_label": "#sqrt{s} = 13 TeV",
-  "x_title": "m^{2}_{12} [GeV^{2}]", "y_title": "m^{2}_{23} [GeV^{2}]",
-  "z_title": "Candidates / bin", "palette": "viridis", "mask_zeros": true,
-  "x_edges": [0.0, 1.0, 2.0, 3.0], "y_edges": [0.0, 1.0, 2.0, 3.0],
-  "values": [[20, 95, 35], [45, 210, 0], [18, 0, 0]]
+  "experiment": "none",
+  "lumi_label": "#sqrt{s} = 13.6 TeV",
+  "x_title": "Jet p_{T} [GeV]", "y_title": "Events / bin",
+  "log_x": true, "log_y": true,
+  "grid": true, "minor_grid": true, "grid_style": "dashed",
+  "edges": [10, 15, 22, 32, 46, 68, 100, 150, 220, 320, 460, 680, 1000],
+  "vlines": [{"x": 100.0, "label": "p_{T} > 100 GeV", "color": "darkorange", "style": "dashdot"}],
+  "histograms": [
+    {"label": "Background MC", "values": [48000, 29500, 17200, "..."], "draw": "stepfilled", "color": "steelblue", "fill_alpha": 0.24, "hatch": "/"},
+    {"label": "Signal (m_{X} = 400 GeV)", "values": [12, 26, 58, "..."], "draw": "step", "color": "crimson", "style": "longdash"},
+    {"label": "Pseudo-data", "values": [47850, 29620, 17110, "..."], "draw": "points", "color": "black", "marker": "o", "poisson_errors": true}
+  ]
+}
+```
+
+### 20. Generic 2D Histogram & Dalitz Density Map
+
+```bash
+hep-fig hist2d docs/examples/inputs/hist2d.json --out hist2d.png
+hep-fig hist2d docs/examples/inputs/hist2d_log.json --out hist2d_log.png
+```
+
+`hist2d_log.json` (excerpt — also accepts raw unbinned `x`/`y` arrays + `bins`, proportional `draw: "box"`, and `show_values: true`; [full file](examples/inputs/hist2d_log.json) · [Dalitz file](examples/inputs/hist2d.json)):
+
+```json
+{
+  "experiment": "none",
+  "lumi_label": "#sqrt{s} = 13.6 TeV",
+  "x_title": "Leading jet p_{T} [GeV]", "y_title": "Subleading jet p_{T} [GeV]", "z_title": "Events / bin",
+  "palette": "inferno",
+  "log_x": true, "log_y": true, "log_z": true,
+  "grid": true, "minor_grid": true, "grid_style": "dashed",
+  "contours": [15, 90, 420, 1200],
+  "x_edges": [10.0, 13.34, "..."], "y_edges": [10.0, 13.34, "..."],
+  "values": [["..."]]
 }
 ```

@@ -286,9 +286,10 @@ impl Theme {
         Color::hex(pal[index % pal.len()]).unwrap_or(Color::BLACK)
     }
 
-    /// Parse an optional `#RRGGBB` override or fall back to this experiment's palette.
+    /// Parse an optional colour specification (`#RRGGBB`, `#RGB`, CSS/matplotlib/ROOT colour name,
+    /// or `C0`..`C9` cycle index) or fall back to this experiment's palette.
     pub fn parse_color(self, spec: Option<&str>, fallback_idx: usize) -> Color {
-        spec.and_then(Color::hex).unwrap_or_else(|| self.color(fallback_idx))
+        spec.and_then(|s| super::resolve_color(s, Some(self))).unwrap_or_else(|| self.color(fallback_idx))
     }
 
     /// Draw the experiment logo/status stamp, luminosity/energy label, and optional extra physics

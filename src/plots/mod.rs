@@ -8,6 +8,7 @@ pub mod brazil;
 pub mod eff;
 pub mod forest;
 pub mod gof;
+pub mod hist;
 pub mod hist2d;
 pub mod massfit;
 pub mod matrix;
@@ -19,7 +20,7 @@ pub mod theme;
 
 use serde_json::Value;
 
-use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
+use crate::render::axis::{self, pixel as pix, Divisions, HorizontalAxis, Side, VerticalAxis};
 use crate::render::marker;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
@@ -36,10 +37,125 @@ pub const PALETTE: [&str; 10] = [
     "#3F90DA", "#FFA90E", "#BD1F01", "#832DB6", "#A96B59", "#3D9350", "#E76300", "#94A4A2", "#6CA3A8", "#717581",
 ];
 
+/// Configurable major/minor grid styling shared across plots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridConfig {
+    /// Draw vertical grid lines along x ticks.
+    pub x: bool,
+    /// Draw horizontal grid lines along y ticks.
+    pub y: bool,
+    /// Draw lighter secondary grid lines at minor / sub-decade ticks.
+    pub minor: bool,
+    /// Whether the user explicitly configured any grid toggle (`grid`, `grid_x`, `grid_y`, `minor_grid`).
+    pub explicit: bool,
+    pub style: LineStyle,
+    /// Explicit colour override (`None` uses default light grey on white, or contrast colour on heatmaps).
+    pub color: Option<Color>,
+    pub width: f64,
+    pub alpha: f64,
+}
+
+impl GridConfig {
+    pub fn from_theme(theme: Theme) -> Self {
+        Self {
+            x: theme.grid,
+            y: theme.grid,
+            minor: false,
+            explicit: false,
+            style: LineStyle::Dotted,
+            color: None,
+            width: 0.9,
+            alpha: 1.0,
+        }
+    }
+
+    pub fn from_json(v: &Value, theme: Theme) -> Self {
+        let base_grid = v.get("grid").and_then(Value::as_bool);
+        let gx = v.get("grid_x").and_then(Value::as_bool);
+        let gy = v.get("grid_y").and_then(Value::as_bool);
+        let minor = v.get("minor_grid").and_then(Value::as_bool).unwrap_or(false);
+        let explicit = base_grid.is_some() || gx.is_some() || gy.is_some() || minor;
+        let def = base_grid.unwrap_or(theme.grid);
+        let x = gx.unwrap_or(def);
+        let y = gy.unwrap_or(def);
+        let style = LineStyle::parse(v.get("grid_style").and_then(Value::as_str), LineStyle::Dotted);
+        let color = v.get("grid_color").and_then(Value::as_str).and_then(|s| resolve_color(s, Some(theme)));
+        let width = v.get("grid_width").and_then(Value::as_f64).unwrap_or(0.9).clamp(0.2, 6.0);
+        let alpha = v.get("grid_alpha").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
+        Self { x, y, minor, explicit, style, color, width, alpha }
+    }
+}
+
+/// Optional vertical or horizontal reference line (`vlines` / `hlines`).
+#[derive(Debug, Clone)]
+pub struct RefLine {
+    pub pos: f64,
+    pub label: String,
+    pub color: Color,
+    pub style: LineStyle,
+    pub width: f64,
+    /// Optional explicit side for vertical line labels (`Some(true)` = right, `Some(false)` = left).
+    pub label_right: Option<bool>,
+}
+
+impl RefLine {
+    pub fn parse_list(v: &Value, key: &str, axis_key: &str, theme: Theme) -> Result<Vec<Self>, String> {
+        let Some(arr) = v.get(key).and_then(Value::as_array) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::with_capacity(arr.len());
+        for (i, item) in arr.iter().enumerate() {
+            if let Some(pos) = item.as_f64() {
+                out.push(Self {
+                    pos,
+                    label: String::new(),
+                    color: Color(0.25, 0.25, 0.25),
+                    style: LineStyle::Dashed,
+                    width: 1.6,
+                    label_right: None,
+                });
+                continue;
+            }
+            let pos = item
+                .get(axis_key)
+                .or_else(|| item.get("pos"))
+                .or_else(|| item.get("value"))
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("{key}[{i}] missing numeric \"{axis_key}\""))?;
+            let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+            let color = item
+                .get("color")
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)))
+                .unwrap_or(Color(0.25, 0.25, 0.25));
+            let style = LineStyle::parse(
+                item.get("style").or_else(|| item.get("line_style")).and_then(Value::as_str),
+                LineStyle::Dashed,
+            );
+            let width = item
+                .get("width")
+                .or_else(|| item.get("line_width"))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.6)
+                .clamp(0.4, 8.0);
+            let label_right = item.get("label_pos").and_then(Value::as_str).and_then(|s| {
+                match s.trim().to_ascii_lowercase().as_str() {
+                    "right" => Some(true),
+                    "left" => Some(false),
+                    _ => None,
+                }
+            });
+            out.push(Self { pos, label, color, style, width, label_right });
+        }
+        Ok(out)
+    }
+}
+
 /// Common experiment / luminosity / axis metadata shared across standard plots.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meta {
     pub theme: Theme,
+    pub grid: GridConfig,
     pub cms_label: String,
     pub lumi_label: String,
     pub extra_lines: Vec<String>,
@@ -50,16 +166,24 @@ pub struct Meta {
     pub log_y: bool,
     pub x_range: Option<(f64, f64)>,
     pub y_range: Option<(f64, f64)>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
 }
 
 impl Meta {
     pub fn from_json(v: &Value, default_x: &str, default_y: &str, default_log_y: bool) -> Meta {
         let s = |k: &str, def: &str| v.get(k).and_then(Value::as_str).unwrap_or(def).to_string();
-        let b = |k: &str, def: bool| v.get(k).and_then(Value::as_bool).unwrap_or(def);
         let range = |k: &str| -> Option<(f64, f64)> {
             let a = v.get(k)?.as_array()?;
             let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
             (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+        };
+        let scale_is_log = |k: &str| -> Option<bool> {
+            match v.get(k)?.as_str()?.trim().to_ascii_lowercase().as_str() {
+                "log" | "log10" | "logarithmic" => Some(true),
+                "lin" | "linear" => Some(false),
+                _ => None,
+            }
         };
         let experiment = v
             .get("experiment")
@@ -67,7 +191,7 @@ impl Meta {
             .and_then(Experiment::parse)
             .unwrap_or(Experiment::Cms);
         let label_loc = LabelLoc::from_json(v.get("label_loc"));
-        let grid = v.get("grid").and_then(Value::as_bool);
+        let grid_bool = v.get("grid").and_then(Value::as_bool);
         let legend_frame = v.get("legend_frame").and_then(Value::as_bool);
         let title_align = v.get("title_align").and_then(Value::as_str).and_then(|t| {
             match t.trim().to_ascii_lowercase().as_str() {
@@ -76,8 +200,10 @@ impl Meta {
                 _ => None,
             }
         });
-        let theme = Theme::for_experiment(experiment, label_loc, grid, legend_frame, title_align);
-        let status = v.get("status").and_then(Value::as_str).unwrap_or("Preliminary");
+        let theme = Theme::for_experiment(experiment, label_loc, grid_bool, legend_frame, title_align);
+        let grid = GridConfig::from_json(v, theme);
+        let default_status = if experiment == Experiment::None { "" } else { "Preliminary" };
+        let status = v.get("status").and_then(Value::as_str).unwrap_or(default_status);
         let explicit_label = v
             .get("exp_label")
             .and_then(Value::as_str)
@@ -91,18 +217,30 @@ impl Meta {
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
             .unwrap_or_default();
+        let log_x = v.get("log_x").and_then(Value::as_bool).or_else(|| scale_is_log("x_scale")).unwrap_or(false);
+        let log_y = v
+            .get("log_y")
+            .and_then(Value::as_bool)
+            .or_else(|| scale_is_log("y_scale"))
+            .unwrap_or(default_log_y);
+        let width = v.get("width").and_then(Value::as_f64).filter(|&x| x.is_finite() && (400.0..=2400.0).contains(&x));
+        let height =
+            v.get("height").and_then(Value::as_f64).filter(|&x| x.is_finite() && (320.0..=2000.0).contains(&x));
         Meta {
             theme,
+            grid,
             cms_label,
             lumi_label: s("lumi_label", ""),
             extra_lines,
             title: s("title", ""),
             x_title: s("x_title", default_x),
             y_title: s("y_title", default_y),
-            log_x: b("log_x", false),
-            log_y: b("log_y", default_log_y),
+            log_x,
+            log_y,
             x_range: range("x_range"),
             y_range: range("y_range"),
+            width,
+            height,
         }
     }
 }
@@ -111,45 +249,383 @@ pub fn palette_color(index: usize) -> Color {
     Color::hex(PALETTE[index % PALETTE.len()]).unwrap_or(Color::BLACK)
 }
 
-pub fn parse_color(spec: Option<&str>, fallback_idx: usize) -> Color {
-    spec.and_then(Color::hex).unwrap_or_else(|| palette_color(fallback_idx))
+/// Resolve a `#RRGGBB`, `#RGB`, CSS/matplotlib/ROOT named colour, or `C0`..`C9` palette slot.
+pub fn resolve_color(spec: &str, theme: Option<Theme>) -> Option<Color> {
+    let raw = spec.trim();
+    if let Some(c) = Color::hex(raw) {
+        return Some(c);
+    }
+    // Matplotlib C0..C9 cycle shorthands resolve against the active theme palette
+    if let Some(rest) = raw.strip_prefix('C').or_else(|| raw.strip_prefix('c')) {
+        if !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()) {
+            if let Ok(idx) = rest.parse::<usize>() {
+                return Some(match theme {
+                    Some(t) => t.color(idx),
+                    None => palette_color(idx),
+                });
+            }
+        }
+    }
+    let key = raw.to_ascii_lowercase().replace([' ', '-', '_'], "");
+    let hex = match key.as_str() {
+        "black" | "k" | "kblack" => "#000000",
+        "white" | "w" | "kwhite" => "#FFFFFF",
+        "red" | "r" | "kred" => "#D62728",
+        "blue" | "b" | "kblue" => "#1F77B4",
+        "green" | "g" | "kgreen" => "#2CA02C",
+        "orange" | "korange" => "#FF7F0E",
+        "purple" | "violet" | "kviolet" => "#832DB6",
+        "cyan" | "c" | "kcyan" => "#17BECF",
+        "magenta" | "m" | "kmagenta" => "#CC79A7",
+        "yellow" | "y" | "kyellow" => "#E6C200",
+        "teal" | "kteal" => "#008080",
+        "navy" => "#001F5B",
+        "crimson" => "#BD1F01",
+        "gold" | "amber" => "#FFA90E",
+        "gray" | "grey" | "kgray" => "#7F7F7F",
+        "lightgray" | "lightgrey" => "#C0C0C0",
+        "darkgray" | "darkgrey" => "#404040",
+        "brown" => "#8C564B",
+        "pink" | "kpink" => "#E377C2",
+        "olive" => "#808000",
+        "coral" => "#E76300",
+        "indigo" => "#4B0082",
+        "steelblue" => "#3F90DA",
+        "royalblue" | "kazure" => "#2B6CB0",
+        "skyblue" => "#56B4E9",
+        "dodgerblue" => "#1E90FF",
+        "darkblue" => "#0B3C5D",
+        "darkgreen" | "forestgreen" => "#228B22",
+        "seagreen" | "kspring" => "#009E73",
+        "darkred" | "firebrick" | "maroon" => "#8B1A1A",
+        "darkorange" => "#D55E00",
+        "salmon" => "#FA8072",
+        "chocolate" => "#A96B59",
+        "slategray" | "slategrey" => "#708090",
+        "turquoise" => "#0AAFB6",
+        "lime" => "#32CD32",
+        "plum" => "#8E4585",
+        _ => return None,
+    };
+    Color::hex(hex)
 }
 
-/// Line dash style (`solid`, `dashed`, `dotted`, `dashdot`).
+pub fn parse_color(spec: Option<&str>, fallback_idx: usize) -> Color {
+    spec.and_then(|s| resolve_color(s, None)).unwrap_or_else(|| palette_color(fallback_idx))
+}
+
+/// Line dash style (`solid`, `dashed`, `dotted`, `dashdot`, `longdash`, `dashdotdot`,
+/// `loosely_dashed`, `densely_dotted`, `none`, or matplotlib shorthands `-`, `--`, `:`, `-.`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineStyle {
     Solid,
     Dashed,
     Dotted,
     DashDot,
+    LongDash,
+    DashDotDot,
+    LooselyDashed,
+    DenselyDotted,
+    None,
 }
 
 impl LineStyle {
     pub fn parse(s: Option<&str>, default: LineStyle) -> LineStyle {
-        match s.map(|v| v.to_ascii_lowercase()).as_deref() {
-            Some("solid") => LineStyle::Solid,
-            Some("dashed" | "dash") => LineStyle::Dashed,
-            Some("dotted" | "dot") => LineStyle::Dotted,
-            Some("dashdot" | "dash-dot") => LineStyle::DashDot,
+        let Some(raw) = s else {
+            return default;
+        };
+        let norm = raw.trim().to_ascii_lowercase().replace([' ', '_', '-'], "");
+        match raw.trim() {
+            "-" => return LineStyle::Solid,
+            "--" => return LineStyle::Dashed,
+            ":" => return LineStyle::Dotted,
+            "-." => return LineStyle::DashDot,
+            "" => return LineStyle::None,
+            _ => {}
+        }
+        match norm.as_str() {
+            "solid" => LineStyle::Solid,
+            "dashed" | "dash" => LineStyle::Dashed,
+            "dotted" | "dot" => LineStyle::Dotted,
+            "dashdot" => LineStyle::DashDot,
+            "longdash" | "longdashed" => LineStyle::LongDash,
+            "dashdotdot" => LineStyle::DashDotDot,
+            "looselydashed" | "loosedash" => LineStyle::LooselyDashed,
+            "denselydotted" | "densedot" => LineStyle::DenselyDotted,
+            "none" | "off" => LineStyle::None,
             _ => default,
         }
+    }
+
+    pub fn is_none(self) -> bool {
+        matches!(self, LineStyle::None)
     }
 
     pub fn stroke(self, c: &Canvas, color: Color, width_units: f64) -> Stroke {
         let u = c.line_unit();
         let dash = match self {
-            LineStyle::Solid => None,
+            LineStyle::Solid | LineStyle::None => None,
             LineStyle::Dashed => Some(vec![6.0 * u, 4.0 * u]),
             LineStyle::Dotted => Some(vec![1.8 * u, 3.0 * u]),
             LineStyle::DashDot => Some(vec![6.0 * u, 3.0 * u, 1.8 * u, 3.0 * u]),
+            LineStyle::LongDash => Some(vec![11.0 * u, 4.5 * u]),
+            LineStyle::DashDotDot => Some(vec![6.5 * u, 2.5 * u, 1.6 * u, 2.5 * u, 1.6 * u, 2.5 * u]),
+            LineStyle::LooselyDashed => Some(vec![5.0 * u, 7.5 * u]),
+            LineStyle::DenselyDotted => Some(vec![1.3 * u, 1.8 * u]),
         };
         Stroke { color, width: width_units * u, dash }
+    }
+}
+
+/// Clipped vector hatch pattern for filled histograms & uncertainty bands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HatchStyle {
+    None,
+    Slash,
+    Backslash,
+    Cross,
+    Vertical,
+    Horizontal,
+    Plus,
+}
+
+impl HatchStyle {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("/" | "//" | "slash" | "diag" | "diagonal") => Self::Slash,
+            Some("\\" | "\\\\" | "backslash" | "rdiag") => Self::Backslash,
+            Some("x" | "xx" | "cross" | "crosshatch") => Self::Cross,
+            Some("|" | "||" | "vert" | "vertical") => Self::Vertical,
+            Some("-" | "--" | "horiz" | "horizontal") => Self::Horizontal,
+            Some("+" | "++" | "plus" | "grid") => Self::Plus,
+            _ => Self::None,
+        }
+    }
+
+    pub fn is_none(self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+/// Fill a rectangle `[x1, x2] x [y1, y2]` (canvas pixels) with a crisp clipped hatch pattern.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_hatch_rect(
+    c: &mut Canvas,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    color: Color,
+    hatch: HatchStyle,
+    spacing: f64,
+    alpha: f64,
+) {
+    if hatch.is_none() {
+        return;
+    }
+    let (lx, rx) = (x1.min(x2), x1.max(x2));
+    let (ty, by) = (y1.min(y2), y1.max(y2));
+    let (w, h) = (rx - lx, by - ty);
+    if w <= 0.5 || h <= 0.5 {
+        return;
+    }
+    let step = spacing.max(4.0);
+    let pen = Stroke::solid(color, 1.0 * c.line_unit());
+    c.begin_clip(lx, ty, w, h);
+    let diag = |c: &mut Canvas, forward: bool| {
+        let span = w + h;
+        let mut d = -h;
+        while d <= span {
+            if forward {
+                c.line_alpha(lx + d, by, lx + d + h, ty, &pen, alpha);
+            } else {
+                c.line_alpha(lx + d, ty, lx + d + h, by, &pen, alpha);
+            }
+            d += step;
+        }
+    };
+    match hatch {
+        HatchStyle::None => {}
+        HatchStyle::Slash => diag(c, true),
+        HatchStyle::Backslash => diag(c, false),
+        HatchStyle::Cross => {
+            diag(c, true);
+            diag(c, false);
+        }
+        HatchStyle::Vertical => {
+            let mut x = lx + 0.5 * step;
+            while x < rx {
+                c.line_alpha(x, ty, x, by, &pen, alpha);
+                x += step;
+            }
+        }
+        HatchStyle::Horizontal => {
+            let mut y = ty + 0.5 * step;
+            while y < by {
+                c.line_alpha(lx, y, rx, y, &pen, alpha);
+                y += step;
+            }
+        }
+        HatchStyle::Plus => {
+            let mut x = lx + 0.5 * step;
+            while x < rx {
+                c.line_alpha(x, ty, x, by, &pen, alpha);
+                x += step;
+            }
+            let mut y = ty + 0.5 * step;
+            while y < by {
+                c.line_alpha(lx, y, rx, y, &pen, alpha);
+                y += step;
+            }
+        }
+    }
+    c.end_clip();
+}
+
+/// Parse a marker specification from JSON: human name (`"circle"`, `"square"`, `"triangle"`, ...),
+/// matplotlib single-character code (`"o"`, `"s"`, `"^"`, `"v"`, `"d"`, `"*"`, `"x"`, `"+"`),
+/// `"none"`, or raw ROOT marker code (`1..34`).
+pub fn parse_marker(v: Option<&Value>, default: Option<i32>) -> Option<i32> {
+    let Some(v) = v else {
+        return default;
+    };
+    if let Some(code) = v.as_i64() {
+        return if code <= 0 { None } else { Some(code as i32) };
+    }
+    let Some(s) = v.as_str() else {
+        return default;
+    };
+    match s.trim() {
+        "o" => return Some(20),
+        "s" => return Some(21),
+        "^" => return Some(22),
+        "v" => return Some(23),
+        "d" | "D" => return Some(33),
+        "*" => return Some(29),
+        "x" | "X" => return Some(5),
+        "+" => return Some(34),
+        "." => return Some(7),
+        "" => return None,
+        _ => {}
+    }
+    match s.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+        "none" | "off" => None,
+        "circle" | "filled_circle" => Some(20),
+        "open_circle" | "hollow_circle" => Some(24),
+        "square" | "filled_square" => Some(21),
+        "open_square" | "hollow_square" => Some(25),
+        "triangle" | "triangle_up" | "up" => Some(22),
+        "open_triangle" | "open_triangle_up" => Some(26),
+        "triangle_down" | "down" => Some(23),
+        "open_triangle_down" => Some(32),
+        "diamond" | "filled_diamond" => Some(33),
+        "open_diamond" | "hollow_diamond" => Some(27),
+        "star" | "filled_star" => Some(29),
+        "open_star" | "hollow_star" => Some(30),
+        "plus" | "thick_plus" => Some(34),
+        "open_plus" => Some(28),
+        "cross" => Some(5),
+        "dot" => Some(7),
+        _ => default,
     }
 }
 
 pub fn dotted_grid(c: &Canvas) -> Stroke {
     let u = c.line_unit();
     Stroke { color: Color(0.75, 0.75, 0.75), width: 0.9 * u, dash: Some(vec![1.5 * u, 3.0 * u]) }
+}
+
+/// Draw configurable major (and optional minor) x/y grid lines inside `f`.
+pub fn draw_grid_lines(
+    c: &mut Canvas,
+    f: &Frame,
+    xdiv: &Divisions,
+    ydiv: &Divisions,
+    cfg: GridConfig,
+    default_color: Color,
+    default_alpha: f64,
+) {
+    if !cfg.x && !cfg.y {
+        return;
+    }
+    let col = cfg.color.unwrap_or(default_color);
+    let alpha = if cfg.color.is_some() || cfg.alpha < 1.0 { cfg.alpha } else { default_alpha };
+    let major_pen = cfg.style.stroke(c, col, cfg.width);
+    let minor_pen = LineStyle::Dotted.stroke(c, col, (cfg.width * 0.72).max(0.45));
+    let minor_alpha = (alpha * 0.55).clamp(0.08, 1.0);
+
+    if !cfg.style.is_none() {
+        if cfg.x {
+            for t in &xdiv.ticks {
+                if t.at <= 1e-6 || t.at >= 1.0 - 1e-6 {
+                    continue;
+                }
+                let x = f.x0 + t.at * (f.x1 - f.x0);
+                if t.rank == 0 {
+                    c.line_alpha(x, f.top, x, f.bottom, &major_pen, alpha);
+                } else if cfg.minor && t.rank == 1 {
+                    c.line_alpha(x, f.top, x, f.bottom, &minor_pen, minor_alpha);
+                }
+            }
+        }
+        if cfg.y {
+            for t in &ydiv.ticks {
+                if t.at <= 1e-6 || t.at >= 1.0 - 1e-6 {
+                    continue;
+                }
+                let y = f.bottom - t.at * (f.bottom - f.top);
+                if t.rank == 0 {
+                    c.line_alpha(f.x0, y, f.x1, y, &major_pen, alpha);
+                } else if cfg.minor && t.rank == 1 {
+                    c.line_alpha(f.x0, y, f.x1, y, &minor_pen, minor_alpha);
+                }
+            }
+        }
+    }
+}
+
+/// Draw vertical and horizontal reference lines (`vlines` / `hlines`) inside a clipped frame.
+pub fn draw_ref_lines(c: &mut Canvas, pad: &Pad, f: &Frame, vlines: &[RefLine], hlines: &[RefLine], theme: Theme) {
+    for rl in vlines {
+        if f.logx && rl.pos <= 0.0 {
+            continue;
+        }
+        let u = f.ux(rl.pos);
+        if u < f.ux_min() || u > f.ux_max() {
+            continue;
+        }
+        let x = f.px(u);
+        if !rl.style.is_none() {
+            let pen = rl.style.stroke(c, rl.color, rl.width);
+            c.line(x, f.top, x, f.bottom, &pen);
+        }
+        if !rl.label.is_empty() {
+            let right_side = rl.label_right.unwrap_or(x < f.x0 + 0.45 * (f.x1 - f.x0));
+            let (lx, align) = if right_side { (x + 8.0, 13) } else { (x - 8.0, 33) };
+            Latex::new(&rl.label, pix(lx), pix(f.top + 18.0), 0.029, theme.font, align)
+                .color(rl.color)
+                .draw(c, pad);
+        }
+    }
+    for rl in hlines {
+        if f.logy && rl.pos <= 0.0 {
+            continue;
+        }
+        let u = f.uy(rl.pos);
+        if u < f.uy_min() || u > f.uy_max() {
+            continue;
+        }
+        let y = f.py(u);
+        if !rl.style.is_none() {
+            let pen = rl.style.stroke(c, rl.color, rl.width);
+            c.line(f.x0, y, f.x1, y, &pen);
+        }
+        if !rl.label.is_empty() {
+            Latex::new(&rl.label, pix(f.x1 - 10.0), pix(y - 6.0), 0.028, theme.font, 31)
+                .color(rl.color)
+                .draw(c, pad);
+        }
+    }
 }
 
 /// Draw experiment label, luminosity/energy text, and any extra lines using the resolved [`Theme`].
@@ -165,9 +641,9 @@ pub fn draw_header_above(c: &mut Canvas, pad: &Pad, f: &Frame, meta: &Meta, size
     above.draw_experiment_header(c, pad, f, &meta.cms_label, &meta.lumi_label, &[], size);
 }
 
-/// Draw standard white frame, optional grid, numeric x & y axes, and axis titles following `theme`.
+/// Draw standard white frame, configurable grid, numeric x & y axes, and axis titles.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_axes_and_titles(
+pub fn draw_axes_with_grid(
     c: &mut Canvas,
     pad: &Pad,
     pad_rect: &PadRect,
@@ -176,9 +652,10 @@ pub fn draw_axes_and_titles(
     y_title: &str,
     draw_x_labels: bool,
     theme: Theme,
+    grid_cfg: GridConfig,
 ) {
     let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
-    let g = dotted_grid(c);
+    let no_grid = dotted_grid(c);
     let xdiv = if f.logx {
         axis::log(f.xmin, f.xmax, 6, (f.x1 - f.x0) / pad_rect.w)
     } else {
@@ -189,6 +666,8 @@ pub fn draw_axes_and_titles(
     } else {
         axis::linear(f.ymin, f.ymax, 510)
     };
+
+    draw_grid_lines(c, f, &xdiv, &ydiv, grid_cfg, Color(0.75, 0.75, 0.75), 1.0);
 
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
     HorizontalAxis {
@@ -204,9 +683,9 @@ pub fn draw_axes_and_titles(
         label_size: 0.038,
         label_offset: 0.008,
         font: theme.font,
-        grid_to: theme.grid.then_some(f.top),
+        grid_to: None,
     }
-    .draw(c, pad, &black, &g);
+    .draw(c, pad, &black, &no_grid);
 
     // Top ticks (inward, no labels)
     let top_tick = theme.x_tick_size * (f.x1 - f.x0) / pad_rect.w * pad_rect.h;
@@ -227,9 +706,9 @@ pub fn draw_axes_and_titles(
         label_size: 0.038,
         label_offset: 0.008,
         font: theme.font,
-        grid_to: theme.grid.then_some(f.x1),
+        grid_to: None,
     }
-    .draw(c, pad, &black, &g);
+    .draw(c, pad, &black, &no_grid);
 
     // Right ticks (inward, no labels)
     let right_tick = theme.y_tick_size * (f.bottom - f.top) / pad_rect.h * pad_rect.w;
@@ -243,7 +722,8 @@ pub fn draw_axes_and_titles(
             TitleAlign::Center => (0.5 * (f.x0 + f.x1), 22),
             TitleAlign::End => (f.x1, 32),
         };
-        Latex::new(x_title, pix(tx), pix(f.bottom + 54.0), 0.044, theme.font, align).draw(c, pad);
+        let extra_y = if f.logx { 4.0 } else { 0.0 };
+        Latex::new(x_title, pix(tx), pix(f.bottom + 54.0 + extra_y), 0.044, theme.font, align).draw(c, pad);
     }
     if !y_title.is_empty() {
         let (ty, align) = match theme.title_align {
@@ -254,6 +734,21 @@ pub fn draw_axes_and_titles(
             .angle(90.0)
             .draw(c, pad);
     }
+}
+
+/// Draw standard white frame, optional grid, numeric x & y axes, and axis titles following `theme`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_axes_and_titles(
+    c: &mut Canvas,
+    pad: &Pad,
+    pad_rect: &PadRect,
+    f: &Frame,
+    x_title: &str,
+    y_title: &str,
+    draw_x_labels: bool,
+    theme: Theme,
+) {
+    draw_axes_with_grid(c, pad, pad_rect, f, x_title, y_title, draw_x_labels, theme, GridConfig::from_theme(theme));
 }
 
 /// Redraw clean black frame border + ticks on top of plotted bands/curves.
@@ -293,6 +788,16 @@ pub struct LegendItem {
     pub fill: Option<(Color, f64)>,
     pub line: Option<(Color, f64, LineStyle)>,
     pub marker: Option<(i32, f64, Color)>,
+}
+
+/// Compute the height (pixels) of a legend box rendered by [`draw_legend_box`].
+pub fn legend_box_height(n_items: usize, pad: &Pad, text_size: f64, theme: Theme) -> f64 {
+    if n_items == 0 {
+        return 0.0;
+    }
+    let pad_y = if theme.legend_frame { 9.0 } else { 4.0 };
+    let row_h = (text_size * pad.height * 1.48).max(24.0);
+    2.0 * pad_y + n_items as f64 * row_h
 }
 
 /// Draw an auto-sized legend anchored at `(x_anchor, y_top)` in pixels, styled according to `theme`
@@ -338,8 +843,10 @@ pub fn draw_legend_box(
             c.root_box(sx0, cy - hh, sx1, cy + hh, col, alpha);
         }
         if let Some((col, w, style)) = it.line {
-            let s = style.stroke(c, col, w);
-            c.line(sx0, cy, sx1, cy, &s);
+            if !style.is_none() {
+                let s = style.stroke(c, col, w);
+                c.line(sx0, cy, sx1, cy, &s);
+            }
         }
         if let Some((m_style, m_size, col)) = it.marker {
             marker::draw(c, m_style, sxm, cy, m_size, col);
@@ -415,6 +922,7 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "roc",
     "massfit",
     "spectrum",
+    "hist",
     "hist2d",
 ];
 
@@ -431,6 +939,7 @@ pub fn schema(name: &str) -> Option<&'static str> {
         "roc" => Some(roc::SCHEMA),
         "massfit" => Some(massfit::SCHEMA),
         "spectrum" => Some(spectrum::SCHEMA),
+        "hist" | "hist1d" => Some(hist::SCHEMA),
         "hist2d" => Some(hist2d::SCHEMA),
         "stack" => Some(
             r##"{
@@ -552,6 +1061,26 @@ mod tests {
             let s = schema(name).unwrap_or_else(|| panic!("missing schema for {name}"));
             assert!(!s.trim().is_empty(), "empty schema for {name}");
         }
+        assert_eq!(schema("hist1d"), schema("hist"));
         assert!(schema("nonexistent").is_none());
+    }
+
+    #[test]
+    fn colors_line_styles_and_markers_parse_cleanly() {
+        assert_eq!(resolve_color("#f0a", None), Color::hex("#ff00aa"));
+        assert_eq!(resolve_color("crimson", None), Color::hex("#BD1F01"));
+        assert_eq!(resolve_color("kBlue", None), Color::hex("#1F77B4"));
+        let atlas = Theme::for_experiment(Experiment::Atlas, None, None, None, None);
+        assert_eq!(resolve_color("C0", Some(atlas)), Some(atlas.color(0)));
+
+        assert_eq!(LineStyle::parse(Some("--"), LineStyle::Solid), LineStyle::Dashed);
+        assert_eq!(LineStyle::parse(Some("-."), LineStyle::Solid), LineStyle::DashDot);
+        assert_eq!(LineStyle::parse(Some("longdash"), LineStyle::Solid), LineStyle::LongDash);
+        assert_eq!(LineStyle::parse(Some("none"), LineStyle::Solid), LineStyle::None);
+
+        assert_eq!(parse_marker(Some(&serde_json::json!("o")), None), Some(20));
+        assert_eq!(parse_marker(Some(&serde_json::json!("open_square")), None), Some(25));
+        assert_eq!(parse_marker(Some(&serde_json::json!("none")), Some(20)), None);
+        assert_eq!(parse_marker(Some(&serde_json::json!(29)), None), Some(29));
     }
 }

@@ -40,6 +40,8 @@ __all__ = [
     "eff",
     "forest",
     "gof",
+    "hist",
+    "hist1d",
     "hist2d",
     "impacts",
     "limits",
@@ -203,8 +205,18 @@ def spectrum(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float 
     return render("spectrum", spec, out=out, dpi=dpi, **kwargs)
 
 
+def hist(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> Figure:
+    """Draw a generic 1D histogram (pre-binned or raw samples; step, filled, hatched, bar, points, or stacked)."""
+    return render("hist", spec, out=out, dpi=dpi, **kwargs)
+
+
+def hist1d(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> Figure:
+    """Alias for :func:`hist`: draw a generic 1D histogram."""
+    return render("hist", spec, out=out, dpi=dpi, **kwargs)
+
+
 def hist2d(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> Figure:
-    """Draw a continuous 2D density / Dalitz / phase-space histogram heatmap with colour bar."""
+    """Draw a generic 2D histogram / Dalitz / phase-space heatmap (colz or box, log-x/y/z, grids, contours)."""
     return render("hist2d", spec, out=out, dpi=dpi, **kwargs)
 
 

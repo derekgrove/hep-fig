@@ -1,0 +1,43 @@
+{
+  "experiment": "none",
+  "lumi_label": "#sqrt{s} = 13.6 TeV",
+  "x_title": "Jet p_{T} [GeV]",
+  "y_title": "Events / bin",
+  "log_x": true,
+  "log_y": true,
+  "grid": true,
+  "minor_grid": true,
+  "grid_style": "dashed",
+  "grid_color": "#B8C4D0",
+  "edges": [10, 15, 22, 32, 46, 68, 100, 150, 220, 320, 460, 680, 1000],
+  "vlines": [
+    {"x": 100.0, "label": "p_{T} > 100 GeV", "color": "darkorange", "style": "dashdot", "width": 1.9}
+  ],
+  "histograms": [
+    {
+      "label": "Background MC",
+      "values": [48000, 29500, 17200, 9400, 4850, 2320, 1040, 440, 172, 62, 21, 6.8],
+      "draw": "stepfilled",
+      "color": "steelblue",
+      "fill_alpha": 0.24,
+      "hatch": "/",
+      "line_width": 2.2
+    },
+    {
+      "label": "Signal (m_{X} = 400 GeV)",
+      "values": [12, 26, 58, 130, 290, 560, 920, 1180, 740, 220, 38, 5.2],
+      "draw": "step",
+      "color": "crimson",
+      "style": "longdash",
+      "line_width": 2.6
+    },
+    {
+      "label": "Pseudo-data",
+      "values": [47850, 29620, 17110, 9480, 4810, 2380, 1065, 428, 181, 58, 23, 6],
+      "draw": "points",
+      "color": "black",
+      "marker": "o",
+      "poisson_errors": true
+    }
+  ]
+}

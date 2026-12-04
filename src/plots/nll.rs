@@ -13,7 +13,7 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex};
 
 use super::{
-    draw_axes_and_titles, draw_header_above, draw_legend_box, json_f64_vec, parse_color, redraw_frame_ticks,
+    draw_axes_with_grid, draw_header_above, draw_legend_box, json_f64_vec, parse_color, redraw_frame_ticks,
     LegendItem, LineStyle, Meta, H, PT, W,
 };
 
@@ -115,7 +115,7 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
 
     let theme = spec.meta.theme;
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
-    draw_axes_and_titles(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme);
+    draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
 
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
     if spec.show_cl_lines {
