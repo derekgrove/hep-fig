@@ -142,6 +142,7 @@ def test_fluent_builder_data_mc_and_auto_ratio_significance_pads(tmp_path: Path)
     assert p0["legend"]["ncol"] == 2
     kinds_p0 = [ly["kind"] for ly in p0["layers"]]
     assert kinds_p0 == ["hist_stack", "hist", "data", "vline", "arrow"]
+    assert p0["layers"][2]["offscale_arrows"] is False
     arrow = p0["layers"][-1]
     assert arrow["coords"] == "axes"
     assert abs(arrow["x1"] - 0.5) < 1e-9  # 300 is midpoint of [200, 400]
@@ -215,6 +216,7 @@ def test_pull_pad_bars_and_points() -> None:
     pts = spec["panels"][2]["layers"][1]
     assert pts["kind"] == "data"
     assert pts["errors"] == [1.0, 1.0, 1.0]
+    assert pts["offscale_arrows"] is True
 
 
 def test_exclusion_overlay_sidebar_contours_and_forbidden_wedge() -> None:
@@ -264,9 +266,20 @@ def test_exclusion_overlay_sidebar_contours_and_forbidden_wedge() -> None:
 
     kinds = [ly["kind"] for ly in p0["layers"]]
     assert kinds == ["vspan", "band", "annotation", "curve", "curve", "curve"]
-    # Forbidden wedge sampled smoothly along log-y diagonal
-    wedge_poly = p0["layers"][1]["polygons"][0]
+    # LEP2 vspan has crisp dotted border edge
+    lep_span = p0["layers"][0]
+    assert lep_span["edge_color"] == "#666666"
+    assert lep_span["edge_style"] == "dotted"
+    # Forbidden wedge uses light hatch + translucent white pill behind label
+    wedge_layer = p0["layers"][1]
+    assert wedge_layer["color"] == "#EAECEE"
+    assert wedge_layer["hatch"] == "/"
+    assert wedge_layer["hatch_color"] == "#B5BCC4"
+    wedge_poly = wedge_layer["polygons"][0]
     assert len(wedge_poly) > 10
+    wedge_ann = p0["layers"][2]
+    assert wedge_ann["bg"] == "#FFFFFF"
+    assert wedge_ann["bg_alpha"] == 0.82
     # NaN-separated obs split cleanly into 2 finite segments with glow
     obs_curve = p0["layers"][4]
     assert len(obs_curve["segments"]) == 2
@@ -281,6 +294,8 @@ def test_exclusion_overlay_sidebar_contours_and_forbidden_wedge() -> None:
 def test_grid_inset_secondary_axes_and_all_15_layer_kinds() -> None:
     fig = Figure(experiment="atlas", status="Internal", suptitle="Grid + Inset + All Layers", footnote="ATLAS Run 2")
     p_left, p_right = fig.grid(1, 2, col_gap=40.0)
+    assert p_left.set_title("Left Panel") is p_left
+    assert p_right.set_title("Right Panel") is p_right
     inset_p = fig.inset([0.55, 0.55, 0.40, 0.38], parent=p_right)
 
     p_left.set_x2("Top X [GeV]", range=(0, 100), tick_dir="out")
@@ -306,6 +321,8 @@ def test_grid_inset_secondary_axes_and_all_15_layer_kinds() -> None:
     spec = fig.to_dict()
     assert spec["layout"] == {"kind": "grid", "rows": 1, "cols": 2, "shared_x": False, "col_gap": 40.0}
     assert len(spec["panels"]) == 3
+    assert spec["panels"][0]["title"] == "Left Panel"
+    assert spec["panels"][1]["title"] == "Right Panel"
     assert spec["panels"][2]["inset"] == {"parent": 1, "rect": [0.55, 0.55, 0.40, 0.38]}
     assert spec["panels"][0]["colorbar"]["reversed"] is True
     assert spec["panels"][0]["y2_axis"]["color"] == "#D62728"
@@ -365,9 +382,13 @@ def test_style_c_presets_return_customizable_figures() -> None:
     )
     d_sys = f_sys.to_dict()
     assert d_sys["experiment"] == "atlas"
-    assert [ly["kind"] for ly in d_sys["panels"][0]["layers"]] == ["hist", "hist", "hist", "vline"]
+    assert [ly["kind"] for ly in d_sys["panels"][0]["layers"]] == ["hist", "hist", "hist", "hist", "vline"]
     assert d_sys["panels"][0]["layers"][0]["draw"] == "stepfilled"
+    assert d_sys["panels"][0]["layers"][0]["width"] == 0.0
     assert d_sys["panels"][0]["layers"][1]["draw"] == "step"
+    assert d_sys["panels"][0]["layers"][1]["color"] == "#000000"
+    assert "label" not in d_sys["panels"][0]["layers"][1]
+    assert d_sys["panels"][0]["layers"][2]["draw"] == "step"
 
     # 4. brazil_plot
     f_br = brazil_plot(
@@ -472,21 +493,131 @@ def test_top_level_alias_routing(monkeypatch: Any) -> None:
 
     monkeypatch.setattr(hep_fig, "render_json", _fake_render_json)
 
-    # Classic dict/kwargs route to v0.9.0 kinds
-    hep_fig.dist1d(edges=[0, 1, 2], values=[3, 4])
+    # All 5 core semantic archetypes always route directly to their archetype kind
+    hep_fig.dist1d(edges=[0, 1, 2], backgrounds=[{"label": "SM", "values": [3, 4]}])
     hep_fig.plane2d(values=[[1, 2], [3, 4]])
-    hep_fig.curve1d(edges=[0, 1], series=[{"label": "A", "values": [1]}])
+    hep_fig.curve1d(x=[1, 2], bands=[{"y_lo": [0.5, 0.4], "y_hi": [1.5, 1.4]}])
     hep_fig.table2d(values=[[1.0]])
-    hep_fig.summary1d(entries=[])
-    assert [k for k, _ in seen] == ["hist", "hist2d", "overlay", "matrix", "forest"]
+    hep_fig.summary1d(rows=[{"label": "A", "value": 1.0}])
+    assert [k for k, _ in seen] == ["dist1d", "plane2d", "curve1d", "table2d", "summary1d"]
 
-    # Scene IR Figure or panels dict routes to "figure"
+    # figure() routes directly to "figure" for both Figure builders and raw Scene IR dicts
     seen.clear()
     fig = data_mc(edges=[0, 1, 2], backgrounds={"SM": [10, 20]}, data=[11, 18])
     hep_fig.figure(fig)
-    hep_fig.dist1d(fig.to_dict())
-    hep_fig.plane2d({"panels": [{"layers": []}]})
-    assert [k for k, _ in seen] == ["figure", "figure", "figure"]
+    hep_fig.figure({"panels": [{"layers": []}]})
+    assert [k for k, _ in seen] == ["figure", "figure"]
+
+
+def test_panel_set_title_offscale_defaults_and_preset_polish(monkeypatch: Any) -> None:
+    # 1. Panel.set_title sets/clears title and invalidates render cache
+    render_calls = 0
+
+    def _fake_render(_spec_json: str) -> Any:
+        nonlocal render_calls
+        render_calls += 1
+        return {"call": render_calls}
+
+    monkeypatch.setattr(hep_fig.builder, "_native_render_figure", _fake_render)
+
+    fig = Figure()
+    p = fig.main
+    assert p.set_title("SR-A") is p
+    assert fig.to_dict()["panels"][0]["title"] == "SR-A"
+    fig.render()
+    assert render_calls == 1
+    p.set_title("SR-B")
+    assert fig.to_dict()["panels"][0]["title"] == "SR-B"
+    fig.render()
+    assert render_calls == 2
+    p.set_title(None)
+    assert "title" not in fig.to_dict()["panels"][0]
+    fig.render()
+    assert render_calls == 3
+
+    # 2. offscale_arrows defaults: False on main add_data, True on ratio & pull pads
+    f_dmc = data_mc(
+        edges=[0, 10, 20],
+        backgrounds={"SM": [10.0, 2.0]},
+        data=[12.0, 0.0],
+        legend_size=0.026,
+        legend_frame=True,
+    )
+    d_dmc = f_dmc.to_dict()
+    main_data = next(ly for ly in d_dmc["panels"][0]["layers"] if ly["kind"] == "data")
+    ratio_data = next(ly for ly in d_dmc["panels"][1]["layers"] if ly["kind"] == "data")
+    assert main_data["offscale_arrows"] is False
+    assert ratio_data["offscale_arrows"] is True
+    assert d_dmc["panels"][0]["legend"]["size"] == 0.026
+    assert d_dmc["panels"][0]["legend"]["frame"] is True
+
+    # 3. sr_summary: main offscale_arrows=False, ratio offscale_arrows=True, legend_size/frame
+    f_sr = sr_summary(
+        categories=["SR1", "SR2"],
+        backgrounds={"SM": [10.0, 1.5]},
+        data=[9.0, 0.0],
+        legend_size=0.024,
+        legend_frame=False,
+    )
+    d_sr = f_sr.to_dict()
+    sr_main_data = next(ly for ly in d_sr["panels"][0]["layers"] if ly["kind"] == "data")
+    sr_ratio_data = next(ly for ly in d_sr["panels"][1]["layers"] if ly["kind"] == "data")
+    assert sr_main_data["offscale_arrows"] is False
+    assert sr_ratio_data["offscale_arrows"] is True
+    assert d_sr["panels"][0]["legend"]["size"] == 0.024
+    assert d_sr["panels"][0]["legend"]["frame"] is False
+
+    # 4. syst_breakdown: legend_size/frame + custom/disabled total_edge_color
+    f_sys_custom = syst_breakdown(
+        categories=["SR1", "SR2"],
+        total=[15.0, 22.0],
+        components={"JES": [10.0, 12.0]},
+        total_edge_color="#112233",
+        legend_size=0.025,
+        legend_frame=True,
+    )
+    d_sys_custom = f_sys_custom.to_dict()
+    assert d_sys_custom["panels"][0]["legend"]["size"] == 0.025
+    assert d_sys_custom["panels"][0]["legend"]["frame"] is True
+    assert d_sys_custom["panels"][0]["layers"][0]["draw"] == "stepfilled"
+    assert d_sys_custom["panels"][0]["layers"][0]["width"] == 0.0
+    assert d_sys_custom["panels"][0]["layers"][1]["draw"] == "step"
+    assert d_sys_custom["panels"][0]["layers"][1]["color"] == "#112233"
+    assert "label" not in d_sys_custom["panels"][0]["layers"][1]
+
+    f_sys_no_edge = syst_breakdown(
+        categories=["SR1", "SR2"],
+        total=[15.0, 22.0],
+        components={"JES": [10.0, 12.0]},
+        total_edge_color=None,
+    )
+    d_sys_no_edge = f_sys_no_edge.to_dict()
+    assert [ly["kind"] for ly in d_sys_no_edge["panels"][0]["layers"]] == ["hist", "hist"]
+    assert d_sys_no_edge["panels"][0]["layers"][0]["width"] == 1.6
+
+    # 5. exclusion_overlay: legend_size/frame with sidebar=True and sidebar=False
+    f_ov_sb = exclusion_overlay(
+        x_range=(80, 260),
+        y_range=(1, 100),
+        sidebar=True,
+        legend_size=0.023,
+        legend_frame=False,
+    )
+    d_ov_sb = f_ov_sb.to_dict()
+    sb_leg = next(b for b in d_ov_sb["sidebar"]["blocks"] if b["kind"] == "legend")
+    assert sb_leg["size"] == 0.023
+    assert sb_leg["frame"] is False
+
+    f_ov_inline = exclusion_overlay(
+        x_range=(80, 260),
+        y_range=(1, 100),
+        sidebar=False,
+        legend_size=0.027,
+        legend_frame=True,
+    )
+    d_ov_inline = f_ov_inline.to_dict()
+    assert d_ov_inline["panels"][0]["legend"]["size"] == 0.027
+    assert d_ov_inline["panels"][0]["legend"]["frame"] is True
 
 
 def test_real_numpy_arrays_and_scalars() -> None:

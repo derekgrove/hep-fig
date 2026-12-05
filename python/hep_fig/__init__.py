@@ -177,16 +177,6 @@ def _to_json_spec(spec: SpecInput, overrides: dict[str, Any]) -> str:
     return json.dumps(_normalize(data))
 
 
-def _is_figure_spec(spec: SpecInput, overrides: dict[str, Any]) -> bool:
-    if isinstance(spec, Figure) and not isinstance(spec, RenderedFigure):
-        return True
-    if "panels" in overrides:
-        return True
-    if isinstance(spec, Mapping) and "panels" in spec:
-        return True
-    return False
-
-
 @overload
 def schema(name: str, *, raw: bool = False) -> dict[str, Any] | str: ...
 
@@ -205,7 +195,7 @@ def render(
     dpi: float = 200.0,
     **kwargs: Any,
 ) -> RenderedFigure:
-    """Render any JSON-driven figure (*figure*, *brazil*, *nll*, *matrix*, *overlay*, *forest*, *gof*, *eff*, *roc*, *hist*, *hist2d*, *points*).
+    """Render any JSON-driven figure (*figure*, *dist1d*, *plane2d*, *curve1d*, *table2d*, *summary1d*, *brazil*, *nll*, *matrix*, *overlay*, *forest*, *gof*, *eff*, *roc*, *hist*, *hist2d*, *points*).
 
     Accepts a Python ``dict`` (NumPy arrays supported), a :class:`Figure` builder, a path to a
     ``.json`` file, or direct keyword arguments matching ``hep_fig.schema(kind)``.
@@ -223,33 +213,28 @@ def figure(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 
 
 
 def dist1d(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> RenderedFigure:
-    """Render a 1D binned distribution (forwards to ``figure`` if ``panels`` is present, else ``hist``)."""
-    kind = "figure" if _is_figure_spec(spec, kwargs) else "hist"
-    return render(kind, spec, out=out, dpi=dpi, **kwargs)
+    """Render a 1D binned distribution via the ``dist1d`` semantic archetype."""
+    return render("dist1d", spec, out=out, dpi=dpi, **kwargs)
 
 
 def plane2d(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> RenderedFigure:
-    """Render a 2D plane / heatmap / contour figure (forwards to ``figure`` if ``panels`` is present, else ``hist2d``)."""
-    kind = "figure" if _is_figure_spec(spec, kwargs) else "hist2d"
-    return render(kind, spec, out=out, dpi=dpi, **kwargs)
+    """Render a 2D plane / heatmap / contour figure via the ``plane2d`` semantic archetype."""
+    return render("plane2d", spec, out=out, dpi=dpi, **kwargs)
 
 
 def curve1d(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> RenderedFigure:
-    """Render a 1D curve / shape overlay figure (forwards to ``figure`` if ``panels`` is present, else ``overlay``)."""
-    kind = "figure" if _is_figure_spec(spec, kwargs) else "overlay"
-    return render(kind, spec, out=out, dpi=dpi, **kwargs)
+    """Render a 1D curve / band / limit figure via the ``curve1d`` semantic archetype."""
+    return render("curve1d", spec, out=out, dpi=dpi, **kwargs)
 
 
 def table2d(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> RenderedFigure:
-    """Render a 2D matrix / table figure (forwards to ``figure`` if ``panels`` is present, else ``matrix``)."""
-    kind = "figure" if _is_figure_spec(spec, kwargs) else "matrix"
-    return render(kind, spec, out=out, dpi=dpi, **kwargs)
+    """Render a 2D matrix / table figure via the ``table2d`` semantic archetype."""
+    return render("table2d", spec, out=out, dpi=dpi, **kwargs)
 
 
 def summary1d(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> RenderedFigure:
-    """Render a 1D horizontal measurement summary / forest figure (forwards to ``figure`` if ``panels`` is present, else ``forest``)."""
-    kind = "figure" if _is_figure_spec(spec, kwargs) else "forest"
-    return render(kind, spec, out=out, dpi=dpi, **kwargs)
+    """Render a 1D horizontal measurement summary / forest figure via the ``summary1d`` semantic archetype."""
+    return render("summary1d", spec, out=out, dpi=dpi, **kwargs)
 
 
 def brazil(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> RenderedFigure:
