@@ -24,6 +24,9 @@ pub const SCHEMA: &str = r#"{
   "fields": {
     "x_labels": "string[] — column labels (left to right)",
     "y_labels": "string[] (optional) — row labels (top to bottom; defaults to x_labels)",
+    "x_label_angle": "number -90..90 (optional; defaults to -90 when ncols >= 15 or labels would collide at -45, else -45)",
+    "x_label_size": "number 0.006..0.06 (optional; auto-scaled to prevent collision)",
+    "y_label_size": "number 0.006..0.06 (optional; auto-scaled to prevent collision)",
     "values": "number[][] — rows top-to-bottom, each of length x_labels.len()",
     "palette": "rdbu (default, diverging) | viridis | bird | plasma | inferno | magma | cividis | turbo | coolwarm | ylgnbu | ylorrd | pubu | pubugn | bupu | spectral | blues | reds | greens | greys (append `_r` to reverse) OR string[] of hex/named colours",
     "palette_stops": "[[stop_0_to_1, colour], ...] (optional) — arbitrary custom colourmap stops",
@@ -50,6 +53,9 @@ pub struct MatrixSpec {
     pub meta: Meta,
     pub x_labels: Vec<String>,
     pub y_labels: Vec<String>,
+    pub x_label_angle: Option<f64>,
+    pub x_label_size: Option<f64>,
+    pub y_label_size: Option<f64>,
     /// Rows in top-to-bottom order (`values[row][col]`).
     pub values: Vec<Vec<f64>>,
     pub palette: MatrixPalette,
@@ -125,6 +131,21 @@ impl MatrixSpec {
             let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
             (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
         });
+        let x_label_angle = v
+            .get("x_label_angle")
+            .and_then(Value::as_f64)
+            .filter(|a| a.is_finite())
+            .map(|a| a.clamp(-90.0, 90.0));
+        let x_label_size = v
+            .get("x_label_size")
+            .and_then(Value::as_f64)
+            .filter(|s| s.is_finite())
+            .map(|s| s.clamp(0.006, 0.06));
+        let y_label_size = v
+            .get("y_label_size")
+            .and_then(Value::as_f64)
+            .filter(|s| s.is_finite())
+            .map(|s| s.clamp(0.006, 0.06));
         let z_title = v.get("z_title").and_then(Value::as_str).unwrap_or("Correlation coefficient").to_string();
         let precision = v.get("precision").and_then(Value::as_u64).unwrap_or(2) as usize;
         let show_values = v.get("show_values").and_then(Value::as_bool).unwrap_or(true);
@@ -132,6 +153,9 @@ impl MatrixSpec {
             meta,
             x_labels,
             y_labels,
+            x_label_angle,
+            x_label_size,
+            y_label_size,
             values,
             palette: pal,
             palette_reversed,
@@ -207,10 +231,98 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
     let log_hi = zmax.max(zmin * 1.01).log10();
 
     let theme = spec.meta.theme;
-    let f = pad_rect.frame(0.20, 0.19, 0.18, 0.08, 0.0, nx as f64, 0.0, ny as f64);
+    let right_m = 0.19;
+    let top_m = 0.08;
+
+    // Pass 1: estimate x-label angle, adaptive bottom margin, and adaptive left margin so even 35x35 matrices
+    // have zero label collision and zero canvas clipping.
+    let est_fw = w * (1.0 - 0.20 - right_m);
+    let est_cell_w = est_fw / nx as f64;
+    let base_xsize = spec
+        .x_label_size
+        .unwrap_or_else(|| (0.032 * (8.0 / nx.max(8) as f64).sqrt()).clamp(0.009, 0.032));
+    let (est_max_xw, est_max_xh) = spec.x_labels.iter().fold((0.0f64, 0.0f64), |(mw, mh), lbl| {
+        let sz = Latex::new(lbl, 0.0, 0.0, base_xsize, theme.font, 12).size(&pad);
+        (mw.max(sz.width), mh.max(sz.height()))
+    });
+    let x_angle = spec.x_label_angle.unwrap_or_else(|| {
+        let diag = std::f64::consts::FRAC_1_SQRT_2;
+        if nx >= 15
+            || est_max_xh > 0.72 * est_cell_w * diag
+            || est_max_xw * diag > (w * right_m - 12.0).max(20.0)
+        {
+            -90.0
+        } else {
+            -45.0
+        }
+    });
+    let mut xsize = if let Some(explicit) = spec.x_label_size {
+        explicit
+    } else {
+        let mut sz = base_xsize;
+        if x_angle.abs() >= 10.0 {
+            let perp = est_cell_w * x_angle.abs().to_radians().sin();
+            let max_sz = (0.80 * perp) / (pad.height * 1.05).max(1.0);
+            sz = sz.min(max_sz).max(0.007);
+        } else if est_max_xw > 0.88 * est_cell_w && est_max_xw > 0.0 {
+            sz = (sz * (0.88 * est_cell_w / est_max_xw)).max(0.007);
+        }
+        sz
+    };
+    let (mut max_xw, mut max_xh) = spec.x_labels.iter().fold((0.0f64, 0.0f64), |(mw, mh), lbl| {
+        let sz = Latex::new(lbl, 0.0, 0.0, xsize, theme.font, 12).size(&pad);
+        (mw.max(sz.width), mh.max(sz.height()))
+    });
+    let x_rad = x_angle.abs().to_radians();
+    let x_title_pad = if !spec.meta.x_title.is_empty() { 34.0 } else { 10.0 };
+    let needed_bot = 12.0 + max_xw * x_rad.sin() + max_xh * x_rad.cos() + x_title_pad;
+    let bot_m = (needed_bot / h).clamp(0.16, 0.40);
+    if spec.x_label_size.is_none() && needed_bot > bot_m * h {
+        let avail_depth = (bot_m * h - 12.0 - x_title_pad).max(24.0);
+        let cur_depth = (max_xw * x_rad.sin() + max_xh * x_rad.cos()).max(1.0);
+        xsize = (xsize * (avail_depth / cur_depth)).max(0.006);
+        let m = spec.x_labels.iter().fold((0.0f64, 0.0f64), |(mw, mh), lbl| {
+            let sz = Latex::new(lbl, 0.0, 0.0, xsize, theme.font, 12).size(&pad);
+            (mw.max(sz.width), mh.max(sz.height()))
+        });
+        max_xw = m.0;
+        max_xh = m.1;
+    }
+
+    // Y-label size and adaptive left margin
+    let est_fh = h * (1.0 - top_m - bot_m);
+    let est_cell_h = est_fh / ny as f64;
+    let mut ysize = if let Some(explicit) = spec.y_label_size {
+        explicit
+    } else {
+        let base_y = (0.032 * (8.0 / ny.max(8) as f64).sqrt()).clamp(0.008, 0.032);
+        let max_y = (0.82 * est_cell_h) / (pad.height * 1.05).max(1.0);
+        base_y.min(max_y).max(0.007)
+    };
+    let max_yw = spec
+        .y_labels
+        .iter()
+        .map(|l| Latex::new(l, 0.0, 0.0, ysize, theme.font, 32).size(&pad).width)
+        .fold(0.0f64, f64::max);
+    let left_m = ((max_yw + 24.0) / w).clamp(0.16, 0.34);
+
+    let f = pad_rect.frame(left_m, right_m, bot_m, top_m, 0.0, nx as f64, 0.0, ny as f64);
     let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
     let cell_w = (f.x1 - f.x0) / nx as f64;
     let cell_h = (f.bottom - f.top) / ny as f64;
+    // Refine xsize if adaptive left_m narrowed cell_w
+    if spec.x_label_size.is_none() {
+        if x_angle.abs() >= 10.0 {
+            let perp = cell_w * x_rad.sin();
+            let max_sz = (0.80 * perp) / (pad.height * 1.05).max(1.0);
+            if xsize > max_sz {
+                xsize = max_sz.max(0.006);
+            }
+        } else if max_xw > 0.88 * cell_w && max_xw > 0.0 {
+            xsize = (xsize * (0.88 * cell_w / max_xw)).max(0.006);
+        }
+    }
+    let _ = max_xh;
     let ndivz = discrete_n.map(|n| n as i32).unwrap_or(50);
 
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
@@ -273,22 +385,28 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
     draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
 
-    // X-axis tick labels (tilted 35 degrees for clean readability)
-    let xsize = (0.032 * (8.0 / nx.max(8) as f64).sqrt()).clamp(0.018, 0.032);
+    // X-axis tick labels with exact alignment for the resolved rotation angle
+    let x_align: u8 = if x_angle <= -75.0 {
+        12
+    } else if x_angle < -1.0 {
+        13
+    } else if x_angle <= 1.0 {
+        23
+    } else if x_angle < 75.0 {
+        33
+    } else {
+        32
+    };
     for (col, lbl) in spec.x_labels.iter().enumerate() {
         let cx = f.x0 + (col as f64 + 0.5) * cell_w;
-        Latex::new(lbl, pix(cx), pix(f.bottom + 10.0), xsize, theme.font, 33).angle(35.0).draw(&mut c, &pad);
+        Latex::new(lbl, pix(cx), pix(f.bottom + 8.0), xsize, theme.font, x_align)
+            .angle(x_angle)
+            .draw(&mut c, &pad);
     }
     // Y-axis tick labels (top to bottom)
     let y_avail = (f.x0 - 16.0).max(40.0);
-    let mut ysize = (0.032 * (8.0 / ny.max(8) as f64).sqrt()).clamp(0.018, 0.032);
-    let max_yw = spec
-        .y_labels
-        .iter()
-        .map(|l| Latex::new(l, 0.0, 0.0, ysize, theme.font, 32).size(&pad).width)
-        .fold(0.0f64, f64::max);
-    if max_yw > y_avail && max_yw > 0.0 {
-        ysize *= y_avail / max_yw;
+    if spec.y_label_size.is_none() && max_yw > y_avail && max_yw > 0.0 {
+        ysize = (ysize * (y_avail / max_yw)).max(0.006);
     }
     for (r, lbl) in spec.y_labels.iter().enumerate() {
         let cy = f.top + (r as f64 + 0.5) * cell_h;
@@ -373,5 +491,37 @@ mod tests {
         let spec2 = MatrixSpec::from_json(custom).unwrap();
         let svg2 = draw(&spec2).unwrap().svg();
         assert!(!svg2.contains("NaN") && svg2.contains("0.90"));
+    }
+
+    #[test]
+    fn auto_vertical_x_labels_and_adaptive_margins_for_35x35_matrix() {
+        let n = 35usize;
+        let labels: Vec<String> = (0..n).map(|i| format!("CMS_jes_Absolute_{i:02}")).collect();
+        let vals: Vec<Vec<f64>> = (0..n)
+            .map(|r| (0..n).map(|c| if r == c { 1.0 } else { 0.35 / (1.0 + (r as f64 - c as f64).abs()) }).collect())
+            .collect();
+        let spec_val = serde_json::json!({
+            "x_labels": labels,
+            "values": vals,
+            "show_values": false,
+            "z_title": "Correlation"
+        });
+        let spec = MatrixSpec::from_json(&spec_val.to_string()).unwrap();
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN"));
+        // 35 >= 15 => auto -90 deg (Canvas::text emits `rotate(90.0000 ...)` for -90 deg)
+        assert!(svg.contains("rotate(90.0000"), "expected -90 deg x labels for 35x35 matrix");
+        assert!(svg.contains("CMS_jes_Absolute_00") && svg.contains("CMS_jes_Absolute_34"));
+
+        // Explicit angle & sizes override
+        let custom = r##"{
+            "x_labels": ["A", "B", "C"],
+            "x_label_angle": 0.0,
+            "x_label_size": 0.025,
+            "y_label_size": 0.025,
+            "values": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        }"##;
+        let svg_c = draw(&MatrixSpec::from_json(custom).unwrap()).unwrap().svg();
+        assert!(!svg_c.contains("NaN") && !svg_c.contains("rotate(45.0000"));
     }
 }

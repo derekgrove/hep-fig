@@ -249,3 +249,102 @@ def test_cli_in_process_and_module_entrypoint(tmp_path: Path) -> None:
     if console_bin:
         proc2 = subprocess.run([console_bin, "schema", "brazil"], capture_output=True, text=True, check=True)
         assert "hep-fig brazil" in proc2.stdout
+
+
+def test_phase0_plot_fixes_from_python(tmp_path: Path) -> None:
+    # 1. hist: mixed stacked backgrounds + unstacked signal + hatched uncertainty + Garwood N=0 on log_y + title clearance
+    h_mixed = hep_fig.hist(
+        experiment="cms",
+        lumi_label="138 fb^{-1} (13 TeV)",
+        title="Mixed Stack + Signal + Garwood Data",
+        edges=[0, 10, 20, 30, 40],
+        stacked=True,
+        log_y=True,
+        y_range=[0.1, 200.0],
+        histograms=[
+            {"label": "DY", "values": [20, 40, 30, 5], "color": "skyblue"},
+            {"label": "t#bar{t}", "values": [10, 20, 15, 2], "color": "orange"},
+            {"label": "Bkg unc.", "values": [30, 60, 45, 7], "errors": [5, 8, 7, 2], "draw": "none", "error_style": "hatch", "error_hatch": "x", "color": "#444444"},
+            {"label": "Signal", "values": [3, 12, 18, 6], "draw": "step", "stacked": False, "color": "crimson", "style": "dashed"},
+            {"label": "Data", "values": [28, 62, 40, 0], "draw": "points", "error_mode": "garwood", "color": "black"},
+        ],
+    )
+    h_svg = h_mixed.to_svg()
+    assert "<svg" in h_svg and "NaN" not in h_svg
+    assert h_mixed.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    # 2. hist2d: contour/band-only mode without `values`, overlay alpha + zorder, title clearance
+    h2_plane = hep_fig.hist2d(
+        experiment="cms",
+        lumi_label="138 fb^{-1} (13 TeV)",
+        title="Exclusion Overlay Plane",
+        x_title="m_{1} [GeV]",
+        y_title="#Delta m [GeV]",
+        legend_pos="auto",
+        bands=[{"label": "LEP", "polygon": [[100, 1], [103.5, 1], [103.5, 40], [100, 40]], "color": "#94a4a2", "alpha": 0.4}],
+        overlays=[
+            {"label": "Contour A", "x": [100, 200, 300], "y": [5, 25, 12], "color": "#0072B2", "style": "solid", "zorder": 2},
+            {"label": "", "x": [100, 200, 300], "y": [5, 25, 12], "color": "#0072B2", "style": "solid", "line_width": 6.0, "alpha": 0.3, "zorder": -1},
+        ],
+    )
+    assert h2_plane.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    # 3. brazil: configurable CMS 2024+ colourblind bands, ATLAS blue dashed theory, legend_title
+    br = hep_fig.brazil(
+        experiment="atlas",
+        x=[200, 300, 400, 500],
+        exp=[12.0, 6.5, 4.1, 3.0],
+        exp_m1=[8.6, 4.7, 3.0, 2.2],
+        exp_p1=[17.0, 9.2, 5.8, 4.3],
+        exp_m2=[6.4, 3.5, 2.2, 1.6],
+        exp_p2=[23.0, 12.6, 8.0, 6.0],
+        obs=[14.2, 6.0, 4.6, 2.8],
+        theory=[85.0, 24.0, 7.2, 2.3],
+        band_1s_color="#85D1FB",
+        band_2s_color="#FFDF7F",
+        theory_color="#0072B2",
+        theory_style="dashed",
+        obs_label="Observed (95% CL)",
+        legend_title="95% CL upper limits",
+    )
+    assert br.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    # 4. matrix: 20x20 nuisance correlation matrix with auto -90 deg labels and custom sizes
+    n = 20
+    mat = hep_fig.matrix(
+        x_labels=[f"CMS_jes_Source_{i:02d}" for i in range(n)],
+        values=[[1.0 if r == c else 0.25 / (1 + abs(r - c)) for c in range(n)] for r in range(n)],
+        show_values=False,
+    )
+    assert mat.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    # 5. overlay: custom width/height + experiment theme applied to main & ratio pads
+    ov = hep_fig.overlay(
+        experiment="atlas",
+        width=1050,
+        height=620,
+        edges=[0, 50, 100, 150, 200],
+        series=[
+            {"label": "Nom", "values": [100, 200, 150, 80], "errors": [10, 14, 12, 9]},
+            {"label": "Alt", "values": [94, 212, 140, 85], "style": "dashed"},
+        ],
+    )
+    assert ov.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    # 6. limits: fractional .5 GeV masses + observed contour
+    frac_limits = tmp_path / "frac_limits.json"
+    pts = {}
+    for m1 in (100, 125, 150, 175, 200):
+        for dm_str, dm in (("2p5", 2.5), ("5", 5.0), ("7p5", 7.5), ("10", 10.0)):
+            m2 = m1 - dm
+            m2_str = f"{m2:.1f}".replace(".0", "").replace(".", "p")
+            r = 0.4 + ((m1 - 100) / 100.0) * 1.1
+            pts[f"sig_{m1}_{m2_str}"] = {"exp0": r, "exp+1": 1.3 * r, "exp-1": 0.75 * r, "obs": 1.05 * r}
+    import json
+
+    frac_limits.write_text(json.dumps(pts), encoding="utf-8")
+    out_lim = tmp_path / "frac_out"
+    files = hep_fig.limits(frac_limits, format="svg", out=out_lim)
+    assert len(files) == 2
+    for f in files:
+        assert "<svg" in Path(f).read_text(encoding="utf-8")

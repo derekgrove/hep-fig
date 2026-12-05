@@ -632,12 +632,96 @@ fn refusals_t6() {
 }
 
 #[test]
-fn signals_and_fit_change_nothing() {
+fn fit_name_changes_nothing() {
+    let plain = render(basic(), "fit_b").1.unwrap().svg();
+    assert_eq!(render(basic(), "prefit").1.unwrap().svg(), plain);
+}
+
+#[test]
+fn signals_are_drawn_with_legend_entries() {
     let plain = render(basic(), "fit_b").1.unwrap().svg();
     let mut with_signal = basic();
-    with_signal.signals.push(series("sig_m300_m250", &[1e4, 0.001, 3.0], &[1.0, 1.0, 1.0]));
-    assert_eq!(render(with_signal, "fit_b").1.unwrap().svg(), plain);
-    assert_eq!(render(basic(), "prefit").1.unwrap().svg(), plain);
+    with_signal.signals.push(series("sig_m300_m250", &[1e4, 0.5, 3.0], &[1.0, 0.2, 0.5]));
+    let svg = render(with_signal, "fit_b").1.unwrap().svg();
+    assert_ne!(svg, plain, "signals must be drawn instead of silently ignored");
+    assert!(!svg.contains("NaN") && !svg.contains("inf"));
+    assert!(svg.contains(">sig_m300_m250<"), "signal legend entry must appear");
+    assert!(svg.contains("stroke=\"#0052cc\""), "signal styled step curve must appear");
+}
+
+#[test]
+fn zero_count_garwood_draws_upward_bars_in_yield_and_ratio() {
+    let bkgs = vec![series("top", &[2.0, 10.0, 8.0], &[0.4, 1.0, 0.8])];
+    let data = series("data", &[0.0, 11.0, 9.0], &[0.92, 3.3, 3.0]);
+    let (lo0, hi0) = crate::shapes::garwood(0.0);
+    let (lo1, hi1) = crate::shapes::garwood(11.0);
+    let (lo2, hi2) = crate::shapes::garwood(9.0);
+    let mut stack = stack_data(CHANNELS.iter().map(|c| c.to_string()).collect(), bkgs, Some(data));
+    stack.data_errors = Some((vec![lo0, lo1, lo2], vec![hi0, hi1, hi2]));
+    let svg = render(stack, "fit_b").1.unwrap().svg();
+    assert!(!svg.contains("NaN") && !svg.contains("inf"));
+    // Bin 0 centre x: frame x0 = 0.07*1196 = 83.72, x1 = 0.88*1196 = 1052.48 -> width = 968.76, bin 0 center = 245.18
+    let bin0_bars: Vec<&str> = svg
+        .lines()
+        .filter(|l| l.starts_with("<line ") && l.contains("x1=\"245.1800\"") && l.contains("x2=\"245.1800\""))
+        .collect();
+    assert!(
+        bin0_bars.len() >= 2,
+        "expected N=0 Garwood upward error bars in BOTH upper yield pad and lower ratio pad, found {}",
+        bin0_bars.len()
+    );
+}
+
+#[test]
+fn long_left_tier_captions_never_clip_left_edge() {
+    let mut stack = basic();
+    stack.channels = vec!["ch1".into(), "ch2".into(), "ch3".into()];
+    let labels = StackLabels {
+        channels: stack.channels.clone(),
+        ticks: vec!["A".into(), "B".into(), "C".into()],
+        tiers: vec![
+            BracketTier { caption: "Category".into(), brackets: vec![(1, 3, "SR".into())] },
+            BracketTier { caption: "p_{T}^{miss} [GeV]".into(), brackets: vec![(1, 3, "[250, #infty)".into())] },
+        ],
+        heading: "Test".into(),
+    };
+    let group = Pattern { name: "g".into(), include: vec![".*".into()], exclude: Vec::new() };
+    let all = [group.clone()];
+    let svg = Ku::new()
+        .stack(&StackFigure { group: &group, all_groups: &all, labels: Some(&labels), fit: "fit_b", stack })
+        .unwrap()
+        .svg();
+    assert!(!svg.contains("NaN"));
+    // Every <text x="..."> element must start inside canvas (x >= 3.0)
+    for line in svg.lines().filter(|l| l.starts_with("<text ")) {
+        let x: f64 = line
+            .split("x=\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .and_then(|s| s.parse().ok())
+            .unwrap();
+        assert!(x >= 3.0, "clipped text element at x={x}: {line}");
+    }
+}
+
+#[test]
+fn sub_half_yields_not_clamped_to_half_and_runaway_ratio_clamped() {
+    let f = upper_frame();
+    let scale = LogScale::new(0.05, 30.0, f);
+    assert!(scale.low < 0.1, "sub-0.5 yield floor must not clamp to 0.5, got low={}", scale.low);
+    assert!(scale.row(0.05) < f.bottom - 1.0, "yield 0.05 should sit above frame bottom");
+
+    // 0.001 background bin with N=0 Garwood error (1.841 / 0.001 = 1841) must NOT explode ratio pad to [0, 1900]
+    let bkgs = vec![series("top", &[0.001, 10.0, 20.0], &[0.0005, 1.0, 2.0])];
+    let data = series("data", &[0.0, 11.0, 19.0], &[0.92, 3.3, 4.4]);
+    let (lo0, hi0) = crate::shapes::garwood(0.0);
+    let mut stack = stack_data(CHANNELS.iter().map(|c| c.to_string()).collect(), bkgs, Some(data));
+    stack.data_errors = Some((vec![lo0, 3.3, 4.4], vec![hi0, 3.3, 4.4]));
+    let svg = render(stack, "fit_b").1.unwrap().svg();
+    assert!(!svg.contains("NaN") && !svg.contains("inf"));
+    assert!(!svg.contains(">1000<") && !svg.contains(">1500<") && !svg.contains(">1900<"), "ratio pad exploded");
+    let (_, cap_hi) = quotient_range_capped(&[Quotient { r: 0.0, err_lo: 0.0, err_hi: 1841.0, valid: true }], RATIO_MAX_AUTO);
+    assert!((cap_hi - RATIO_MAX_AUTO).abs() < 1e-9);
 }
 
 #[test]

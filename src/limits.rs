@@ -15,9 +15,9 @@ use serde_json::Value;
 pub struct Point {
     /// The key as written in the file.
     pub key: String,
-    /// Parent and daughter masses in GeV, whole numbers.
-    pub mp: i64,
-    pub mc: i64,
+    /// Parent and daughter masses in GeV (supports fractional masses such as `292.5`).
+    pub mp: f64,
+    pub mc: f64,
     pub exp0: Option<f64>,
     pub exp_up: Option<f64>,
     pub exp_down: Option<f64>,
@@ -63,8 +63,8 @@ pub fn parse(text: &str, name: &str) -> Result<Limits, String> {
         let get = |k: &str| e.get(k).and_then(|x| x.as_f64());
         points.push(Point {
             key: key.clone(),
-            mp: mp.trunc() as i64,
-            mc: mc.trunc() as i64,
+            mp,
+            mc,
             exp0: get("exp0"),
             exp_up: get("exp+1"),
             exp_down: get("exp-1"),
@@ -127,14 +127,20 @@ mod tests {
                           "3000190.0": {"exp0": 9.9}}"#;
         let l = parse(collect, "datacards_Limits").unwrap();
         assert_eq!(l.points.len(), 2);
-        assert_eq!((l.points[0].mp, l.points[0].mc), (300, 180));
+        assert_eq!((l.points[0].mp, l.points[0].mc), (300.0, 180.0));
         assert_eq!(l.points[0].exp_up, Some(12.1));
         assert_eq!(l.points[1].obs, None);
         let combine_fit = r#"{"sig_model_10000_9700": {"exp-2": 0.27, "exp-1": 0.38, "exp0": 0.55, "exp+1": 0.77,
                           "exp+2": 1.1, "obs": 0.60}}"#;
         let l = parse(combine_fit, "x").unwrap();
-        assert_eq!((l.points[0].mp, l.points[0].mc), (100, 97));
+        assert_eq!((l.points[0].mp, l.points[0].mc), (100.0, 97.0));
         assert_eq!(l.points[0].exp0, Some(0.55));
+        let fractional = r#"{"sig_300_292p5": {"exp0": 0.85, "obs": 0.92}, "sig_112p5_100": {"exp0": 0.40}}"#;
+        let lf = parse(fractional, "frac").unwrap();
+        let p_300 = lf.points.iter().find(|p| p.key == "sig_300_292p5").unwrap();
+        assert_eq!((p_300.mp, p_300.mc), (300.0, 292.5));
+        let p_112 = lf.points.iter().find(|p| p.key == "sig_112p5_100").unwrap();
+        assert_eq!((p_112.mp, p_112.mc), (112.5, 100.0));
         assert!(parse("{}", "x").is_err());
     }
 }

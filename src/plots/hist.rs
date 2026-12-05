@@ -7,6 +7,7 @@
 //! bars or shaded/hatched uncertainty bands, normalization, cumulative curves, reference lines,
 //! statistics box, and cross-experiment themes (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::Value;
@@ -17,8 +18,8 @@ use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
 use super::{
     draw_annotations, draw_axes_with_grid, draw_hatch_rect, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
-    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, HatchStyle,
-    LegendObstacles, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
+    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, Experiment,
+    HatchStyle, LabelLoc, LegendObstacles, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -41,11 +42,15 @@ pub const SCHEMA: &str = r##"{
       "errors_lo": "number[] (optional) — asymmetric downward uncertainties",
       "errors_hi": "number[] (optional) — asymmetric upward uncertainties",
       "poisson_errors": "bool (default: false) — compute sqrt(N) / sqrt(sum w^2) bin errors",
-      "draw": "step (default) | stepfilled | bar | points | errorbar | line",
+      "poisson": "bool (default: false) — compute exact 68% CL Garwood asymmetric Poisson errors",
+      "error_mode": "auto | garwood | sqrt | none — error computation mode ('garwood' for exact 68% CL Poisson intervals)",
+      "draw": "step (default) | stepfilled | bar | points | errorbar | line | none",
+      "stacked": "bool (optional per-series override of top-level stacked; draw='points' never stacks)",
+      "stack_group": "string (optional named stack group, e.g. 'bkg', allowing mixed stacked + unstacked series)",
       "color": "#RRGGBB, #RGB, named colour (e.g. steelblue, crimson, kBlue), or C0..C9",
       "fill_color": "colour override for fill / hatch (optional)",
-      "fill_alpha": "number 0..1 (optional; fill opacity)",
-      "hatch": "none (default) | / | \\ | x | | | - | +",
+      "fill_alpha": "number 0..1 (optional; fill opacity; alias: alpha)",
+      "hatch": "none (default) | / | \\ | x | | | - | + (hatches the bar/histogram body only)",
       "style": "solid (-) | dashed (--) | dotted (:) | dashdot (-.) | longdash | dashdotdot | loosely_dashed | densely_dotted | none",
       "line_width": "number (default: 2.2)",
       "marker": "circle (o) | square (s) | triangle (^) | triangle_down (v) | diamond (d) | star (*) | cross (x) | plus (+) | open_circle | open_square | open_triangle | open_diamond | none | ROOT code",
@@ -54,9 +59,13 @@ pub const SCHEMA: &str = r##"{
       "clip_markers": "bool (optional override of top-level clip_markers)",
       "bar_width": "number 0.1..1.0 (default: 0.82; used when draw='bar')",
       "error_style": "bars | band | hatch | none (auto: bars for points, band for step/stepfilled)",
+      "error_hatch": "/ (default) | \\ | x | | | - | + (hatch pattern exclusively for error_style='hatch')",
+      "error_color": "colour (optional override for error bars/bands/hatch; defaults to #333333 for hatched bands on stepfilled/bar)",
       "x_err": "bool (default: true for points/errorbar) — draw horizontal half-bin error bars"
     }],
-    "stacked": "bool (default: false) — stack histograms cumulatively",
+    "stacked": "bool (default: false) — stack histograms cumulatively (points never stack; override per-series with stacked/stack_group)",
+    "poisson": "bool (default: false) — default exact 68% CL Garwood Poisson errors",
+    "error_mode": "auto | garwood | sqrt | none — default error computation mode",
     "normalize": "false (default) | true / unit | density | width | peak",
     "cumulative": "false (default) | true / forward | reverse",
     "stats_box": "bool (default: false) — show ROOT-style Entries / Mean / Std Dev summary box",
@@ -87,6 +96,7 @@ pub enum DrawMode {
     Bar,
     Points,
     Line,
+    None,
 }
 
 impl DrawMode {
@@ -97,8 +107,37 @@ impl DrawMode {
             Some("bar" | "bars") => Self::Bar,
             Some("points" | "point" | "errorbar" | "errorbars" | "markers" | "data") => Self::Points,
             Some("line" | "curve" | "polyline") => Self::Line,
+            Some("none" | "off") => Self::None,
             _ => default,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorMode {
+    Auto,
+    Garwood,
+    Sqrt,
+    None,
+}
+
+impl ErrorMode {
+    fn parse(item: &Value, root: &Value) -> Self {
+        if let Some(raw) = item.get("error_mode").or_else(|| root.get("error_mode")).and_then(Value::as_str) {
+            match raw.trim().to_ascii_lowercase().replace(['-', '_', ' '], "").as_str() {
+                "garwood" | "poissongarwood" | "asymmetric" | "exact" => return Self::Garwood,
+                "sqrt" | "sumw2" | "gaussian" | "symmetric" => return Self::Sqrt,
+                "none" | "off" => return Self::None,
+                _ => {}
+            }
+        }
+        if item.get("poisson").or_else(|| root.get("poisson")).and_then(Value::as_bool) == Some(true) {
+            return Self::Garwood;
+        }
+        if item.get("poisson_errors").or_else(|| root.get("poisson_errors")).and_then(Value::as_bool) == Some(true) {
+            return Self::Sqrt;
+        }
+        Self::Auto
     }
 }
 
@@ -190,6 +229,8 @@ pub struct HistSeries {
     pub err_lo: Option<Vec<f64>>,
     pub err_hi: Option<Vec<f64>>,
     pub draw: DrawMode,
+    pub stacked: bool,
+    pub stack_group: Option<String>,
     pub color: Color,
     pub fill_color: Color,
     pub fill_alpha: Option<f64>,
@@ -202,6 +243,9 @@ pub struct HistSeries {
     pub clip_markers: Option<bool>,
     pub bar_width: f64,
     pub error_style: ErrorStyle,
+    pub error_hatch: HatchStyle,
+    pub error_color: Option<Color>,
+    pub explicit_error_style: bool,
     pub x_err: bool,
     pub stats: HistStats,
 }
@@ -438,11 +482,7 @@ impl HistSpec {
         let mut series = Vec::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
             let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
-            let poisson = item
-                .get("poisson_errors")
-                .or_else(|| v.get("poisson_errors"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let error_mode = ErrorMode::parse(item, &v);
 
             let (edges, values, mut err_lo, mut err_hi, stats) =
                 if let Some(samples) = json_opt_f64_vec(item, "samples")?.or(json_opt_f64_vec(item, "data")?) {
@@ -459,10 +499,14 @@ impl HistSpec {
                     let edges = parse_bins_spec(item, &v, Some(&samples), meta.log_x, shared_sample_range)?
                         .ok_or_else(|| format!("histogram[{idx}] failed to determine bin edges"))?;
                     let (counts, sumw2_errs, st) = bin_samples(&samples, weights.as_deref(), &edges, clamp_flow);
-                    let (elo, ehi) = if poisson {
-                        (Some(sumw2_errs.clone()), Some(sumw2_errs))
-                    } else {
-                        (None, None)
+                    let (elo, ehi) = match error_mode {
+                        ErrorMode::Garwood => {
+                            let (lo, hi): (Vec<f64>, Vec<f64>) =
+                                counts.iter().map(|&c| crate::shapes::garwood(c)).unzip();
+                            (Some(lo), Some(hi))
+                        }
+                        ErrorMode::Sqrt => (Some(sumw2_errs.clone()), Some(sumw2_errs)),
+                        ErrorMode::Auto | ErrorMode::None => (None, None),
                     };
                     (edges, counts, elo, ehi, st)
                 } else {
@@ -509,7 +553,12 @@ impl HistSpec {
                             }
                             (Some(lo), Some(hi))
                         }
-                        (None, None, None) if poisson => {
+                        (None, None, None) if error_mode == ErrorMode::Garwood => {
+                            let (lo, hi): (Vec<f64>, Vec<f64>) =
+                                values.iter().map(|&y| crate::shapes::garwood(y)).unzip();
+                            (Some(lo), Some(hi))
+                        }
+                        (None, None, None) if error_mode == ErrorMode::Sqrt => {
                             let e: Vec<f64> = values.iter().map(|&y| y.max(0.0).sqrt()).collect();
                             (Some(e.clone()), Some(e))
                         }
@@ -519,12 +568,25 @@ impl HistSpec {
                     (edges, values, elo, ehi, st)
                 };
 
+            let item_stacked = if items.len() > 1 { item.get("stacked").and_then(Value::as_bool) } else { None };
+            let raw_stack_group = item
+                .get("stack_group")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let wants_stack = match (item_stacked, &raw_stack_group) {
+                (Some(b), _) => b,
+                (None, Some(_)) => true,
+                (None, None) => stacked,
+            };
+
             let raw_fill_alpha = item
                 .get("fill_alpha")
-                .or_else(|| if items.len() == 1 { v.get("fill_alpha") } else { None })
+                .or_else(|| item.get("alpha"))
+                .or_else(|| if items.len() == 1 { v.get("fill_alpha").or_else(|| v.get("alpha")) } else { None })
                 .and_then(Value::as_f64)
                 .map(|a| a.clamp(0.0, 1.0));
-            let default_draw = if stacked || raw_fill_alpha.is_some_and(|a| a > 0.0) {
+            let default_draw = if wants_stack || raw_fill_alpha.is_some_and(|a| a > 0.0) {
                 DrawMode::StepFilled
             } else {
                 DrawMode::Step
@@ -535,6 +597,14 @@ impl HistSpec {
                     .and_then(Value::as_str),
                 default_draw,
             );
+            // `draw: "points"` NEVER stacks on top of histograms; `draw: "none"` only stacks if explicitly asked.
+            let series_stacked = match draw {
+                DrawMode::Points => false,
+                DrawMode::None => item_stacked.unwrap_or(false),
+                _ => wants_stack,
+            };
+            let stack_group = if series_stacked { raw_stack_group } else { None };
+
             let color = theme.parse_color(
                 item.get("color")
                     .or_else(|| if items.len() == 1 { v.get("color") } else { None })
@@ -549,7 +619,7 @@ impl HistSpec {
                 .unwrap_or(color);
             let fill_alpha = match draw {
                 DrawMode::StepFilled | DrawMode::Bar => {
-                    Some(raw_fill_alpha.unwrap_or(if stacked { 0.80 } else { 0.28 }))
+                    Some(raw_fill_alpha.unwrap_or(if series_stacked { 0.80 } else { 0.28 }))
                 }
                 _ => raw_fill_alpha,
             };
@@ -559,7 +629,7 @@ impl HistSpec {
                     .and_then(Value::as_str),
             );
             let default_style = match draw {
-                DrawMode::Points => LineStyle::None,
+                DrawMode::Points | DrawMode::None => LineStyle::None,
                 _ => LineStyle::Solid,
             };
             let style = LineStyle::parse(
@@ -574,7 +644,7 @@ impl HistSpec {
                 .or_else(|| item.get("width").filter(|_| items.len() > 1))
                 .or_else(|| if items.len() == 1 { v.get("line_width") } else { None })
                 .and_then(Value::as_f64)
-                .unwrap_or(if stacked { 1.6 } else { 2.2 })
+                .unwrap_or(if series_stacked { 1.6 } else { 2.2 })
                 .clamp(0.4, 10.0);
             let default_marker = match draw {
                 DrawMode::Points => Some(20 + (idx as i32 % 4)),
@@ -602,12 +672,29 @@ impl HistSpec {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.82)
                 .clamp(0.1, 1.0);
-            let error_style = ErrorStyle::parse(
-                item.get("error_style")
-                    .or_else(|| if items.len() == 1 { v.get("error_style") } else { None })
-                    .and_then(Value::as_str),
-                draw,
-            );
+            let raw_error_style = item
+                .get("error_style")
+                .or_else(|| if items.len() == 1 { v.get("error_style") } else { None })
+                .and_then(Value::as_str);
+            let raw_error_hatch = item
+                .get("error_hatch")
+                .or_else(|| if items.len() == 1 { v.get("error_hatch") } else { None })
+                .and_then(Value::as_str);
+            let parsed_error_hatch = HatchStyle::parse(raw_error_hatch);
+            let error_style = if raw_error_style.is_some() {
+                ErrorStyle::parse(raw_error_style, draw)
+            } else if !parsed_error_hatch.is_none() {
+                ErrorStyle::Hatch
+            } else {
+                ErrorStyle::parse(None, draw)
+            };
+            let error_hatch = if !parsed_error_hatch.is_none() { parsed_error_hatch } else { HatchStyle::Slash };
+            let explicit_error_style = raw_error_style.is_some() || !parsed_error_hatch.is_none();
+            let error_color = item
+                .get("error_color")
+                .or_else(|| if items.len() == 1 { v.get("error_color") } else { None })
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)));
             let x_err = item
                 .get("x_err")
                 .or_else(|| if items.len() == 1 { v.get("x_err") } else { None })
@@ -615,7 +702,12 @@ impl HistSpec {
                 .unwrap_or(true);
 
             // Auto-attach sqrt(N) errors for `draw: "points"` when no explicit errors given and values >= 0
-            if draw == DrawMode::Points && err_lo.is_none() && err_hi.is_none() && error_style != ErrorStyle::None {
+            if draw == DrawMode::Points
+                && err_lo.is_none()
+                && err_hi.is_none()
+                && error_style != ErrorStyle::None
+                && error_mode != ErrorMode::None
+            {
                 let e: Vec<f64> = values.iter().map(|&y| y.max(0.0).sqrt()).collect();
                 err_lo = Some(e.clone());
                 err_hi = Some(e);
@@ -628,6 +720,8 @@ impl HistSpec {
                 err_lo,
                 err_hi,
                 draw,
+                stacked: series_stacked,
+                stack_group,
                 color,
                 fill_color,
                 fill_alpha,
@@ -640,19 +734,29 @@ impl HistSpec {
                 clip_markers,
                 bar_width,
                 error_style,
+                error_hatch,
+                error_color,
+                explicit_error_style,
                 x_err,
                 stats,
             });
         }
 
-        if stacked && series.len() > 1 {
-            let e0 = &series[0].edges;
-            for (i, s) in series.iter().enumerate().skip(1) {
+        // Validate identical bin edges within each stack group
+        let mut group_edges: HashMap<String, (&[f64], usize)> = HashMap::new();
+        for (i, s) in series.iter().enumerate() {
+            if !s.stacked {
+                continue;
+            }
+            let key = s.stack_group.clone().unwrap_or_default();
+            if let Some(&(e0, _)) = group_edges.get(&key) {
                 if s.edges.len() != e0.len()
                     || s.edges.iter().zip(e0).any(|(a, b)| (a - b).abs() > 1e-9 * (1.0 + b.abs()))
                 {
                     return Err(format!("stacked histograms must share identical bin edges (mismatch at index {i})"));
                 }
+            } else {
+                group_edges.insert(key, (&s.edges, i));
             }
         }
 
@@ -823,25 +927,24 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
     let transformed: Vec<TransformedSeries> =
         spec.series.iter().map(|s| transform_series(s, spec.normalize, spec.cumulative)).collect();
 
-    // Compute stacked baselines and top values if `stacked`
-    let (bases, tops): (Vec<Vec<f64>>, Vec<Vec<f64>>) = if spec.stacked {
-        let n = spec.series[0].values.len();
-        let mut running = vec![0.0; n];
-        let mut bs = Vec::with_capacity(spec.series.len());
-        let mut ts = Vec::with_capacity(spec.series.len());
-        for (vals, _, _) in &transformed {
-            bs.push(running.clone());
+    // Compute stacked baselines and top values per stack group (unstacked series & points keep baseline 0)
+    let mut group_running: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut bases: Vec<Vec<f64>> = Vec::with_capacity(spec.series.len());
+    let mut tops: Vec<Vec<f64>> = Vec::with_capacity(spec.series.len());
+    for (s, (vals, _, _)) in spec.series.iter().zip(&transformed) {
+        if s.stacked {
+            let key = s.stack_group.clone().unwrap_or_default();
+            let running = group_running.entry(key).or_insert_with(|| vec![0.0; vals.len()]);
+            bases.push(running.clone());
             for (r, &v) in running.iter_mut().zip(vals) {
                 *r += v.max(0.0);
             }
-            ts.push(running.clone());
+            tops.push(running.clone());
+        } else {
+            bases.push(vec![0.0; vals.len()]);
+            tops.push(vals.clone());
         }
-        (bs, ts)
-    } else {
-        let bs: Vec<Vec<f64>> = transformed.iter().map(|(v, _, _)| vec![0.0; v.len()]).collect();
-        let ts: Vec<Vec<f64>> = transformed.iter().map(|(v, _, _)| v.clone()).collect();
-        (bs, ts)
-    };
+    }
 
     // Determine x range
     let (xmin, xmax) = match spec.meta.x_range {
@@ -918,7 +1021,14 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
         }
     };
 
-    let mut f = pad_rect.frame(0.14, 0.045, 0.135, 0.085, xmin, xmax, ymin, ymax);
+    let has_above_header = match theme.label_loc {
+        LabelLoc::AboveLeft | LabelLoc::Split => !spec.meta.cms_label.is_empty() || !spec.meta.lumi_label.is_empty(),
+        LabelLoc::InsideTopLeft if theme.experiment == Experiment::Cms => !spec.meta.lumi_label.is_empty(),
+        _ => false,
+    };
+    let title_above_header = !spec.meta.title.is_empty() && has_above_header;
+    let top_margin = if title_above_header { 0.14 } else { 0.085 };
+    let mut f = pad_rect.frame(0.14, 0.045, 0.135, top_margin, xmin, xmax, ymin, ymax);
     f.logx = spec.meta.log_x;
     f.logy = spec.meta.log_y;
 
@@ -1048,11 +1158,23 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                     }
                 }
             }
-            DrawMode::Points => {}
+            DrawMode::Points | DrawMode::None => {}
         }
 
-        // 2. Error bands / hatched uncertainty bands (for Step, StepFilled, Bar, Line)
-        if !spec.stacked && s.error_style != ErrorStyle::None {
+        // Resolve contrasting error colour (explicit `error_color`, else dark `#333333` for hatched bands on filled bars)
+        let err_col = s.error_color.unwrap_or_else(|| {
+            if s.error_style == ErrorStyle::Hatch
+                && matches!(s.draw, DrawMode::StepFilled | DrawMode::Bar)
+                && s.fill_alpha.unwrap_or(0.0) > 0.0
+            {
+                Color::hex("#333333").unwrap()
+            } else {
+                s.color
+            }
+        });
+
+        // 2. Error bands / hatched uncertainty bands (never conflate `s.hatch` with `error_style == Hatch`!)
+        if (!s.stacked || s.explicit_error_style) && s.error_style != ErrorStyle::None {
             if let (Some(el), Some(eh)) = (elo, ehi) {
                 match s.error_style {
                     ErrorStyle::Band | ErrorStyle::Hatch => {
@@ -1068,10 +1190,9 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                                 let py0 = map_y(hi, &f);
                                 let py1 = map_y(lo, &f);
                                 if s.error_style == ErrorStyle::Band {
-                                    c.root_box(x0, py0, x1, py1, s.color, 0.22);
+                                    c.root_box(x0, py0, x1, py1, err_col, 0.22);
                                 } else {
-                                    let pat = if s.hatch.is_none() { HatchStyle::Slash } else { s.hatch };
-                                    draw_hatch_rect(&mut c, x0, py0, x1, py1, s.color, pat, 8.0, 0.75);
+                                    draw_hatch_rect(&mut c, x0, py0, x1, py1, err_col, s.error_hatch, 8.0, 0.78);
                                 }
                                 obstacles.push_rect(x0, py0, x1, py1, 0.7);
                             }
@@ -1096,7 +1217,7 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                         let x1 = map_x(s.edges[i + 1], &f);
                         let py = map_y(tv, &f);
                         if !started {
-                            if !spec.stacked && s.draw == DrawMode::StepFilled {
+                            if !s.stacked && s.draw == DrawMode::StepFilled {
                                 pts.push((x0, map_y(clamp_y_lo, &f)));
                             }
                             started = true;
@@ -1104,7 +1225,7 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                         pts.push((x0, py));
                         pts.push((x1, py));
                     }
-                    if started && !spec.stacked && s.draw == DrawMode::StepFilled {
+                    if started && !s.stacked && s.draw == DrawMode::StepFilled {
                         if let Some(&(lx, _)) = pts.last() {
                             pts.push((lx, map_y(clamp_y_lo, &f)));
                         }
@@ -1166,20 +1287,32 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                 }
             }
             DrawMode::Points => {
-                let ep = Stroke::solid(s.color, (s.line_width * 0.78).max(1.2) * c.line_unit());
+                let ep = Stroke::solid(err_col, (s.line_width * 0.78).max(1.2) * c.line_unit());
                 let m_style = s.marker.unwrap_or(20);
                 let mut pts = Vec::with_capacity(n);
                 for (i, &t) in top.iter().enumerate() {
                     if f.logx && s.edges[i + 1] <= 0.0 {
                         continue;
                     }
-                    if f.logy && t <= 0.0 {
-                        continue;
-                    }
-                    let x_mid = 0.5 * (s.edges[i] + s.edges[i + 1]);
                     let x0 = map_x(s.edges[i], &f);
                     let x1 = map_x(s.edges[i + 1], &f);
                     let xm = 0.5 * (x0 + x1);
+                    if f.logy && t <= 0.0 {
+                        // Still draw upward Poisson/Garwood error bar from axis floor `f.ymin` up to `t + err_hi`
+                        if s.error_style == ErrorStyle::Bars {
+                            if let Some(eh) = ehi {
+                                let y_hi_val = t + eh[i].max(0.0);
+                                if y_hi_val.is_finite() && y_hi_val > f.ymin {
+                                    let y_dn = f.bottom;
+                                    let y_up = map_y(y_hi_val, &f);
+                                    c.line(xm, y_dn, xm, y_up, &ep);
+                                    obstacles.push_segment((xm, y_dn), (xm, y_up), 0.7);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let x_mid = 0.5 * (s.edges[i] + s.edges[i + 1]);
                     let ym = map_y(t, &f);
                     pts.push((xm, ym));
                     obstacles.push_point(xm, ym, 1.0);
@@ -1206,21 +1339,28 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                     obstacles.push_polyline(pts, 1.0);
                 }
             }
-            DrawMode::Bar => {}
+            DrawMode::Bar | DrawMode::None => {}
         }
 
-        // Vertical error bars if requested on Step / StepFilled / Bar / Line
-        if !spec.stacked && s.draw != DrawMode::Points && s.error_style == ErrorStyle::Bars {
+        // Vertical error bars if requested on Step / StepFilled / Bar / Line / None
+        if (!s.stacked || s.explicit_error_style) && s.draw != DrawMode::Points && s.error_style == ErrorStyle::Bars {
             if let (Some(el), Some(eh)) = (elo, ehi) {
-                let ep = Stroke::solid(s.color, 1.5 * c.line_unit());
+                let ep = Stroke::solid(err_col, 1.5 * c.line_unit());
                 for (i, &t) in top.iter().enumerate() {
                     if f.logx && s.edges[i + 1] <= 0.0 {
                         continue;
                     }
+                    let xm = 0.5 * (map_x(s.edges[i], &f) + map_x(s.edges[i + 1], &f));
                     if f.logy && t <= 0.0 {
+                        let y_hi_val = t + eh[i].max(0.0);
+                        if y_hi_val.is_finite() && y_hi_val > f.ymin {
+                            let y_dn = f.bottom;
+                            let y_up = map_y(y_hi_val, &f);
+                            c.line(xm, y_dn, xm, y_up, &ep);
+                            obstacles.push_segment((xm, y_dn), (xm, y_up), 0.6);
+                        }
                         continue;
                     }
-                    let xm = 0.5 * (map_x(s.edges[i], &f) + map_x(s.edges[i + 1], &f));
                     let y_dn = map_y((t - el[i]).max(clamp_y_lo), &f);
                     let y_up = map_y((t + eh[i]).max(clamp_y_lo), &f);
                     c.line(xm, y_dn, xm, y_up, &ep);
@@ -1240,9 +1380,16 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
-    // Optional top-center title (when provided and no above-frame stamp collision)
+    // Optional top-center title placed cleanly above any above-frame CMS/lumi header row
     if !spec.meta.title.is_empty() {
-        Latex::new(&spec.meta.title, pix(0.5 * (f.x0 + f.x1)), pix(f.top - 12.0), 0.040, theme.font, 21)
+        let title_size = if title_above_header { 0.038 } else { 0.040 };
+        let title_y = if title_above_header {
+            let header_h = (0.042 * pad.height * 1.10).max(24.0);
+            (f.top - 10.0 - header_h - 8.0).max(title_size * pad.height + 6.0)
+        } else {
+            f.top - 12.0
+        };
+        Latex::new(&spec.meta.title, pix(0.5 * (f.x0 + f.x1)), pix(title_y), title_size, theme.font, 21)
             .draw(&mut c, &pad);
     }
 
@@ -1252,19 +1399,45 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
         if s.label.is_empty() {
             continue;
         }
-        let fill = s.fill_alpha.filter(|&a| a > 0.0).map(|a| (s.fill_color, a)).or_else(|| {
-            if s.err_lo.is_some() && s.error_style == ErrorStyle::Band {
-                Some((s.color, 0.22))
-            } else {
-                None
-            }
-        });
-        let line = (!s.style.is_none()).then_some((s.color, s.line_width, s.style));
+        let is_unc_only = (s.draw == DrawMode::None
+            || (matches!(s.draw, DrawMode::StepFilled | DrawMode::Bar)
+                && s.fill_alpha.unwrap_or(0.0) <= 0.0
+                && s.hatch.is_none())
+            || (matches!(s.draw, DrawMode::Step | DrawMode::Line)
+                && s.style.is_none()
+                && s.fill_alpha.unwrap_or(0.0) <= 0.0))
+            && s.err_lo.is_some()
+            && matches!(s.error_style, ErrorStyle::Hatch | ErrorStyle::Band);
+
+        let (fill, band_lines, line) = if is_unc_only {
+            let ec = s.error_color.unwrap_or(s.color);
+            let alpha = if s.error_style == ErrorStyle::Hatch { 0.28 } else { 0.25 };
+            let bl_style = if s.error_style == ErrorStyle::Hatch { LineStyle::Solid } else { LineStyle::Dashed };
+            (Some((ec, alpha)), Some((ec, 1.2, bl_style)), None)
+        } else if matches!(s.draw, DrawMode::StepFilled | DrawMode::Bar) {
+            let fill = s
+                .fill_alpha
+                .filter(|&a| a > 0.0)
+                .map(|a| (s.fill_color, a))
+                .or_else(|| (!s.hatch.is_none()).then_some((s.color, 0.25)));
+            (fill, None, None)
+        } else {
+            let fill = s.fill_alpha.filter(|&a| a > 0.0).map(|a| (s.fill_color, a)).or_else(|| {
+                if s.err_lo.is_some() && matches!(s.error_style, ErrorStyle::Band | ErrorStyle::Hatch) {
+                    let ec = s.error_color.unwrap_or(s.color);
+                    Some((ec, 0.22))
+                } else {
+                    None
+                }
+            });
+            let line = (!s.style.is_none()).then_some((s.color, s.line_width, s.style));
+            (fill, None, line)
+        };
         let marker = s.marker.map(|m| (m, s.marker_size.min(1.1), s.color));
         leg_items.push(RichLegendItem {
             label: s.label.clone(),
             fill,
-            band_lines: None,
+            band_lines,
             line,
             marker,
             marker_edge: s.marker_edge_color,
@@ -1402,5 +1575,120 @@ mod tests {
             .and_then(|s| s.parse().ok())
             .unwrap();
         assert!(x_val < 450.0, "expected auto-legend on left away from right peak, got x={x_val}");
+    }
+
+    #[test]
+    fn mixed_stacked_backgrounds_unstacked_signal_unc_band_and_points_data() {
+        let json = r##"{
+            "experiment": "cms",
+            "lumi_label": "138 fb^{-1} (13 TeV)",
+            "title": "Mixed Stack + Signal + Data",
+            "edges": [0, 10, 20, 30, 40],
+            "stacked": true,
+            "histograms": [
+                {"label": "DY + jets", "values": [20, 40, 30, 10], "color": "skyblue"},
+                {"label": "t#bar{t}", "values": [10, 25, 15, 5], "color": "orange"},
+                {"label": "Bkg unc.", "values": [30, 65, 45, 15], "errors": [5, 9, 7, 3], "draw": "none", "error_style": "hatch", "error_hatch": "x", "color": "#444444"},
+                {"label": "Signal (m=300)", "values": [4, 18, 22, 9], "draw": "step", "stacked": false, "color": "crimson", "style": "dashed"},
+                {"label": "Data", "values": [28, 70, 42, 16], "draw": "points", "error_mode": "garwood", "color": "black"}
+            ]
+        }"##;
+        let spec = HistSpec::from_json(json).unwrap();
+        assert!(spec.series[0].stacked && spec.series[1].stacked);
+        assert!(!spec.series[2].stacked, "draw: none should not stack by default");
+        assert!(!spec.series[3].stacked, "explicit stacked: false must stay unstacked");
+        assert!(!spec.series[4].stacked, "draw: points must NEVER stack");
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN"));
+        assert!(svg.contains("DY + jets") && svg.contains("Bkg unc.") && svg.contains("Signal (m=300)") && svg.contains("Data"));
+
+        // Verify title is cleanly above the CMS/lumi header row (smaller y pixel)
+        let y_of = |needle: &str| -> f64 {
+            let pos = svg.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+            let snip = &svg[pos.saturating_sub(220)..pos];
+            snip.rsplit(" y=\"")
+                .next()
+                .and_then(|s| s.split('"').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap()
+        };
+        let title_y = y_of("Mixed Stack + Signal + Data");
+        let cms_y = y_of(">CMS<");
+        assert!(title_y < cms_y - 20.0, "title ({title_y}) must sit cleanly above CMS stamp ({cms_y})");
+
+        // Also test named `stack_group` with top-level stacked omitted
+        let grouped = r##"{
+            "edges": [0, 1, 2],
+            "histograms": [
+                {"label": "B1", "values": [5, 10], "stack_group": "bkg", "color": "C0"},
+                {"label": "B2", "values": [5, 10], "stack_group": "bkg", "color": "C1"},
+                {"label": "Sig", "values": [3, 6], "draw": "step", "color": "crimson"}
+            ]
+        }"##;
+        let gspec = HistSpec::from_json(grouped).unwrap();
+        assert!(gspec.series[0].stacked && gspec.series[1].stacked && !gspec.series[2].stacked);
+        assert!(!draw(&gspec).unwrap().svg().contains("NaN"));
+    }
+
+    #[test]
+    fn hatch_body_and_error_band_hatch_never_conflate_and_stepfilled_legend_has_no_strikethrough() {
+        let json = r##"{
+            "experiment": "none",
+            "edges": [0, 1, 2],
+            "y_range": [0.0, 100.0],
+            "histograms": [
+                {
+                    "label": "Filled w/ hatched unc",
+                    "values": [50, 70],
+                    "errors": [10, 10],
+                    "draw": "stepfilled",
+                    "color": "#56b4e9",
+                    "fill_alpha": 0.85,
+                    "error_style": "hatch"
+                }
+            ]
+        }"##;
+        let spec = HistSpec::from_json(json).unwrap();
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN"));
+        // Default contrasting #333333 hatch colour used for error band on stepfilled bar
+        assert!(svg.contains("stroke=\"#333333\""), "expected contrasting #333333 error hatch on stepfilled bar");
+        // No legend strike-through line in `#56b4e9` across the legend swatch
+        let leg_pos = svg.find("Filled w/ hatched unc").unwrap();
+        let before_leg = &svg[leg_pos.saturating_sub(350)..leg_pos];
+        assert!(
+            !before_leg.contains("<line "),
+            "stepfilled legend swatch should not have a horizontal strike-through line: {before_leg}"
+        );
+    }
+
+    #[test]
+    fn garwood_poisson_and_zero_count_upward_error_bar_on_log_y() {
+        let json = r##"{
+            "experiment": "none",
+            "edges": [0, 10, 20, 30],
+            "log_y": true,
+            "y_range": [0.1, 50.0],
+            "histograms": [
+                {"label": "Data", "values": [0, 1, 8], "draw": "points", "poisson": true, "color": "black"}
+            ]
+        }"##;
+        let spec = HistSpec::from_json(json).unwrap();
+        let elo = spec.series[0].err_lo.as_ref().unwrap();
+        let ehi = spec.series[0].err_hi.as_ref().unwrap();
+        assert_eq!(elo[0], 0.0);
+        assert!((ehi[0] - 1.8410216).abs() < 1e-4, "expected Garwood(0) upper error ~1.841, got {}", ehi[0]);
+        assert!((elo[1] - 0.8272462).abs() < 1e-4 && (ehi[1] - 2.2995265).abs() < 1e-4);
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN"));
+        // Bin 0 centre x: frame left = 0.14*900 = 126, right = 0.955*900 = 859.5 -> width = 733.5 -> bin 0 center ≈ 248.25
+        // Verify a vertical black error bar line exists near x ≈ 248.25 starting at frame bottom (0.865*700 = 605.5)
+        let has_zero_bar = svg.lines().any(|l| {
+            l.starts_with("<line ")
+                && l.contains("x1=\"248.25")
+                && l.contains("x2=\"248.25")
+                && l.contains("y1=\"605.5000\"")
+        });
+        assert!(has_zero_bar, "expected N=0 upward Garwood error bar on log_y in bin 0");
     }
 }
