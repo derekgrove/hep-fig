@@ -692,16 +692,37 @@ fn long_left_tier_captions_never_clip_left_edge() {
         .unwrap()
         .svg();
     assert!(!svg.contains("NaN"));
-    // Every <text x="..."> element must start inside canvas (x >= 3.0)
-    for line in svg.lines().filter(|l| l.starts_with("<text ")) {
-        let x: f64 = line
-            .split("x=\"")
-            .nth(1)
-            .and_then(|s| s.split('"').next())
-            .and_then(|s| s.parse().ok())
-            .unwrap();
-        assert!(x >= 3.0, "clipped text element at x={x}: {line}");
+    // Every unrotated <text x="..."> element (outside rotated <g> blocks) must start inside canvas (x >= 3.0)
+    let mut rot_depth = 0usize;
+    let mut saw_category = false;
+    let mut saw_gev = false;
+    for line in svg.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("<g transform=\"rotate(") {
+            rot_depth += 1;
+            continue;
+        }
+        if trimmed == "</g>" && rot_depth > 0 {
+            rot_depth -= 1;
+            continue;
+        }
+        if rot_depth == 0 && trimmed.starts_with("<text ") {
+            let x: f64 = trimmed
+                .split("x=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap();
+            assert!(x >= 3.0, "clipped text element at x={x}: {trimmed}");
+            if trimmed.contains(">Category<") {
+                saw_category = true;
+            }
+            if trimmed.contains("[GeV]") {
+                saw_gev = true;
+            }
+        }
     }
+    assert!(saw_category && saw_gev, "expected tier captions to render cleanly");
 }
 
 #[test]

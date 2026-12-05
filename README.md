@@ -13,11 +13,11 @@ Analysis-agnostic publication figures for HEP statistical fits, without a ROOT i
 | `hep-fig tables` | Cropped 2D yield tables with a leading `Sum` column, custom labels, and brackets | `yields.json` + tables TOML/YAML + labels JSON |
 | `hep-fig impacts` | Combine-style nuisance pulls and ±1σ POI impacts (pages of 30 parameters) | `impacts.json` (combineTool or combine-fit) |
 | `hep-fig impacts --style custom` | Grouped post-fit nuisance scale factors or pulls | `impacts.json` (+ optional datacard) |
-| `hep-fig limits` | 2D mass-plane 95% CL upper limits with expected ±1σ contours (`can_MC`, `can_dM`), 19 reversible palettes, and auto-rasterized dense PDFs | CollectLimits or combine-fit `limits.json` (+ optional `--xsec`) |
+| `hep-fig limits` | 2D mass-plane 95% CL upper limits with expected ±1σ and observed contours (`can_MC`, `can_dM`), fractional-mass support, 19 reversible palettes, and auto-rasterized dense PDFs | CollectLimits or combine-fit `limits.json` (+ optional `--xsec`) |
 | `hep-fig zscore` | Post-fit z-score (pull) distributions with Gaussian overlay and residual panel | ROOT file with top-level `TH1` histograms (`Analysis.root`) |
-| `hep-fig brazil` | 1D Brazil-band 95% CL upper limits (±1σ/±2σ bands, expected, observed, theory) | JSON specification (`brazil.json`) |
+| `hep-fig brazil` | 1D Brazil-band 95% CL upper limits (customizable ±1σ/±2σ bands, expected, observed, theory) | JSON specification (`brazil.json`) |
 | `hep-fig nll` | 1D profile likelihood / NLL scan (−2 Δ ln *L* vs. POI, 68%/95% CL lines) | JSON specification (`nll.json`) |
-| `hep-fig matrix` | 2D correlation, covariance, or migration matrix heatmap (19+ custom palettes, `n_levels`/`z_levels`, optional `log_z`, colour bar) | JSON specification (`matrix.json`) |
+| `hep-fig matrix` | 2D correlation, covariance, or migration matrix heatmap (19+ custom palettes, auto-rotated labels, `n_levels`/`z_levels`, optional `log_z`, colour bar) | JSON specification (`matrix.json`) |
 | `hep-fig overlay` | 1D continuous-axis histogram overlay & systematic shape comparison with ratio pad | JSON specification (`overlay.json`) |
 | `hep-fig forest` | Horizontal measurement summary / forest plot (inner stat + outer total bars) | JSON specification (`forest.json`) |
 | `hep-fig gof` | Goodness-of-fit toy distribution with shaded tail, observed arrow, χ² curve, and *p*-value | JSON specification (`gof.json`) |
@@ -25,8 +25,8 @@ Analysis-agnostic publication figures for HEP statistical fits, without a ROOT i
 | `hep-fig roc` | ROC / classifier performance curves with automatic trapezoidal AUC & working points | JSON specification (`roc.json`) |
 | `hep-fig massfit` | Invariant-mass / observable fit with component PDFs and lower pull panel | JSON specification (`massfit.json`) |
 | `hep-fig spectrum` | Data spectrum / $R_{AA}$ with stat bars, syst boxes, theory bands, and global norm box | JSON specification (`spectrum.json`) |
-| `hep-fig hist` (`hist1d`) | Generic 1D histogram (pre-binned or raw samples; step, filled, hatched, bar, points, stacked; log-x/y; grids; auto-legend; unclipped outlined markers) | JSON specification (`hist.json`) |
-| `hep-fig hist2d` | Generic 2D histogram / Dalitz / exclusion plane (pre-binned or raw x/y; log-x/y/z; 19+ custom palettes & `n_levels`; auto-rasterized dense PDFs; shaded bands; auto-corner legend; rotated annotations; unclipped border markers) | JSON specification (`hist2d.json`) |
+| `hep-fig hist` (`hist1d`) | Generic 1D histogram (pre-binned or raw samples; mixed stack groups + overlays + Garwood Poisson data; step, filled, hatched, bar, points; log-x/y; grids; auto-legend; unclipped outlined markers) | JSON specification (`hist.json`) |
+| `hep-fig hist2d` | Generic 2D histogram / Dalitz / contour-only exclusion plane (optional heatmap or raw x/y; log-x/y/z; 19+ custom palettes & `n_levels`; auto-rasterized dense PDFs; shaded bands; overlay alpha/zorder; auto-corner legend; rotated annotations; unclipped border markers) | JSON specification (`hist2d.json`) |
 | `hep-fig schema` | Machine-readable JSON input schema and CLI syntax for any figure (for scripts & LLMs) | `[figure]` or `--all` |
 
 ROOT files are read natively via [hep-root](https://crates.io/crates/hep-root); no ROOT install is required. All outputs can be written as vector `.pdf`, `.svg`, or raster `.png` (`--format`, `--dpi`).
