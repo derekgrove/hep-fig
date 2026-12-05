@@ -129,6 +129,18 @@ impl PaletteAxis<'_> {
             grid_to: None,
         }
         .draw(c, pad, &line, &line);
+        if !self.log && divisions.exponent != 0 {
+            let exp_txt = axis::exponent_text(divisions.exponent);
+            let exp_size = self.label_size * 0.92;
+            let top_tick_near_edge = divisions.labels.last().is_some_and(|l| l.at > 0.94);
+            let clear = if top_tick_near_edge {
+                (0.55 * self.label_size * pad.height + 6.0).max(14.0)
+            } else {
+                (0.010 * h).max(8.0)
+            };
+            let exp_y = (self.top - clear).max(exp_size * pad.height + 2.0);
+            Latex::new(&exp_txt, pixel(self.x1), pixel(exp_y), exp_size, self.font, 11).draw(c, pad);
+        }
         if !self.title.is_empty() {
             let x = self.x2 + 1.6 * self.title_size * self.title_offset * w;
             let y = 0.5 * (self.bottom + self.top);
@@ -158,5 +170,59 @@ mod tests {
         assert_eq!(scale(0.0, 0.0, false), Some((-0.1, 0.1)));
         assert_eq!(scale(-1.0, 50.0, true), Some((0.05, 50.0)));
         assert_eq!(scale(0.0, -1.0, true), None);
+    }
+
+    #[test]
+    fn linear_palette_renders_exponent() {
+        let colors = viridis();
+        let mut c = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        PaletteAxis {
+            x1: 780.0,
+            x2: 808.0,
+            bottom: 605.0,
+            top: 60.0,
+            canvas: (900.0, 700.0),
+            colors: &colors,
+            ndivz: 20,
+            hmin: 0.0,
+            hmax: 3.0e5,
+            log: false,
+            label_size: 0.034,
+            label_offset: 0.008,
+            font: 42,
+            tick_size: 0.024,
+            title: "Events",
+            title_size: 0.04,
+            title_offset: 1.2,
+        }
+        .draw(&mut c, &pad);
+        let svg = c.svg();
+        assert!(svg.contains(">×<") && svg.contains(">10<") && svg.contains(">3<"), "missing ×10^3 in {svg}");
+
+        // Negative exponent (small values)
+        let mut c_neg = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        PaletteAxis {
+            x1: 780.0,
+            x2: 808.0,
+            bottom: 605.0,
+            top: 60.0,
+            canvas: (900.0, 700.0),
+            colors: &colors,
+            ndivz: 20,
+            hmin: 0.0,
+            hmax: 1.2e-4,
+            log: false,
+            label_size: 0.034,
+            label_offset: 0.008,
+            font: 42,
+            tick_size: 0.024,
+            title: "",
+            title_size: 0.04,
+            title_offset: 1.2,
+        }
+        .draw(&mut c_neg, &pad);
+        let svg_neg = c_neg.svg();
+        assert!(svg_neg.contains(">×<") && svg_neg.contains(">10<") && svg_neg.contains(">−<") && svg_neg.contains(">3<"), "{svg_neg}");
     }
 }

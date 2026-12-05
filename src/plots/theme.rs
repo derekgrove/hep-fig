@@ -314,8 +314,17 @@ impl Theme {
             _ => base_size,
         };
         let sub_size = base_size * 0.84;
-        let line_step = (sub_size * pad.height * 1.38).max(24.0);
-        let stamp_step = (stamp_size * pad.height * 1.28).max(28.0);
+        let status_size = base_size * 0.90;
+        let min_line_step = (sub_size * pad.height * 1.48).max(26.0);
+        let min_stamp_step = (stamp_size * pad.height * 1.32).max(28.0);
+        let line_gap = (sub_size * pad.height * 0.34).max(7.0);
+
+        let draw_stacked_line =
+            |c: &mut Canvas, text: &str, x: f64, cur_y: &mut f64, sz: f64, min_step: f64, align: u8| {
+                let ext = Latex::new(text, 0.0, 0.0, sz, self.font, align).size(pad);
+                Latex::new(text, x, pix(*cur_y), sz, self.font, align).draw(c, pad);
+                *cur_y += (ext.height() + line_gap).max(min_step);
+            };
 
         match self.label_loc {
             LabelLoc::AboveLeft => {
@@ -327,51 +336,77 @@ impl Theme {
                     Latex::new(lumi, pix(f.x1), y, base_size * 0.95, self.font, 31).draw(c, pad);
                 }
                 let mut cur_y = f.top + 24.0;
+                let x_in = pix(f.x0 + 22.0);
                 for line in extra_lines {
                     if !line.is_empty() {
-                        Latex::new(line, pix(f.x0 + 22.0), pix(cur_y), sub_size, self.font, 13).draw(c, pad);
-                        cur_y += line_step;
+                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 13);
                     }
                 }
                 cur_y
             }
             LabelLoc::Split => {
-                let y_out = pix(f.top - 10.0);
-                if !stamp.is_empty() {
-                    Latex::new(stamp, pix(f.x0), y_out, stamp_size, self.font, 11).draw(c, pad);
+                // Experiment name above frame, secondary status + luminosity + extra lines inside top-left
+                let (primary, secondary) = split_stamp(stamp);
+                if !primary.is_empty() {
+                    Latex::new(primary, pix(f.x0), pix(f.top - 10.0), stamp_size, self.font, 11).draw(c, pad);
+                }
+                let x_in = pix(f.x0 + 24.0);
+                let mut cur_y = f.top + 22.0;
+                if let Some(sec) = secondary {
+                    draw_stacked_line(c, sec, x_in, &mut cur_y, status_size, min_line_step, 13);
                 }
                 if !lumi.is_empty() {
-                    Latex::new(lumi, pix(f.x1), y_out, base_size * 0.95, self.font, 31).draw(c, pad);
+                    draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 13);
                 }
-                let mut cur_y = f.top + 24.0;
                 for line in extra_lines {
                     if !line.is_empty() {
-                        Latex::new(line, pix(f.x0 + 22.0), pix(cur_y), sub_size, self.font, 13).draw(c, pad);
-                        cur_y += line_step;
+                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 13);
                     }
                 }
                 cur_y
             }
-            LabelLoc::InsideTopLeft | LabelLoc::InsideTopLeftStacked | LabelLoc::AtlasInside => {
+            LabelLoc::InsideTopLeftStacked => {
+                // Experiment name and status stacked on separate lines inside top-left
+                let (primary, secondary) = split_stamp(stamp);
+                let x_in = pix(f.x0 + 24.0);
+                let mut cur_y = f.top + 22.0;
+                if !primary.is_empty() {
+                    draw_stacked_line(c, primary, x_in, &mut cur_y, stamp_size, min_stamp_step, 13);
+                }
+                if let Some(sec) = secondary {
+                    draw_stacked_line(c, sec, x_in, &mut cur_y, status_size, min_line_step, 13);
+                }
+                if !lumi.is_empty() {
+                    if self.experiment == Experiment::Cms {
+                        Latex::new(lumi, pix(f.x1), pix(f.top - 10.0), base_size * 0.95, self.font, 31).draw(c, pad);
+                    } else {
+                        draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 13);
+                    }
+                }
+                for line in extra_lines {
+                    if !line.is_empty() {
+                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 13);
+                    }
+                }
+                cur_y
+            }
+            LabelLoc::InsideTopLeft | LabelLoc::AtlasInside => {
                 let x_in = pix(f.x0 + 24.0);
                 let mut cur_y = f.top + 22.0;
                 if !stamp.is_empty() {
-                    Latex::new(stamp, x_in, pix(cur_y), stamp_size, self.font, 13).draw(c, pad);
-                    cur_y += stamp_step;
+                    draw_stacked_line(c, stamp, x_in, &mut cur_y, stamp_size, min_stamp_step, 13);
                 }
                 if !lumi.is_empty() {
                     if self.label_loc == LabelLoc::InsideTopLeft && self.experiment == Experiment::Cms {
                         // CMS inside-left still keeps lumi above the top-right corner
                         Latex::new(lumi, pix(f.x1), pix(f.top - 10.0), base_size * 0.95, self.font, 31).draw(c, pad);
                     } else {
-                        Latex::new(lumi, x_in, pix(cur_y), sub_size, self.font, 13).draw(c, pad);
-                        cur_y += line_step;
+                        draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 13);
                     }
                 }
                 for line in extra_lines {
                     if !line.is_empty() {
-                        Latex::new(line, x_in, pix(cur_y), sub_size, self.font, 13).draw(c, pad);
-                        cur_y += line_step;
+                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 13);
                     }
                 }
                 cur_y
@@ -380,23 +415,43 @@ impl Theme {
                 let x_in = pix(f.x1 - 24.0);
                 let mut cur_y = f.top + 22.0;
                 if !stamp.is_empty() {
-                    Latex::new(stamp, x_in, pix(cur_y), stamp_size, self.font, 33).draw(c, pad);
-                    cur_y += stamp_step;
+                    draw_stacked_line(c, stamp, x_in, &mut cur_y, stamp_size, min_stamp_step, 33);
                 }
                 if !lumi.is_empty() {
-                    Latex::new(lumi, x_in, pix(cur_y), sub_size, self.font, 33).draw(c, pad);
-                    cur_y += line_step;
+                    draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 33);
                 }
                 for line in extra_lines {
                     if !line.is_empty() {
-                        Latex::new(line, x_in, pix(cur_y), sub_size, self.font, 33).draw(c, pad);
-                        cur_y += line_step;
+                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 33);
                     }
                 }
                 cur_y
             }
         }
     }
+}
+
+/// Split an experiment+status stamp at the first top-level (brace-depth 0) whitespace, e.g.
+/// `"#bf{CMS} #it{Preliminary}"` -> `("#bf{CMS}", Some("#it{Preliminary}"))`,
+/// `"#bf{#it{ATLAS}} Internal"` -> `("#bf{#it{ATLAS}}", Some("Internal"))`.
+fn split_stamp(stamp: &str) -> (&str, Option<&str>) {
+    let s = stamp.trim();
+    let mut depth = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            c if c.is_whitespace() && depth == 0 => {
+                let first = s[..idx].trim_end();
+                let rest = s[idx..].trim();
+                if !first.is_empty() && !rest.is_empty() {
+                    return (first, Some(rest));
+                }
+            }
+            _ => {}
+        }
+    }
+    (s, None)
 }
 
 /// Inject or override `"experiment"` and `"status"` inside a JSON specification string (for CLI
@@ -447,5 +502,90 @@ mod tests {
         assert!(!Theme::for_experiment(Experiment::Atlas, None, None, None, None).grid);
         assert!(!Theme::for_experiment(Experiment::Atlas, None, None, None, None).legend_frame);
         assert_eq!(Theme::for_experiment(Experiment::Alice, None, None, None, None).title_align, TitleAlign::End);
+    }
+
+    #[test]
+    fn split_and_stacked_label_locs_and_extra_line_spacing() {
+        use crate::render::pad::PadRect;
+
+        assert_eq!(split_stamp("#bf{CMS} #it{Preliminary}"), ("#bf{CMS}", Some("#it{Preliminary}")));
+        assert_eq!(split_stamp("#bf{#it{ATLAS}} Work in Progress"), ("#bf{#it{ATLAS}}", Some("Work in Progress")));
+        assert_eq!(split_stamp("#bf{CMS}"), ("#bf{CMS}", None));
+
+        let pad_rect = PadRect::canvas(900.0, 700.0);
+        let pad = pad_rect.text();
+        let f = pad_rect.frame(0.14, 0.04, 0.13, 0.08, 0.0, 1.0, 0.0, 1.0);
+        let find_y = |svg: &str, needle: &str| -> f64 {
+            let ln = svg.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("missing {needle} in {svg}"));
+            ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse::<f64>().unwrap()
+        };
+
+        // LabelLoc::Split places primary stamp above f.top and secondary + lumi inside f.top
+        let mut c_split = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        let t_split = Theme::for_experiment(Experiment::Cms, Some(LabelLoc::Split), None, None, None);
+        t_split.draw_experiment_header(&mut c_split, &pad, &f, "#bf{CMS} #it{Preliminary}", "138 fb^{-1}", &[], 0.042);
+        let svg_split = c_split.svg();
+        let y_cms = find_y(&svg_split, ">CMS<");
+        let y_prelim = find_y(&svg_split, ">Preliminary<");
+        let y_lumi = find_y(&svg_split, ">138 fb<");
+        assert!(y_cms < f.top, "CMS should sit above frame (y={y_cms}, top={})", f.top);
+        assert!(y_prelim > f.top, "Preliminary should sit inside frame (y={y_prelim}, top={})", f.top);
+        assert!(y_lumi > y_prelim + 15.0, "lumi should stack below Preliminary (y_lumi={y_lumi}, y_prelim={y_prelim})");
+
+        // LabelLoc::InsideTopLeftStacked puts CMS and Preliminary on distinct vertical lines inside the frame
+        let mut c_stack = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        let t_stack = Theme::for_experiment(Experiment::Cms, Some(LabelLoc::InsideTopLeftStacked), None, None, None);
+        let bot_stack = t_stack.draw_experiment_header(
+            &mut c_stack,
+            &pad,
+            &f,
+            "#bf{CMS} #it{Preliminary}",
+            "138 fb^{-1}",
+            &[],
+            0.042,
+        );
+        let svg_stack = c_stack.svg();
+        let y_cms_s = find_y(&svg_stack, ">CMS<");
+        let y_prelim_s = find_y(&svg_stack, ">Preliminary<");
+        assert!(y_cms_s > f.top, "CMS should sit inside frame");
+        assert!(y_prelim_s > y_cms_s + 20.0, "Preliminary should sit on line below CMS ({y_cms_s} vs {y_prelim_s})");
+
+        // Compare against InsideTopLeft (single line): stacked block must extend lower than single-line
+        let mut c_single = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        let t_single = Theme::for_experiment(Experiment::Cms, Some(LabelLoc::InsideTopLeft), None, None, None);
+        let bot_single = t_single.draw_experiment_header(
+            &mut c_single,
+            &pad,
+            &f,
+            "#bf{CMS} #it{Preliminary}",
+            "138 fb^{-1}",
+            &[],
+            0.042,
+        );
+        assert!(bot_stack > bot_single + 20.0, "stacked header ({bot_stack}) should be taller than single-line ({bot_single})");
+
+        // Tall SUSY extra_lines must advance further than plain extra_lines so subscripts don't graze the next line
+        let mut c_plain = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        let mut c_tall = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        let t_atlas = Theme::for_experiment(Experiment::Atlas, None, None, None, None);
+        let bot_plain = t_atlas.draw_experiment_header(
+            &mut c_plain,
+            &pad,
+            &f,
+            "#bf{#it{ATLAS}}",
+            "",
+            &["plain line".into(), "second line".into()],
+            0.042,
+        );
+        let bot_tall = t_atlas.draw_experiment_header(
+            &mut c_tall,
+            &pad,
+            &f,
+            "#bf{#it{ATLAS}}",
+            "",
+            &["pp #rightarrow #tilde{#chi}^{#pm}_{1}#tilde{#chi}^{0}_{2}".into(), "m(#tilde{#chi}^{0}_{1})".into()],
+            0.042,
+        );
+        assert!(bot_tall > bot_plain + 8.0, "tall scripts should get extra vertical spacing ({bot_tall} vs {bot_plain})");
     }
 }

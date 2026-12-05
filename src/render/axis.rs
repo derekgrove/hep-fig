@@ -196,6 +196,16 @@ pub fn label_ticks(nbins: usize) -> Vec<Tick> {
         .collect()
 }
 
+/// Format a non-zero linear axis exponent (from [`Divisions::exponent`]) as TLatex markup
+/// (`#times10^{3}`, `#times10^{#minus3}`).
+pub fn exponent_text(exp: i32) -> String {
+    if exp < 0 {
+        format!("#times10^{{#minus{}}}", -exp)
+    } else {
+        format!("#times10^{{{exp}}}")
+    }
+}
+
 /// A power of ten as a label: "1", "10", then "10^{n}".
 fn decade_text(d: i32) -> String {
     match d {
@@ -336,7 +346,18 @@ impl VerticalAxis<'_> {
             Side::Right => (self.x + gap, 12),
         };
         for l in &self.divisions.labels {
-            Latex::new(&l.text, pixel(x), pixel(y_of(l.at)), self.label_size, self.font, align).draw(c, pad);
+            let mut y = y_of(l.at);
+            // Keep bottom-left y-tick labels from hanging below the x-axis line and colliding
+            // with the leftmost x-tick label at the frame corner.
+            if self.side == Side::Left {
+                let sz = Latex::new(&l.text, 0.0, 0.0, self.label_size, self.font, align).size(pad);
+                let ink_bottom = y + 0.5 * (sz.over + sz.under) + 1.0;
+                let limit = self.bottom + 2.0;
+                if ink_bottom > limit {
+                    y -= (ink_bottom - limit).min(0.5 * sz.over);
+                }
+            }
+            Latex::new(&l.text, pixel(x), pixel(y), self.label_size, self.font, align).draw(c, pad);
         }
     }
 }
@@ -584,6 +605,67 @@ mod tests {
         assert_eq!(svg.matches("<line").count(), 1 + d.ticks.len() + d.labels.len());
         assert!(svg.contains("x2=\"116.2"), "a 0.03 tick on a 446 px axis is about 16 px");
         assert_eq!(svg.matches("<text").count(), d.labels.len());
+    }
+
+    #[test]
+    fn origin_y_tick_clears_bottom_x_tick() {
+        let yd = linear(0.0, 500.0, 510);
+        let xd = linear(200.0, 1200.0, 510);
+        let mut c = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let line = Stroke::solid(super::super::canvas::Color::BLACK, 1.0);
+        let bottom = 605.0;
+        VerticalAxis {
+            x: 126.0,
+            bottom,
+            top: 60.0,
+            canvas: (900.0, 700.0),
+            side: Side::Left,
+            divisions: &yd,
+            log: false,
+            tick_size: 0.025,
+            label_size: 0.038,
+            label_offset: 0.008,
+            font: 42,
+            grid_to: None,
+        }
+        .draw(&mut c, &pad, &line, &line);
+        HorizontalAxis {
+            y: bottom,
+            left: 126.0,
+            right: 860.0,
+            pad_w: 900.0,
+            pad_h: 700.0,
+            divisions: &xd,
+            tick_size: 0.025,
+            down: false,
+            labels: true,
+            label_size: 0.038,
+            label_offset: 0.008,
+            font: 42,
+            grid_to: None,
+        }
+        .draw(&mut c, &pad, &line, &line);
+        let svg = c.svg();
+        // Extract y baseline of the bottom-most y-tick ("0") and the leftmost x-tick ("200", drawn last)
+        let find_y = |label: &str, last: bool| -> f64 {
+            let needle = format!(">{label}</text>");
+            let ln = if last {
+                svg.lines().rfind(|l| l.contains(&needle)).expect("label present")
+            } else {
+                svg.lines().find(|l| l.contains(&needle)).expect("label present")
+            };
+            let ys = ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap();
+            ys.parse::<f64>().unwrap()
+        };
+        let y_zero_baseline = find_y("0", false);
+        let x_200_baseline = find_y("200", true);
+        let ascent = Latex::new("200", 0.0, 0.0, 0.038, 42, 21).size(&pad).over;
+        let x_200_top = x_200_baseline - ascent;
+        assert!(
+            y_zero_baseline <= bottom + 3.0 && y_zero_baseline + 3.0 < x_200_top,
+            "origin y-tick baseline {y_zero_baseline} should sit clearly above x-tick top {x_200_top} (bottom={bottom})"
+        );
     }
 
     #[test]

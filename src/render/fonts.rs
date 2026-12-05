@@ -283,12 +283,12 @@ fn afm_tables() -> &'static [HashMap<char, Metric>; 6] {
     })
 }
 
-/// The drawing fonts: TeX Gyre Heros regular, bold, italic, TeX Gyre Termes, Heros bold-italic.
-fn ttf_faces() -> &'static [ttf_parser::Face<'static>; 5] {
-    static FACES: OnceLock<[ttf_parser::Face<'static>; 5]> = OnceLock::new();
+/// The drawing fonts: TeX Gyre Heros regular, bold, italic, TeX Gyre Termes, Heros bold-italic, and Liberation Sans.
+fn ttf_faces() -> &'static [ttf_parser::Face<'static>; 6] {
+    static FACES: OnceLock<[ttf_parser::Face<'static>; 6]> = OnceLock::new();
     FACES.get_or_init(|| {
         let face = |data: &'static [u8]| ttf_parser::Face::parse(data, 0).expect("an embedded font");
-        [face(SANS), face(SANS_BOLD), face(SANS_ITALIC), face(SERIF), face(SANS_BOLD_ITALIC)]
+        [face(SANS), face(SANS_BOLD), face(SANS_ITALIC), face(SERIF), face(SANS_BOLD_ITALIC), face(ANGLES)]
     })
 }
 
@@ -304,7 +304,31 @@ fn ttf_face(face: Face) -> &'static ttf_parser::Face<'static> {
     }
 }
 
-/// The metrics of `c`: Adobe's for the PostScript font, else the drawing font's.
+/// The embedded Liberation Sans face used for Helvetica-shaped angle brackets and fallback symbols.
+fn liberation_face() -> &'static ttf_parser::Face<'static> {
+    &ttf_faces()[5]
+}
+
+/// Whether the primary embedded drawing font for `face` has a glyph for `c`.
+pub fn has_glyph(c: char, face: Face) -> bool {
+    ttf_face(face).glyph_index(c).is_some()
+}
+
+/// Whether the embedded Liberation Sans fallback font has a glyph for `c`.
+pub fn has_liberation_glyph(c: char) -> bool {
+    liberation_face().glyph_index(c).is_some()
+}
+
+/// Extract (advance, bbox) in ems from a `ttf_parser::Face` for glyph `g`.
+fn face_glyph_metric(f: &ttf_parser::Face<'_>, g: ttf_parser::GlyphId) -> Metric {
+    let u = f.units_per_em() as f64;
+    (
+        f.glyph_hor_advance(g).unwrap_or(0) as f64 / u,
+        f.glyph_bounding_box(g).map(|b| (b.x_min as f64 / u, b.y_min as f64 / u, b.x_max as f64 / u, b.y_max as f64 / u)),
+    )
+}
+
+/// The metrics of `c`: Adobe's for the PostScript font, else the drawing font's (falling back to Liberation Sans).
 fn metric(c: char, face: Face) -> Metric {
     let l = &root_fonts()[face.index()];
     if let Some((adv, bbox)) = l.glyphs.get(&c) {
@@ -315,14 +339,14 @@ fn metric(c: char, face: Face) -> Metric {
         return *m;
     }
     let f = ttf_face(face);
-    let u = f.units_per_em() as f64;
-    match f.glyph_index(c) {
-        Some(g) => (
-            f.glyph_hor_advance(g).unwrap_or(0) as f64 / u,
-            f.glyph_bounding_box(g).map(|b| (b.x_min as f64 / u, b.y_min as f64 / u, b.x_max as f64 / u, b.y_max as f64 / u)),
-        ),
-        None => (0.5, None),
+    if let Some(g) = f.glyph_index(c) {
+        return face_glyph_metric(f, g);
     }
+    let lib = liberation_face();
+    if let Some(g) = lib.glyph_index(c) {
+        return face_glyph_metric(lib, g);
+    }
+    (0.5, None)
 }
 
 /// Advance width of `c` in ems.
@@ -330,14 +354,19 @@ pub fn advance(c: char, face: Face) -> f64 {
     metric(c, face).0
 }
 
-/// How far (in ems) to move a Symbol character drawn with TeX Gyre Termes so it sits in the middle of the
-/// Symbol glyph's width (Symbol's Greek is wider than Times'); zero for the other faces.
+/// How far (in ems) to move a Symbol character drawn with TeX Gyre Termes (or Liberation fallback) so it sits in the
+/// middle of the Symbol glyph's width (Symbol's Greek is wider than Times'); zero for the other faces.
 pub fn symbol_shift(c: char, face: Face) -> f64 {
     if face != Face::Symbol {
         return 0.0;
     }
     let f = &ttf_faces()[3];
-    let drawn = f.glyph_index(c).and_then(|g| f.glyph_hor_advance(g)).map_or(0.0, |a| a as f64 / f.units_per_em() as f64);
+    let drawn = if let Some(g) = f.glyph_index(c) {
+        f.glyph_hor_advance(g).map_or(0.0, |a| a as f64 / f.units_per_em() as f64)
+    } else {
+        let lib = liberation_face();
+        lib.glyph_index(c).and_then(|g| lib.glyph_hor_advance(g)).map_or(0.0, |a| a as f64 / lib.units_per_em() as f64)
+    };
     0.5 * (advance(c, face) - drawn)
 }
 
