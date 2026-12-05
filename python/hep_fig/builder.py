@@ -673,6 +673,7 @@ class Sidebar:
         frame: bool = True,
         bg: str | None = None,
         alpha: float | None = None,
+        size: float | None = None,
     ) -> Sidebar:
         """Append a styled key block (e.g. Solid=Observed, Dashed=Expected, LEP patch)."""
         built: list[dict[str, Any]] = []
@@ -735,6 +736,7 @@ class Sidebar:
                     "frame": frame,
                     "bg": bg,
                     "alpha": float(alpha) if alpha is not None else None,
+                    "size": float(size) if size is not None else None,
                 }
             )
         )
@@ -751,6 +753,7 @@ class Sidebar:
         frame: bool = True,
         bg: str | None = None,
         alpha: float | None = None,
+        size: float | None = None,
     ) -> Sidebar:
         """Append a panel legend block inside the sidebar."""
         eff_ncol = int(ncols if ncols is not None else ncol)
@@ -764,6 +767,7 @@ class Sidebar:
                     "frame": frame,
                     "bg": bg,
                     "alpha": float(alpha) if alpha is not None else None,
+                    "size": float(size) if size is not None else None,
                 }
             )
         )
@@ -1007,7 +1011,13 @@ class Panel:
             return (min(xs), max(xs))
         return None
 
-    # ---- Axis / Grid / Colorbar / Header / Legend setters ----
+    # ---- Title / Axis / Grid / Colorbar / Header / Legend setters ----
+
+    def set_title(self, title: str | None) -> Panel:
+        """Set or clear the centered per-panel title."""
+        self._title = str(title) if title is not None else None
+        self._invalidate()
+        return self
 
     def set_x_axis(
         self,
@@ -1470,7 +1480,7 @@ class Panel:
         marker_edge: str | None = None,
         clip_markers: bool | None = None,
         draw_zero_bars: bool = True,
-        offscale_arrows: bool = True,
+        offscale_arrows: bool = False,
         axis: str = "y1",
         zorder: float = 8.0,
     ) -> Panel:
@@ -2134,10 +2144,10 @@ class Panel:
         intercept: float = 0.0,
         *,
         side: str = "above",
-        hatch: str | None = "///",
+        hatch: str | None = "/",
         color: str = "#EAECEE",
         alpha: float = 0.75,
-        hatch_color: str = "#888888",
+        hatch_color: str = "#B5BCC4",
         hatch_width: float = 0.9,
         edge_color: str = "#666666",
         edge_style: str = "dashed",
@@ -2147,6 +2157,8 @@ class Panel:
         legend_label: str | None = None,
         text_color: str = "#555555",
         text_size: float | None = None,
+        text_bg: str | None = "#FFFFFF",
+        text_bg_alpha: float = 0.82,
         x_range: Sequence[float] | None = None,
         y_range: Sequence[float] | None = None,
         zorder: float = 2.0,
@@ -2154,7 +2166,7 @@ class Panel:
         """Add a hatched kinematically forbidden half-plane wedge ``y >= slope*x + intercept`` (or ``<=``).
 
         When *label* or *text* is supplied, places a slope-aligned diagonal annotation cleanly along
-        the kinematic boundary.
+        the kinematic boundary with a translucent background pill for readability.
         """
         xr = _to_pair(x_range, name="x_range") if x_range is not None else self._x_axis.get("range")
         yr = _to_pair(y_range, name="y_range") if y_range is not None else self._y_axis.get("range")
@@ -2202,6 +2214,8 @@ class Panel:
                     size=text_size,
                     align="bottom-center" if side.strip().lower() != "below" else "top-center",
                     clip=True,
+                    bg=text_bg,
+                    bg_alpha=text_bg_alpha if text_bg is not None else None,
                     zorder=zorder + 0.5,
                 )
         return self
@@ -3075,6 +3089,7 @@ class Figure(metaclass=abc.ABCMeta):
         neg_color: str | None = None,
         alpha: float = 0.85,
         width_frac: float = 0.78,
+        offscale_arrows: bool = True,
         height: float = 1.0,
         grid_y: bool = True,
         panel: int | Panel = 0,
@@ -3142,7 +3157,7 @@ class Figure(metaclass=abc.ABCMeta):
                 color="#000000",
                 marker="circle",
                 draw_zero_bars=False,
-                offscale_arrows=True,
+                offscale_arrows=offscale_arrows,
                 zorder=4.0,
             )
         else:

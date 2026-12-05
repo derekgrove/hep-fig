@@ -118,6 +118,8 @@ def data_mc(
     legend_pos: str = "auto",
     legend_ncol: int = 2,
     legend_title: str | None = None,
+    legend_size: float | None = None,
+    legend_frame: bool | None = None,
     experiment: str = "cms",
     status: str | None = None,
     lumi: str | None = None,
@@ -185,7 +187,13 @@ def data_mc(
                 label=data_label,
             )
 
-    main.legend(pos=legend_pos, ncol=legend_ncol, title=legend_title)
+    main.legend(
+        pos=legend_pos,
+        ncol=legend_ncol,
+        title=legend_title,
+        size=legend_size,
+        frame=legend_frame,
+    )
 
     if data is not None:
         if ratio:
@@ -242,6 +250,8 @@ def sr_summary(
     legend_pos: str = "top-right",
     legend_ncol: int = 2,
     legend_title: str | None = None,
+    legend_size: float | None = None,
+    legend_frame: bool | None = None,
     experiment: str = "cms",
     status: str | None = None,
     lumi: str | None = None,
@@ -297,7 +307,13 @@ def sr_summary(
     if data is not None:
         main.add_data(data, error_mode=error_mode, label=data_label)
 
-    main.legend(pos=legend_pos, ncol=legend_ncol, title=legend_title)
+    main.legend(
+        pos=legend_pos,
+        ncol=legend_ncol,
+        title=legend_title,
+        size=legend_size,
+        frame=legend_frame,
+    )
 
     bottom_mode = (bottom or "none").strip().lower()
     if data is not None and bottom_mode not in ("none", "off", "false"):
@@ -341,17 +357,21 @@ def exclusion_overlay(
     lep_label: str | None = None,
     lep_color: str = "#D5D8DC",
     lep_alpha: float = 0.55,
+    lep_edge_color: str = "#666666",
     kinematic_wedge: bool = False,
     wedge_slope: float = 1.0,
     wedge_intercept: float = 0.0,
     wedge_side: str = "above",
     wedge_label: str | None = None,
-    wedge_hatch: str | None = "///",
+    wedge_hatch: str | None = "/",
     wedge_color: str = "#EAECEE",
+    wedge_hatch_color: str = "#B5BCC4",
     sidebar: bool = True,
     sidebar_width_frac: float = 0.36,
     style_key_title: str = "Line Conventions",
     legend_title: str = "Analyses (95% CL)",
+    legend_size: float | None = None,
+    legend_frame: bool | None = None,
     note: str | None = None,
     curves: Sequence[Mapping[str, Any]] | None = None,
     grid: bool | str = "dotted",
@@ -405,6 +425,7 @@ def exclusion_overlay(
             float(lep_mass),
             color=lep_color,
             alpha=lep_alpha,
+            edge_color=lep_edge_color,
             edge_style="dotted",
             text=eff_lep_label,
             angle=90.0,
@@ -418,7 +439,10 @@ def exclusion_overlay(
             side=wedge_side,
             hatch=wedge_hatch,
             color=wedge_color,
+            hatch_color=wedge_hatch_color,
             label=wedge_label,
+            text_bg="#FFFFFF",
+            text_bg_alpha=0.82,
             zorder=2.0,
         )
 
@@ -446,9 +470,16 @@ def exclusion_overlay(
             lep_color=lep_color,
             lep_alpha=lep_alpha,
         )
-        sb.add_legend(legend_title, panel=0)
+        sb.add_legend(
+            legend_title,
+            panel=0,
+            frame=True if legend_frame is None else legend_frame,
+            size=legend_size,
+        )
         if note is not None:
             sb.add_note(note)
+    elif legend_size is not None or legend_frame is not None:
+        ax.legend(pos="auto", title=legend_title, frame=legend_frame, size=legend_size)
 
     return fig
 
@@ -462,6 +493,8 @@ def syst_breakdown(
     total_color: str = "#D0D4DC",
     total_alpha: float = 0.55,
     total_hatch: str | None = None,
+    total_edge_color: str | None = "#000000",
+    total_edge_width: float = 1.6,
     dividers: Sequence[float | int] | None = None,
     divider_style: str = "dashed",
     divider_color: str = "#888888",
@@ -474,6 +507,8 @@ def syst_breakdown(
     legend_pos: str = "top-right",
     legend_ncol: int = 2,
     legend_title: str | None = None,
+    legend_size: float | None = None,
+    legend_frame: bool | None = None,
     experiment: str = "atlas",
     status: str | None = None,
     lumi: str | None = None,
@@ -512,6 +547,10 @@ def syst_breakdown(
     ax.set_x_categories(cats, angle=label_angle, size=label_size)
     _add_brackets_to_panel(ax, brackets)
 
+    has_total_edge = bool(total_edge_color) and str(total_edge_color).strip().lower() not in (
+        "none",
+        "transparent",
+    )
     ax.add_hist(
         total,
         label=total_label,
@@ -519,9 +558,19 @@ def syst_breakdown(
         color=total_color,
         alpha=total_alpha,
         hatch=total_hatch,
-        width=1.6,
+        width=0.0 if has_total_edge else float(total_edge_width),
         zorder=2.0,
     )
+    if has_total_edge:
+        ax.add_hist(
+            total,
+            label=None,
+            draw="step",
+            color=str(total_edge_color),
+            style="solid",
+            width=float(total_edge_width),
+            zorder=2.1,
+        )
 
     comp_styles = ("solid", "dashed", "dotted", "dashdot", "longdash")
     if isinstance(components, Mapping):
@@ -565,7 +614,13 @@ def syst_breakdown(
         for d in dividers:
             ax.add_vline(float(d), color=divider_color, style=divider_style, width=1.1, zorder=9.0)
 
-    ax.legend(pos=legend_pos, ncol=legend_ncol, title=legend_title)
+    ax.legend(
+        pos=legend_pos,
+        ncol=legend_ncol,
+        title=legend_title,
+        size=legend_size,
+        frame=legend_frame,
+    )
     return fig
 
 
