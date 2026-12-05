@@ -18,6 +18,58 @@ use crate::stack::StackData;
 pub mod combine;
 pub mod ku;
 
+/// Visual layout preset for Combine/ROOT fit-framework workflows (`--preset ku|generic`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Preset {
+    /// Classic KU multi-pad CMS/KU layout (byte-identical backward-compatible default).
+    #[default]
+    Ku,
+    /// Analysis-agnostic, collaboration-theme-aware publication layout (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
+    Generic,
+}
+
+impl Preset {
+    /// Canonical names accepted by `--preset`.
+    pub const ALL: &'static [&'static str] = &["ku", "generic"];
+
+    /// Parse a preset name (`"ku"`, `"generic"`, or `"default"`).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ku" | "custom" => Some(Self::Ku),
+            "generic" | "default" => Some(Self::Generic),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ku => "ku",
+            Self::Generic => "generic",
+        }
+    }
+
+    /// Resolve the active preset from an optional explicit `--preset` and an optional `--experiment`.
+    ///
+    /// - An explicit `--preset` always wins.
+    /// - When `--preset` is omitted and `--experiment` is a non-CMS collaboration (`atlas`, `lhcb`,
+    ///   `alice`, `dune`), automatically selects [`Preset::Generic`] so collaboration themes take full effect.
+    /// - Otherwise defaults to [`Preset::Ku`] so existing KU CLI/Python calls remain 100% byte-identical.
+    pub fn resolve(explicit: Option<Self>, experiment: Option<crate::plots::Experiment>) -> Self {
+        if let Some(p) = explicit {
+            return p;
+        }
+        match experiment {
+            Some(
+                crate::plots::Experiment::Atlas
+                | crate::plots::Experiment::Lhcb
+                | crate::plots::Experiment::Alice
+                | crate::plots::Experiment::Dune,
+            ) => Self::Generic,
+            _ => Self::Ku,
+        }
+    }
+}
+
 /// A figure of one or more pages and where it goes under an output directory (a relative path without extension).
 pub struct Figure {
     pub name: PathBuf,
@@ -185,6 +237,12 @@ pub trait Style {
     /// Override the experiment/status stamp (e.g. `#bf{#it{ATLAS}} Preliminary`, `LHCb Preliminary`,
     /// `#bf{ALICE} Performance`, or empty string for unbranded figures).
     fn set_exp_label(&mut self, _label: Option<String>) {}
+
+    /// Select the visual layout preset ([`Preset::Ku`] or [`Preset::Generic`]).
+    fn set_preset(&mut self, _preset: Preset) {}
+
+    /// Set the active collaboration experiment theme (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
+    fn set_experiment(&mut self, _experiment: Option<crate::plots::Experiment>) {}
 }
 
 /// What an impacts figure is drawn from besides the impacts file (each style uses what it needs).
@@ -200,6 +258,8 @@ pub struct ImpactsOptions {
     pub cms_label: String,
     /// Optional experiment override (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
     pub experiment: Option<crate::plots::Experiment>,
+    /// Visual layout preset (`Ku` default, or `Generic` for theme-aware typography and spacing).
+    pub preset: Preset,
     /// Hide the fitted POI value.
     pub blind: bool,
     /// Impacts relative to the POI's uncertainty.
@@ -237,6 +297,10 @@ pub struct LimitsOptions {
     pub n_levels: Option<usize>,
     /// Rasterize dense Delaunay heatmap cells inside SVG/PDF (`auto` when > 2500 cells, `always`, or `never`).
     pub rasterize: crate::plots::RasterMode,
+    /// Optional collaboration experiment theme (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
+    pub experiment: Option<crate::plots::Experiment>,
+    /// Visual layout preset (`Ku` default for backward compatibility, or `Generic` for theme-aware styling).
+    pub preset: Preset,
 }
 
 impl Default for ImpactsOptions {
@@ -247,6 +311,7 @@ impl Default for ImpactsOptions {
             per_page: 30,
             cms_label: "Internal".into(),
             experiment: None,
+            preset: Preset::Ku,
             blind: false,
             relative: false,
             translate: Vec::new(),
@@ -263,6 +328,7 @@ pub const NAMES: &[&str] = &["ku", "combine"];
 pub fn by_name(name: &str) -> Result<Box<dyn Style>, String> {
     match name.to_ascii_lowercase().as_str() {
         "ku" | "custom" => Ok(Box::new(ku::Ku::new())),
+        "generic" | "default" => Ok(Box::new(ku::Ku::with_preset(Preset::Generic))),
         "combine" => Ok(Box::new(combine::Combine)),
         other => Err(format!("unknown style '{other}' (available: {})", NAMES.join(", "))),
     }
@@ -297,5 +363,32 @@ mod tests {
         assert!(refused(r#"{"figures": [{"name": "a", "channels": ["c1", "c2"], "ticks": ["e"]}]}"#).contains("1 ticks for 2 channels"));
         let beyond = r#"{"figures": [{"name": "a", "channels": ["c1"], "tiers": [{"brackets": [[1, 2, "x"]]}]}]}"#;
         assert!(refused(beyond).contains("within channels 1 to 1"));
+    }
+
+    #[test]
+    fn preset_parsing_and_resolution() {
+        use crate::plots::Experiment;
+
+        assert_eq!(Preset::parse("ku"), Some(Preset::Ku));
+        assert_eq!(Preset::parse("KU"), Some(Preset::Ku));
+        assert_eq!(Preset::parse("generic"), Some(Preset::Generic));
+        assert_eq!(Preset::parse("default"), Some(Preset::Generic));
+        assert_eq!(Preset::parse("bogus"), None);
+
+        // Default when omitted is Ku (100% backward compatible for CMS / unspecified)
+        assert_eq!(Preset::resolve(None, None), Preset::Ku);
+        assert_eq!(Preset::resolve(None, Some(Experiment::Cms)), Preset::Ku);
+        assert_eq!(Preset::resolve(None, Some(Experiment::None)), Preset::Ku);
+
+        // Non-CMS collaborations automatically opt into Generic unless --preset ku is passed
+        assert_eq!(Preset::resolve(None, Some(Experiment::Atlas)), Preset::Generic);
+        assert_eq!(Preset::resolve(None, Some(Experiment::Lhcb)), Preset::Generic);
+        assert_eq!(Preset::resolve(None, Some(Experiment::Alice)), Preset::Generic);
+        assert_eq!(Preset::resolve(None, Some(Experiment::Dune)), Preset::Generic);
+
+        // Explicit --preset always wins
+        assert_eq!(Preset::resolve(Some(Preset::Ku), Some(Experiment::Atlas)), Preset::Ku);
+        assert_eq!(Preset::resolve(Some(Preset::Generic), Some(Experiment::Cms)), Preset::Generic);
+        assert_eq!(Preset::resolve(Some(Preset::Generic), None), Preset::Generic);
     }
 }

@@ -11,7 +11,7 @@
 use super::xsec::XsecTable;
 use super::Ku;
 use crate::limits::{Limits, Point};
-use crate::plots::{NamedPalette, RasterMode};
+use crate::plots::{Experiment, NamedPalette, RasterMode, Theme, TitleAlign};
 use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
 use crate::render::colors;
 use crate::render::curve::smooth_curve;
@@ -20,7 +20,7 @@ use crate::render::hist;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::zaxis::{self, PaletteAxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
-use crate::styles::{Figure, LimitsOptions};
+use crate::styles::{Figure, LimitsOptions, Preset};
 
 /// The drawn canvas of `TCanvas(700, 600)`.
 const W: f64 = 696.0;
@@ -300,6 +300,9 @@ struct View<'a> {
     ndivz: i32,
     rasterize: RasterMode,
     grid: bool,
+    font: u16,
+    title_align: TitleAlign,
+    frame_width: f64,
     /// MC: the frame is outlined twice and the axes come before the palette.
     mc: bool,
 }
@@ -310,7 +313,7 @@ fn paint_hist(v: &View) -> Result<(Canvas, Frame), String> {
     c.set_page((W * PT).ceil(), (H * PT).ceil());
     let canvas = PadRect::canvas(W, H);
     let text = canvas.text();
-    let black = Stroke::solid(Color::BLACK, c.line_unit());
+    let black = Stroke::solid(Color::BLACK, v.frame_width * c.line_unit());
     let grid = Stroke { color: Color::BLACK, width: c.line_unit(), dash: dash(3) };
     let h = v.hist;
     let (xmin, xmax) = (h.x.low(v.xr.0), h.x.low(v.xr.1 + 1));
@@ -336,7 +339,7 @@ fn paint_hist(v: &View) -> Result<(Canvas, Frame), String> {
                 log: true,
                 label_size: 0.045,
                 label_offset: 0.005,
-                font: 42,
+                font: v.font,
                 tick_size: 0.03,
                 title: v.ztitle,
                 title_size: 0.05,
@@ -348,7 +351,7 @@ fn paint_hist(v: &View) -> Result<(Canvas, Frame), String> {
     if !v.mc {
         pal(&mut c);
     }
-    // x axis and title (centred), y axis and title (centred, turned)
+    // x axis and title (centred or end-aligned per theme), y axis and title
     let xd = axis::linear(xmin, xmax, 510);
     HorizontalAxis {
         y: f.bottom,
@@ -362,13 +365,17 @@ fn paint_hist(v: &View) -> Result<(Canvas, Frame), String> {
         labels: true,
         label_size: 0.045,
         label_offset: 0.005,
-        font: 42,
+        font: v.font,
         grid_to: if v.grid { Some(f.top) } else { None },
     }
     .draw(&mut c, &text, &black, &grid);
     let xt = v.xtitle.replace('\\', "#");
     let ty = f.bottom + 1.6 * 0.05 * (1.08f32 as f64) * H;
-    Latex::new(&xt, pix(0.5 * (f.x0 + f.x1)), pix(ty), 0.05, 42, 22).draw(&mut c, &text);
+    let (xt_x, xt_align) = match v.title_align {
+        TitleAlign::Center => (0.5 * (f.x0 + f.x1), 22),
+        TitleAlign::End => (f.x1, 32),
+    };
+    Latex::new(&xt, pix(xt_x), pix(ty), 0.05, v.font, xt_align).draw(&mut c, &text);
     let yd = axis::linear(ymin, ymax, 510);
     VerticalAxis {
         x: f.x0,
@@ -381,13 +388,17 @@ fn paint_hist(v: &View) -> Result<(Canvas, Frame), String> {
         tick_size: 0.03,
         label_size: 0.045,
         label_offset: 0.005,
-        font: 42,
+        font: v.font,
         grid_to: if v.grid { Some(f.x1) } else { None },
     }
     .draw(&mut c, &text, &black, &grid);
     let yt = v.ytitle.replace('\\', "#");
     let tx = f.x0 - 1.6 * 0.05 * (1.12f32 as f64) * W;
-    Latex::new(&yt, pix(tx), pix(0.5 * (f.top + f.bottom)), 0.05, 42, 22).angle(90.0).draw(&mut c, &text);
+    let (yt_y, yt_align) = match v.title_align {
+        TitleAlign::Center => (0.5 * (f.top + f.bottom), 22),
+        TitleAlign::End => (f.top, 32),
+    };
+    Latex::new(&yt, pix(tx), pix(yt_y), 0.05, v.font, yt_align).angle(90.0).draw(&mut c, &text);
     if v.mc {
         pal(&mut c);
     }
@@ -499,9 +510,10 @@ fn paint_contours(c: &mut Canvas, f: &Frame, lines: &[(Vec<(f64, f64)>, Stroke)]
     }
 }
 
-fn ndc_latex(c: &mut Canvas, text: &Pad, s: &str, x: f64, y: f64, size: f64, align: u8) {
+#[allow(clippy::too_many_arguments)]
+fn ndc_latex_font(c: &mut Canvas, text: &Pad, s: &str, x: f64, y: f64, size: f64, font: u16, align: u8) {
     let canvas = PadRect::canvas(W, H);
-    Latex::new(s, pix(canvas.x(x)), pix(canvas.y(y)), size, 42, align).draw(c, text);
+    Latex::new(s, pix(canvas.x(x)), pix(canvas.y(y)), size, font, align).draw(c, text);
 }
 
 fn ndc_line(c: &mut Canvas, x1: f64, y1: f64, x2: f64, y2: f64, s: &Stroke) {
@@ -509,6 +521,7 @@ fn ndc_line(c: &mut Canvas, x1: f64, y1: f64, x2: f64, y2: f64, s: &Stroke) {
     c.line(canvas.x(x1), canvas.y(y1), canvas.x(x2), canvas.y(y2), s);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_contour_key(
     c: &mut Canvas,
     text: &Pad,
@@ -517,6 +530,8 @@ fn draw_contour_key(
     solid_color: Color,
     band_color: Color,
     show_obs: bool,
+    font: u16,
+    framed: bool,
 ) {
     let canvas = PadRect::canvas(W, H);
     let row_step = 0.055;
@@ -525,16 +540,20 @@ fn draw_contour_key(
     let box_w = canvas.x(x + 0.255) - box_x;
     let bot_ndc = if show_obs { y - row_step - 0.032 } else { y - 0.032 };
     let box_h = canvas.y(bot_ndc) - box_y;
-    let border = Stroke::solid(Color(0.75, 0.75, 0.75), c.line_unit());
-    c.rect(box_x, box_y, box_w, box_h, Some(Color::WHITE), Some(&border));
+    if framed {
+        let border = Stroke::solid(Color(0.75, 0.75, 0.75), c.line_unit());
+        c.rect(box_x, box_y, box_w, box_h, Some(Color::WHITE), Some(&border));
+    } else {
+        c.root_box(box_x, box_y, box_x + box_w, box_y + box_h, Color::WHITE, 0.86);
+    }
     let exp_y = if show_obs {
-        ndc_latex(c, text, "observed", x + 0.05, y, 0.035, 12);
+        ndc_latex_font(c, text, "observed", x + 0.05, y, 0.035, font, 12);
         ndc_line(c, x, y, x + 0.04, y, &stroke(Color::BLACK, 2.5, 1));
         y - row_step
     } else {
         y
     };
-    ndc_latex(c, text, "expected #pm 1 #sigma", x + 0.05, exp_y, 0.035, 12);
+    ndc_latex_font(c, text, "expected #pm 1 #sigma", x + 0.05, exp_y, 0.035, font, 12);
     ndc_line(c, x, exp_y, x + 0.04, exp_y, &stroke(solid_color, 2.5, 1));
     ndc_line(c, x, exp_y + 0.012, x + 0.04, exp_y + 0.012, &stroke(band_color, 2.0, 3));
     ndc_line(c, x, exp_y - 0.012, x + 0.04, exp_y - 0.012, &stroke(band_color, 2.0, 3));
@@ -549,7 +568,7 @@ fn data_x_range(h: &Hist, plane: &Plane) -> (usize, usize) {
     }
 }
 
-pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result<Vec<Figure>, String> {
+pub(super) fn draw(ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result<Vec<Figure>, String> {
     let xsec = match &options.xsec {
         Some(path) => Some(XsecTable::load(path)?),
         None => None,
@@ -568,7 +587,25 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
         "95% CL upper limit on r"
     };
     let ztitle = options.z_title.as_deref().unwrap_or(default_z);
-    let cms = options.cms_label.as_deref().unwrap_or("#bf{CMS} #it{Preliminary}");
+
+    let eff_exp = options.experiment.or(ku.experiment);
+    let themed = options.preset == Preset::Generic || ku.preset == Preset::Generic || eff_exp.is_some();
+    let theme = themed.then(|| Theme::for_experiment(eff_exp.unwrap_or(Experiment::Cms), None, None, None, None));
+    let font = theme.map_or(42, |t| t.font);
+    let grid = theme.is_none_or(|t| t.grid);
+    let title_align = theme.map_or(TitleAlign::Center, |t| t.title_align);
+    let frame_width = theme.map_or(1.0, |t| t.frame_width);
+    let legend_frame = theme.is_none_or(|t| t.legend_frame);
+
+    let default_cms = theme.map_or_else(
+        || "#bf{CMS} #it{Preliminary}".to_string(),
+        |t| t.experiment.format_stamp("Preliminary"),
+    );
+    let cms = options
+        .cms_label
+        .as_deref()
+        .or(ku.exp_label.as_deref())
+        .unwrap_or(&default_cms);
     let lumi = options.lumi_label.as_deref();
 
     let (pal_kind, pal_rev) = match &options.palette {
@@ -579,6 +616,25 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
     };
     let palette = pal_kind.colors(pal_rev);
     let ndivz = options.n_levels.unwrap_or(NDIVZ as usize).clamp(2, 255) as i32;
+
+    let decorate = |c: &mut Canvas, f: &Frame, contours: &[(Vec<(f64, f64)>, Stroke)]| {
+        paint_contours(c, f, contours);
+        if let Some(t) = theme {
+            let header_bot = t.draw_experiment_header(c, &text, f, cms, lumi.unwrap_or(""), &[], 0.04);
+            let key_y = if t.label_loc.is_inside_left() {
+                (1.0 - (header_bot + 16.0) / H).clamp(0.24, 0.85)
+            } else {
+                0.85
+            };
+            draw_contour_key(c, &text, 0.18, key_y, magenta, magenta1, has_obs, font, legend_frame);
+        } else {
+            ndc_latex_font(c, &text, cms, 0.15, 0.95, 0.04, 42, 11);
+            if let Some(l) = lumi {
+                ndc_latex_font(c, &text, l, 0.80, 0.95, 0.04, 42, 31);
+            }
+            draw_contour_key(c, &text, 0.18, 0.85, magenta, magenta1, has_obs, 42, true);
+        }
+    };
 
     // ---- m2 vs m1 (can_MC)
     let mut h = plane.hist(Kind::Exp, false);
@@ -595,14 +651,13 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
         palette: &palette,
         ndivz,
         rasterize: options.rasterize,
-        grid: true,
+        grid,
+        font,
+        title_align,
+        frame_width,
         mc: true,
     };
     let (mut c, f) = paint_hist(&view)?;
-    ndc_latex(&mut c, &text, cms, 0.15, 0.95, 0.04, 11);
-    if let Some(l) = lumi {
-        ndc_latex(&mut c, &text, l, 0.80, 0.95, 0.04, 31);
-    }
     let mut lines = vec![
         (plane.contour(Kind::Exp, false), stroke(magenta, 5.0, 1)),
         (plane.contour(Kind::Up, false), stroke(magenta1, 4.0, 7)),
@@ -611,8 +666,7 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
     if has_obs {
         lines.push((plane.contour(Kind::Obs, false), stroke(Color::BLACK, 5.0, 1)));
     }
-    paint_contours(&mut c, &f, &lines);
-    draw_contour_key(&mut c, &text, 0.18, 0.85, magenta, magenta1, has_obs);
+    decorate(&mut c, &f, &lines);
     let can_mc = c;
 
     // ---- dM vs m1 (can_dM): colours from observed limits when present, else expected; observed + expected contours
@@ -630,14 +684,13 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
         palette: &palette,
         ndivz,
         rasterize: options.rasterize,
-        grid: true,
+        grid,
+        font,
+        title_align,
+        frame_width,
         mc: false,
     };
     let (mut c, f) = paint_hist(&view)?;
-    ndc_latex(&mut c, &text, cms, 0.15, 0.95, 0.04, 11);
-    if let Some(l) = lumi {
-        ndc_latex(&mut c, &text, l, 0.80, 0.95, 0.04, 31);
-    }
     let mut lines = vec![
         (plane.contour(Kind::Exp, true), stroke(magenta, 5.0, 1)),
         (plane.contour(Kind::Up, true), stroke(magenta1, 4.0, 7)),
@@ -646,8 +699,7 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
     if has_obs {
         lines.push((plane.contour(Kind::Obs, true), stroke(Color::BLACK, 5.0, 1)));
     }
-    paint_contours(&mut c, &f, &lines);
-    draw_contour_key(&mut c, &text, 0.18, 0.85, magenta, magenta1, has_obs);
+    decorate(&mut c, &f, &lines);
     let can_dm = c;
 
     let stem = limits.name.replace('.', "_");
@@ -871,5 +923,34 @@ mod tests {
             .collect();
         let figs_no_obs = draw(&Ku::new(), &Limits { name: "no_obs".into(), points: no_obs_pts }, &LimitsOptions::default()).unwrap();
         assert!(!figs_no_obs[0].pages[0].svg().contains(">observed<"));
+    }
+
+    #[test]
+    fn generic_preset_and_themes_customize_limits_while_ku_stays_unchanged() {
+        let limits = Limits { name: "themed_limits".into(), points: small_grid() };
+        let ku_figs = draw(&Ku::new(), &limits, &LimitsOptions::default()).unwrap();
+        let ku_svg = ku_figs[0].pages[0].svg();
+        assert!(ku_svg.contains(">CMS<"));
+
+        let atlas_opts = LimitsOptions {
+            experiment: Some(Experiment::Atlas),
+            preset: Preset::Generic,
+            lumi_label: Some("140 fb^{-1} (13 TeV)".into()),
+            ..LimitsOptions::default()
+        };
+        let atlas_figs = draw(&Ku::new(), &limits, &atlas_opts).unwrap();
+        let atlas_svg = atlas_figs[0].pages[0].svg();
+        assert!(!atlas_svg.contains("NaN") && !atlas_svg.contains("inf"));
+        assert!(atlas_svg.contains(">ATLAS<") && atlas_svg.contains("140 fb"));
+        assert!(atlas_figs[0].pages[0].to_png(100.0).unwrap().starts_with(b"\x89PNG"));
+
+        let lhcb_opts = LimitsOptions {
+            experiment: Some(Experiment::Lhcb),
+            preset: Preset::Generic,
+            ..LimitsOptions::default()
+        };
+        let lhcb_figs = draw(&Ku::new(), &limits, &lhcb_opts).unwrap();
+        let lhcb_svg = lhcb_figs[0].pages[0].svg();
+        assert!(lhcb_svg.contains("LHCb") && lhcb_svg.contains("TeX Gyre Termes"));
     }
 }

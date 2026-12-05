@@ -14,12 +14,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::plots::{Experiment, Theme, TitleAlign};
 use crate::render::axis::{self, Side, VerticalAxis};
 use crate::render::latex::Pad;
 use crate::render::legend::{Entry, Legend};
 use crate::render::pad::PadRect;
 use crate::render::{colors, marker};
 use crate::render::{Canvas, Color, Latex, Stroke};
+use crate::styles::Preset;
 
 use super::pix;
 
@@ -58,6 +60,26 @@ pub fn points_with_label(
     labels: &HashMap<String, String>,
     exp_label: &str,
 ) -> Result<Canvas, String> {
+    points_with_theme(title, series, signals, labels, exp_label, Preset::Ku, None)
+}
+
+/// [`points`] with explicit [`Preset`] and [`Experiment`] theme styling.
+pub fn points_with_theme(
+    title: &str,
+    series: &[Series],
+    signals: &[String],
+    labels: &HashMap<String, String>,
+    exp_label: &str,
+    preset: Preset,
+    experiment: Option<Experiment>,
+) -> Result<Canvas, String> {
+    let is_generic = preset == Preset::Generic;
+    let theme = Theme::for_experiment(experiment.unwrap_or(Experiment::Cms), None, None, None, None);
+    let font = if is_generic { theme.font } else { 42 };
+    let draw_grid = if is_generic { theme.grid } else { true };
+    let frame_width = if is_generic { theme.frame_width } else { 1.0 };
+    let title_align = if is_generic { theme.title_align } else { TitleAlign::Center };
+
     let k = series.len();
     if k == 0 || k > STYLES.len() {
         return Err(format!("{title}: {k} fits; the figure takes 1 to {}", STYLES.len()));
@@ -81,15 +103,17 @@ pub fn points_with_label(
     let ux = |u: f64| x0 + (u - umin) / (umax - umin) * (x1 - x0);
     let uy = |v: f64| bottom - v / ymax * (bottom - top);
     let mut c = Canvas::new(W, H, PT);
-    let black = Stroke::solid(Color::BLACK, c.line_unit());
+    let black = Stroke::solid(Color::BLACK, frame_width * c.line_unit());
     let dotted = Stroke { color: Color::BLACK, width: c.line_unit(), dash: Some(vec![1.0 / PT, 2.0 / PT]) };
     c.rect(x0, top, x1 - x0, bottom - top, Some(Color::WHITE), Some(&black));
 
     // the grid (y only), then the frame histogram (all zero: a line along the x axis) bin by bin
     let ydiv = axis::linear(0.0, ymax, 510);
-    for t in ydiv.ticks.iter().filter(|t| t.rank == 0) {
-        let y = bottom - t.at * (bottom - top);
-        c.line(x1, y, x0, y, &dotted);
+    if draw_grid {
+        for t in ydiv.ticks.iter().filter(|t| t.rank == 0) {
+            let y = bottom - t.at * (bottom - top);
+            c.line(x1, y, x0, y, &dotted);
+        }
     }
     let mut hist = vec![(x0, bottom)];
     for i in 1..=n {
@@ -105,7 +129,7 @@ pub fn points_with_label(
     let y_label = bottom + 3.0 * 0.005 * (bottom - top);
     for (i, sig) in sigs.iter().enumerate() {
         let l = labels.get(*sig).map_or(sig.as_str(), String::as_str);
-        Latex::new(l, pix(ux(i as f64 + 1.0)), pix(y_label), label_size, 42, 12).angle(-20.0).draw(&mut c, &pad);
+        Latex::new(l, pix(ux(i as f64 + 1.0)), pix(y_label), label_size, font, 12).angle(-20.0).draw(&mut c, &pad);
     }
     let xtick = 0.03 * (x1 - x0) / W * H;
     for t in axis::label_ticks(n) {
@@ -125,12 +149,16 @@ pub fn points_with_label(
         tick_size: 0.03,
         label_size: 0.035,
         label_offset: 0.005,
-        font: 42,
+        font,
         grid_to: None,
     }
     .draw(&mut c, &pad, &black, &dotted);
     let title_x = x0 - 1.6 * 0.045 * 0.7 * W;
-    Latex::new("Exp. significance", pix(title_x), pix(0.5 * (top + bottom)), 0.045, 42, 22).angle(90.0).draw(&mut c, &pad);
+    let (title_y, y_align) = match title_align {
+        TitleAlign::Center => (0.5 * (top + bottom), 22),
+        TitleAlign::End => (top, 32),
+    };
+    Latex::new("Exp. significance", pix(title_x), pix(title_y), 0.045, font, y_align).angle(90.0).draw(&mut c, &pad);
 
     // each fit: its markers, then its values above them
     let mut legend = Legend::new(0.08, 0.82, 0.08 + 0.2 * k as f64, 0.91);
@@ -139,14 +167,18 @@ pub fn points_with_label(
     for (j, s) in series.iter().enumerate() {
         let dx = if k > 1 { (j as f64 - (k as f64 - 1.0) / 2.0) * 0.22 } else { 0.0 };
         let (style, index) = STYLES[j];
-        let color = colors::root(index).unwrap_or(Color::BLACK);
+        let color = if is_generic {
+            theme.color(j)
+        } else {
+            colors::root(index).unwrap_or(Color::BLACK)
+        };
         let pts: Vec<(f64, f64)> =
             sigs.iter().enumerate().filter_map(|(i, sig)| value(s, sig).map(|z| (i as f64 + 1.0 + dx, z))).collect();
         for &(x, y) in &pts {
             marker::draw(&mut c, style, ux(x), uy(y), 1.5, color);
         }
         for &(x, y) in &pts {
-            Latex::new(&format!("{y:.2}"), pix(ux(x)), pix(uy(y + 0.05 * ymax)), 0.022, 42, 21).color(color).draw(&mut c, &pad);
+            Latex::new(&format!("{y:.2}"), pix(ux(x)), pix(uy(y + 0.05 * ymax)), 0.022, font, 21).color(color).draw(&mut c, &pad);
         }
         legend.entries.push(Entry { option: "p".into(), marker: Some((style, 1.5, color)), ..Entry::text(&s.legend) });
     }
@@ -155,9 +187,9 @@ pub fn points_with_label(
     }
 
     if !exp_label.is_empty() {
-        Latex::new(exp_label, pix(LEFT * W), pix((1.0 - 0.945) * H), 0.045, 42, 11).draw(&mut c, &pad);
+        Latex::new(exp_label, pix(LEFT * W), pix((1.0 - 0.945) * H), 0.045, font, 11).draw(&mut c, &pad);
     }
-    Latex::new(title, pix(0.98 * W), pix((1.0 - 0.945) * H), 0.04, 42, 31).draw(&mut c, &pad);
+    Latex::new(title, pix(0.98 * W), pix((1.0 - 0.945) * H), 0.04, font, 31).draw(&mut c, &pad);
     c.crop_to_ink(6.0)?;
     Ok(c)
 }

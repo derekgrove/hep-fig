@@ -865,3 +865,121 @@ fn asymmetric_garwood_data_errors_propagate_to_ratio_and_draw() {
     let svg = render(stack, "fit_b").1.unwrap().svg();
     assert!(!svg.contains("NaN") && !svg.contains("inf"));
 }
+
+#[test]
+fn generic_preset_atlas_stack_renders_scene_with_signals_garwood_offscale_and_brackets() {
+    use crate::plots::{Experiment, TitleAlign};
+
+    let channels: Vec<String> = ["sr1_ee", "sr1_mm", "sr2_ee", "sr2_mm", "sr3_ee", "sr3_mm"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let bkgs = vec![
+        series("ttbar", &[120.0, 130.0, 48.0, 52.0, 12.0, 4.0], &[10.0, 11.0, 5.0, 5.5, 2.0, 0.9]),
+        series("DY", &[85.0, 92.0, 28.0, 31.0, 6.0, 2.0], &[8.0, 8.5, 3.2, 3.4, 1.1, 0.5]),
+        series("diboson", &[32.0, 36.0, 18.0, 20.0, 5.0, 1.5], &[3.5, 3.8, 2.2, 2.5, 0.9, 0.4]),
+        series("Wjets", &[15.0, 14.0, 7.0, 6.5, 1.8, 0.6], &[2.2, 2.1, 1.2, 1.1, 0.5, 0.25]),
+        series("QCD", &[6.0, 5.0, 2.5, 2.0, 0.7, 0.2], &[1.5, 1.4, 0.8, 0.7, 0.3, 0.15]),
+    ];
+    let sigs = vec![
+        series("sig_m250", &[8.0, 9.0, 15.0, 16.0, 11.0, 8.5], &[0.5; 6]),
+        series("sig_m400", &[2.0, 2.5, 5.5, 6.0, 7.5, 6.2], &[0.3; 6]),
+    ];
+    // Bin 4 has ratio ~2.9 (triggers offscale upward arrow), bin 5 has N=0 (Garwood upward bar)
+    let d_vals = vec![248.0, 284.0, 112.0, 96.0, 74.0, 0.0];
+    let (d_lo, d_hi): (Vec<f64>, Vec<f64>) = d_vals.iter().map(|&v| crate::shapes::garwood(v)).unzip();
+    let data = Series {
+        name: "data".into(),
+        values: d_vals,
+        errors: d_lo.iter().zip(&d_hi).map(|(l, h)| 0.5 * (l + h)).collect(),
+    };
+    let mut stack = stack_data(channels.clone(), bkgs, Some(data));
+    stack.signals = sigs;
+    stack.data_errors = Some((d_lo, d_hi));
+    let labels = StackLabels {
+        channels,
+        ticks: vec!["e^{+}e^{-}", "#mu^{+}#mu^{-}", "e^{+}e^{-}", "#mu^{+}#mu^{-}", "e^{+}e^{-}", "#mu^{+}#mu^{-}"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        tiers: vec![
+            BracketTier {
+                caption: "p_{T}(ll)".into(),
+                brackets: vec![(1, 2, "[50,150]".into()), (3, 4, "[150,300]".into()), (5, 6, ">300 GeV".into())],
+            },
+            BracketTier { caption: "Region".into(), brackets: vec![(1, 4, "CR/VR".into()), (5, 6, "SR".into())] },
+        ],
+        heading: "#sqrt{s} = 13 TeV, 140 fb^{-1}".into(),
+    };
+    let group = Pattern { name: "dilepton".into(), include: vec![".*".into()], exclude: Vec::new() };
+    let all = [group.clone()];
+    let fig = StackFigure { group: &group, all_groups: &all, labels: Some(&labels), fit: "fit_b", stack };
+
+    // ATLAS generic compiles into Scene FigureSpec with ATLAS theme, frameless 2-col legend, right-aligned title
+    let mut atlas = Ku::new();
+    atlas.set_experiment(Some(Experiment::Atlas));
+    assert_eq!(atlas.preset, Preset::Generic);
+    let spec = compile_generic_scene(&atlas, &fig).unwrap();
+    assert_eq!(spec.experiment, Experiment::Atlas);
+    assert!(!spec.theme.legend_frame);
+    assert!(!spec.theme.grid);
+    assert_eq!(spec.theme.title_align, TitleAlign::End);
+    assert_eq!(spec.panels.len(), 2);
+    assert_eq!(spec.panels[0].legend.as_ref().unwrap().ncol, 2);
+    assert_eq!(spec.panels[1].x_axis.brackets.len(), 2);
+
+    let atlas_canvas = atlas.stack(&fig).unwrap();
+    let atlas_svg = atlas_canvas.svg();
+    assert!(!atlas_svg.contains("NaN") && !atlas_svg.contains("inf"));
+    assert!(atlas_svg.contains(">ATLAS<"), "expected ATLAS stamp");
+    assert!(atlas_svg.contains(">sig_m250<") && atlas_svg.contains(">sig_m400<"), "expected signal legend entries");
+    assert!(atlas_svg.contains("#bd1f01"), "expected signal curve / off-scale crimson arrow");
+    assert!(atlas_svg.contains("<clipPath"), "expected vector hatched uncertainty band");
+    assert!(atlas_canvas.to_png(120.0).unwrap().starts_with(b"\x89PNG"));
+
+    // Explicit --preset ku keeps classic KU rendering intact
+    let mut ku = Ku::new();
+    ku.set_preset(Preset::Ku);
+    let ku_canvas = ku.stack(&fig).unwrap();
+    assert_eq!(ku_canvas.width(), W);
+    let ku_svg = ku_canvas.svg();
+    assert!(ku_svg.contains(">SM total<"), "KU preset must retain classic SM total legend entry");
+    assert!(ku_svg.contains("#ff0000"), "KU preset must retain red SM total line");
+
+    if let Ok(dir) = std::env::var("HEP_FIG_VERIFY_DIR") {
+        let dir = std::path::Path::new(&dir);
+        let _ = std::fs::create_dir_all(dir);
+        atlas_canvas.save(&dir.join("stack_atlas_generic_signals.png"), 160.0).unwrap();
+        ku_canvas.save(&dir.join("stack_ku_classic_signals.png"), 160.0).unwrap();
+    }
+}
+
+#[test]
+fn generic_preset_supports_all_themes_and_blinded_single_panel() {
+    use crate::plots::Experiment;
+
+    let group = Pattern { name: "SR_generic".into(), include: vec![".*".into()], exclude: Vec::new() };
+    let all = [group.clone()];
+    for exp in [Experiment::Cms, Experiment::Atlas, Experiment::Lhcb, Experiment::Alice, Experiment::Dune, Experiment::None] {
+        let mut style = Ku::with_preset(Preset::Generic);
+        style.set_experiment(Some(exp));
+        let mut st = basic();
+        st.channels = vec!["bin_a".into(), "bin_b".into(), "bin_c".into()];
+        let fig = StackFigure { group: &group, all_groups: &all, labels: None, fit: "fit_b", stack: st };
+        let svg = style.stack(&fig).unwrap().svg();
+        assert!(!svg.contains("NaN") && !svg.contains("inf"), "failed for {exp:?}");
+        if exp == Experiment::Lhcb {
+            assert!(svg.contains("TeX Gyre Termes"), "LHCb generic stack should use serif font");
+        }
+    }
+
+    // Blinded (data: None) renders cleanly as a single yield panel in Generic preset
+    let mut style = Ku::with_preset(Preset::Generic);
+    style.set_experiment(Some(Experiment::Atlas));
+    let mut blinded = basic();
+    blinded.data = None;
+    let fig = StackFigure { group: &group, all_groups: &all, labels: None, fit: "prefit", stack: blinded };
+    let spec = compile_generic_scene(&style, &fig).unwrap();
+    assert_eq!(spec.panels.len(), 1);
+    assert!(style.stack(&fig).unwrap().to_png(100.0).unwrap().starts_with(b"\x89PNG"));
+}

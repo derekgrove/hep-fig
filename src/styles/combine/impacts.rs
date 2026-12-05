@@ -9,13 +9,14 @@
 use std::path::PathBuf;
 
 use crate::impacts::{self, Row};
+use crate::plots::{Experiment, Theme};
 use crate::render::axis::{self, pixel, HorizontalAxis};
 use crate::render::colors::{self, K_AZURE, K_BLUE, K_GREEN, K_ORANGE};
 use crate::render::graph::{self, Look, Point};
 use crate::render::legend::{Entry, Legend};
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
-use crate::styles::{Figure, ImpactsOptions};
+use crate::styles::{Figure, ImpactsOptions, Preset};
 
 /// The canvas in pixels and the size of a pixel in points (the page is 20 cm wide).
 const WIDTH: f64 = 696.0;
@@ -72,6 +73,7 @@ struct Setup<'a> {
     lo_colour: Color,
     pad: PadRect,
     text: Pad,
+    font: u16,
     line: Stroke,
     grid: Stroke,
 }
@@ -101,6 +103,9 @@ pub(super) fn draw(file: &impacts::Impacts, o: &ImpactsOptions) -> Result<Vec<Fi
     let (hi_colour, lo_colour) = impact_colours(file.method.as_deref());
     let pad = PadRect::canvas(WIDTH, HEIGHT);
     let unit = 0.75 / PT_PER_PX;
+    let exp = o.experiment.unwrap_or(Experiment::Cms);
+    let theme = Theme::for_experiment(exp, None, None, None, None);
+    let font = if o.preset == Preset::Generic || o.experiment == Some(Experiment::Lhcb) { theme.font } else { 42 };
     let setup = Setup {
         o,
         poi,
@@ -109,6 +114,7 @@ pub(super) fn draw(file: &impacts::Impacts, o: &ImpactsOptions) -> Result<Vec<Fi
         lo_colour,
         pad,
         text: pad.text(),
+        font,
         line: Stroke::solid(Color::BLACK, unit),
         grid: Stroke { color: Color::BLACK, width: unit, dash: Some(vec![1.0 / PT_PER_PX, 2.0 / PT_PER_PX]) },
     };
@@ -159,7 +165,7 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
         let k = slot(i);
         let name = format!("#color[{}]{{{}}}", kind_colour(&r.param.kind), s.display(&r.param.name));
         let y = pulls.py(k + 0.5);
-        label(&name, name_x, y, 0.014, 42, 32).draw(&mut c, &s.text);
+        label(&name, name_x, y, 0.014, s.font, 32).draw(&mut c, &s.text);
         if r.param.constrained() {
             fits.push(Point { x: r.scaled, y: k + 0.7, exl: r.scaled_lo, exh: r.scaled_hi, eyl: 0.0, eyh: 0.0 });
             if r.pull_ok {
@@ -171,7 +177,7 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
             c.root_box(x0, pulls.py(k + 0.995), x1, pulls.py(k + 0.005), band(k), 1.0);
             let [lo, v, hi] = r.param.fit;
             let value = with_errors(v, lo, hi);
-            label(&value, pulls.px(0.0), y, 0.02, 42, 22).draw(&mut c, &s.text);
+            label(&value, pulls.px(0.0), y, 0.02, s.font, 22).draw(&mut c, &s.text);
         }
     }
     // the cover boxes reach onto the frame's left edge
@@ -224,14 +230,21 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     if !exp_word.is_empty() {
         label(exp_word, pulls.x0, cms_y, 0.048, exp_font, 11).draw(&mut c, &s.text);
     }
-    let label_x = if exp_word.is_empty() { pulls.x0 } else { pulls.x0 + 0.28 * (pulls.x1 - pulls.x0) };
+    let label_x = if exp_word.is_empty() {
+        pulls.x0
+    } else if s.o.preset == Preset::Generic || !matches!(exp, Experiment::Cms) {
+        let w = label(exp_word, 0.0, 0.0, 0.048, exp_font, 11).size(&s.text).width;
+        pulls.x0 + w + 8.0
+    } else {
+        pulls.x0 + 0.28 * (pulls.x1 - pulls.x0)
+    };
     if !s.o.cms_label.is_empty() {
         label(&s.o.cms_label, label_x, cms_y, 0.0365, status_font, 11).draw(&mut c, &s.text);
     }
     if !s.o.blind {
         let [lo, v, hi] = s.poi_fit;
         let text = format!("#hat{{{poi}}} = {}", with_errors(v, lo, hi));
-        label(&text, right.x1, pulls.top - 0.27 * top_margin, 0.036, 42, 31).draw(&mut c, &s.text);
+        label(&text, right.x1, pulls.top - 0.27 * top_margin, 0.036, s.font, 31).draw(&mut c, &s.text);
     }
     let boxed = |label: &str, fill: Color, alpha: f64| Entry {
         option: "F".into(),
@@ -294,7 +307,7 @@ fn frame_axes(c: &mut Canvas, s: &Setup, f: &Frame, ndiv: i32, labels: bool) {
         labels,
         label_size: 0.03,
         label_offset: 0.005,
-        font: 42,
+        font: s.font,
         grid_to,
     };
     axis(f.bottom, false, labels, Some(f.top)).draw(c, &s.text, &s.line, &s.grid);
@@ -304,7 +317,7 @@ fn frame_axes(c: &mut Canvas, s: &Setup, f: &Frame, ndiv: i32, labels: bool) {
 
 /// A frame's x title: right-aligned to its right edge, centred about 31 pixels below it.
 fn axis_title(c: &mut Canvas, s: &Setup, f: &Frame, title: &str) {
-    label(title, f.x1, f.bottom + 31.0, 0.04, 42, 32).draw(c, &s.text);
+    label(title, f.x1, f.bottom + 31.0, 0.04, s.font, 32).draw(c, &s.text);
 }
 
 #[cfg(test)]

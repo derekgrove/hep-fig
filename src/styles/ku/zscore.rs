@@ -18,13 +18,14 @@
 use std::f64::consts::PI;
 
 use super::Ku;
+use crate::plots::TitleAlign;
 use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
 use crate::render::graph::{self, Look, Point};
 use crate::render::hist::{self, Bin, ErrorLook};
 use crate::render::legend::{Entry, Legend};
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Latex, Stroke};
-use crate::styles::Figure;
+use crate::styles::{Figure, Preset};
 use crate::zscore::Histogram;
 
 /// The drawn canvas of `TCanvas(900, 800)`.
@@ -69,10 +70,17 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     let (ymin_u, ymax_u) = if 0.0 >= ymax_hist { (0.0, 1.0) } else { (0.0, ymax_hist) };
     let (fx0, fx1) = (h.low_edge(first), h.low_edge(last) + h.width(last));
 
+    let is_generic = ku.preset == Preset::Generic;
+    let theme = ku.theme();
+    let font = if is_generic { theme.font } else { 42 };
+    let draw_grid = if is_generic { theme.grid } else { true };
+    let title_align = if is_generic { theme.title_align } else { TitleAlign::Center };
+    let frame_w = if is_generic { theme.frame_width } else { 1.0 };
+
     let mut c = Canvas::new(W, H, PT);
     // ROOT rounds the page to whole points (488.47 x 566.93 -> 488 x 567)
     c.set_page((W * PT).round(), (H * PT).round());
-    let black = Stroke::solid(Color::BLACK, c.line_unit());
+    let black = Stroke::solid(Color::BLACK, frame_w * c.line_unit());
     let grid = dotted(&c);
 
     // ---- upper pad
@@ -84,7 +92,9 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     frame_box(&mut c, &f, &black);
     let xdiv = pad_axis(f.xmin, f.xmax, h.xaxis.ndivisions, 0.1, 0.1);
     let ydiv = pad_axis(f.ymin, f.ymax, h.yaxis.ndivisions, 0.02, 0.1);
-    hist::grid_only(&mut c, &f, &xdiv, &ydiv, &black, &grid);
+    if draw_grid {
+        hist::grid_only(&mut c, &f, &xdiv, &ydiv, &black, &grid);
+    }
     let bins: Vec<Bin> = (first..=last)
         .map(|i| Bin { low: h.low_edge(i), high: h.low_edge(i) + h.width(i), content: h.content(i), error: h.error(i) })
         .collect();
@@ -95,6 +105,9 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
         // no bin with an error: THistPainter drops the error option and draws the outline
         hist::outline(&mut c, &f, &bins, &black);
     }
+    let x_font = if is_generic { font } else { h.xaxis.label_font as u16 };
+    let y_font = if is_generic { font } else { h.yaxis.label_font as u16 };
+    let yt_font = if is_generic { font } else { h.yaxis.title_font as u16 };
     HorizontalAxis {
         y: f.bottom,
         left: f.x0,
@@ -107,7 +120,7 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
         labels: false,
         label_size: 0.0,
         label_offset: h.xaxis.label_offset,
-        font: h.xaxis.label_font as u16,
+        font: x_font,
         grid_to: None,
     }
     .draw(&mut c, &ut, &black, &grid);
@@ -122,11 +135,11 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
         tick_size: h.yaxis.tick_length,
         label_size: f32v(UPPER_LABEL),
         label_offset: h.yaxis.label_offset,
-        font: h.yaxis.label_font as u16,
+        font: y_font,
         grid_to: None,
     }
     .draw(&mut c, &ut, &black, &grid);
-    y_title(&mut c, &f, &upper, "Fit bins / 0.25", f32v(UPPER_TITLE), 1.0, h.yaxis.title_font as u16);
+    y_title(&mut c, &f, &upper, "Fit bins / 0.25", f32v(UPPER_TITLE), 1.0, yt_font, title_align);
     // the Gaussian, over the histogram's whole range
     let blue = Stroke::solid(Color(0.0, 0.0, 1.0), 3.0 * c.line_unit());
     hist::function(&mut c, &f, h.xaxis.min, h.xaxis.max, 100, &model, &blue);
@@ -148,9 +161,14 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     ];
     leg.draw(&mut c, &upper);
     let (left, top) = (f32v(0.1), 1.0 - f32v(0.1));
-    let exp_lbl = ku.exp_label.as_deref().unwrap_or("#bf{CMS} #it{Preliminary}");
+    let default_stamp = if is_generic {
+        theme.experiment.format_stamp("Preliminary")
+    } else {
+        "#bf{CMS} #it{Preliminary}".to_string()
+    };
+    let exp_lbl = ku.exp_label.as_deref().unwrap_or(&default_stamp);
     if !exp_lbl.is_empty() {
-        Latex::new(exp_lbl, pix(upper.x(left)), pix(upper.y(top + 0.011)), 0.05, 42, 11).draw(&mut c, &ut);
+        Latex::new(exp_lbl, pix(upper.x(left)), pix(upper.y(top + 0.011)), 0.05, font, 11).draw(&mut c, &ut);
     }
     c.end_clip();
 
@@ -173,7 +191,9 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     };
     // ROOT's PDF clips a pad's texts to the pad (lines it clips itself; the degenerate frame box above is not)
     c.begin_clip(lower.x, lower.y, lower.w, lower.h);
-    hist::grid_only(&mut c, &g, &gxdiv, &gydiv, &black, &grid);
+    if draw_grid {
+        hist::grid_only(&mut c, &g, &gxdiv, &gydiv, &black, &grid);
+    }
     // the frame histogram (one empty bin): a line at 0
     if !degenerate {
         c.line(g.x0, g.py(0.0), g.x1, g.py(0.0), &Stroke::solid(HIST_LINE, c.line_unit()));
@@ -192,13 +212,17 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
             labels,
             label_size: size,
             label_offset: f32v(0.005),
-            font: 42,
+            font,
             grid_to: None,
         }
         .draw(c, &lt, &black, &grid);
         if labels {
             let ylabel = 1.6 * f32v(LOWER_TITLE) * 1.0 * lower.h;
-            Latex::new("Post-fit #it{Z}_{corr} scores", pix(0.5 * (g.x0 + g.x1)), pix(g.bottom + ylabel), f32v(LOWER_TITLE), 42, 22)
+            let (xt_x, xt_align) = match title_align {
+                TitleAlign::Center => (0.5 * (g.x0 + g.x1), 22),
+                TitleAlign::End => (g.x1, 32),
+            };
+            Latex::new("Post-fit #it{Z}_{corr} scores", pix(xt_x), pix(g.bottom + ylabel), f32v(LOWER_TITLE), font, xt_align)
                 .draw(c, &lt);
         }
         VerticalAxis {
@@ -212,12 +236,12 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
             tick_size: f32v(0.03),
             label_size: size,
             label_offset: f32v(0.005),
-            font: 42,
+            font,
             grid_to: None,
         }
         .draw(c, &lt, &black, &grid);
         if labels {
-            y_title(c, &g, &lower, "#frac{Data - Model}{Error}", f32v(LOWER_TITLE), f32v(0.4), 42);
+            y_title(c, &g, &lower, "#frac{Data - Model}{Error}", f32v(LOWER_TITLE), f32v(0.4), font, TitleAlign::Center);
         }
     };
     lower_axes(&mut c, true);
@@ -249,9 +273,13 @@ fn frame_box(c: &mut Canvas, f: &Frame, black: &Stroke) {
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(black));
 }
 
-/// A centred y-axis title (TGaxis: 1.6 x size x offset of the pad width left of the axis, turned 90 degrees).
+/// A y-axis title (centred or top-aligned per theme, turned 90 degrees).
 #[allow(clippy::too_many_arguments)]
-fn y_title(c: &mut Canvas, f: &Frame, pad: &PadRect, text: &str, size: f64, offset: f64, font: u16) {
+fn y_title(c: &mut Canvas, f: &Frame, pad: &PadRect, text: &str, size: f64, offset: f64, font: u16, align_mode: TitleAlign) {
     let x = f.x0 - 1.6 * size * offset * pad.w;
-    Latex::new(text, pix(x), pix(0.5 * (f.top + f.bottom)), size, font, 22).angle(90.0).draw(c, &pad.text());
+    let (y, align) = match align_mode {
+        TitleAlign::Center => (0.5 * (f.top + f.bottom), 22),
+        TitleAlign::End => (f.top, 32),
+    };
+    Latex::new(text, pix(x), pix(y), size, font, align).angle(90.0).draw(c, &pad.text());
 }

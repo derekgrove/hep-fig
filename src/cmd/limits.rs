@@ -2,9 +2,11 @@
 
 use std::path::PathBuf;
 
-use crate::styles::{self, LimitsOptions};
+use crate::plots::Experiment;
+use crate::render::Canvas;
+use crate::styles::{self, Figure, LimitsOptions, Preset};
 
-use super::{save, split};
+use super::{resolve_exp_label, save, split, Output};
 
 pub const HELP: &str = "\
 hep-fig limits <input> [options]: 95% CL upper limits over a 2D mass plane
@@ -26,6 +28,9 @@ options:
   --dm-title TEXT     y-axis title on the mass-splitting plane (default: \"#Delta m [GeV]\")
   --z-title TEXT      colour-axis title (default: \"95% CL upper limit on r\", or cross-section UL with --xsec)
   --cms-label TEXT    top-left experiment label (default: \"#bf{CMS} #it{Preliminary}\")
+  --experiment EXP    collaboration theme: cms, atlas, lhcb, alice, dune, none
+  --status TEXT       experiment status tag (e.g. Preliminary, Internal, \"\")
+  --preset NAME       visual layout preset: ku (default) or generic (theme-aware)
   --lumi-label TEXT   optional top-right luminosity/energy label (e.g. \"138 fb^{-1} (13 TeV)\")
   --palette NAME      colourmap (viridis, bird, plasma, inferno, magma, cividis, turbo, ylgnbu, ...; append _r to reverse)
   --n-levels N        discrete colour levels (default: 20)
@@ -40,10 +45,10 @@ examples:
   hep-fig limits limits.json --xsec xsec.csv --lumi-label \"138 fb^{-1} (13 TeV)\" --format png --out plots
 ";
 
-pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
+fn collect_figures(args: &[String]) -> Result<(Vec<Figure>, Output), String> {
     let (input, output, rest) = split(args, &[])?;
     let mut opts = LimitsOptions::default();
-    let mut experiment: Option<crate::plots::Experiment> = None;
+    let mut experiment: Option<Experiment> = None;
     let mut status: Option<String> = None;
     for (k, v) in rest {
         let v = v.unwrap_or_default();
@@ -55,7 +60,7 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
             "--z-title" => opts.z_title = Some(v),
             "--cms-label" | "--exp-label" => opts.cms_label = Some(v),
             "--experiment" | "--exp" => {
-                experiment = Some(crate::plots::Experiment::parse(&v).ok_or_else(|| {
+                experiment = Some(Experiment::parse(&v).ok_or_else(|| {
                     format!("unknown --experiment '{v}' (use cms, atlas, lhcb, alice, dune, none)")
                 })?);
             }
@@ -73,15 +78,31 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
             other => return Err(format!("unknown option {other} (see hep-fig limits --help)")),
         }
     }
-    if opts.cms_label.is_none() && (experiment.is_some() || status.is_some()) {
-        let e = experiment.unwrap_or(crate::plots::Experiment::Cms);
-        opts.cms_label = Some(e.format_stamp(status.as_deref().unwrap_or("Preliminary")));
+    let preset = Preset::resolve(output.preset, experiment);
+    opts.experiment = experiment;
+    opts.preset = preset;
+    if opts.cms_label.is_none() {
+        opts.cms_label = resolve_exp_label(None, experiment, status.as_deref(), "Preliminary");
     }
     let input = input.ok_or("missing <input> (see hep-fig limits --help)")?;
-    let style = styles::by_name(output.style.as_deref().unwrap_or("ku"))?;
+    let mut style = styles::by_name(output.style.as_deref().unwrap_or("ku"))?;
+    style.set_experiment(experiment);
+    style.set_preset(preset);
     let path = crate::limits::resolve(&input)?;
     let limits = crate::limits::load(&path)?;
     let figures = style.limits_with(&limits, &opts)?;
+    Ok((figures, output))
+}
+
+/// Render `hep-fig limits` arguments directly into in-memory [`Canvas`] pages without writing files.
+#[allow(dead_code)]
+pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
+    let (figures, _) = collect_figures(args)?;
+    Ok(figures.into_iter().flat_map(|f| f.pages).collect())
+}
+
+pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
+    let (figures, output) = collect_figures(args)?;
     let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
     save(&figures, &out, &output, "use a directory (limits produces two canvases)", quiet)
 }

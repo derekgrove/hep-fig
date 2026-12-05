@@ -28,8 +28,11 @@ mod xsec;
 mod yield_tables;
 mod zscore;
 
-pub use points::{points, points_with_label, write_points, Series};
-pub use yield_tables::{write_yield_tables, yield_tables, yield_tables_with_options, yield_tables_with_signals, TableLabels};
+pub use points::{points, points_with_label, points_with_theme, write_points, Series};
+pub use yield_tables::{
+    write_yield_tables, yield_tables, yield_tables_with_options, yield_tables_with_preset, yield_tables_with_signals,
+    TableLabels,
+};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -39,7 +42,7 @@ use crate::render::axis::linear;
 use crate::render::latex::LINE_UNIT;
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
-use super::{Figure, ImpactsOptions, LimitsOptions, StackFigure, Style};
+use super::{Figure, ImpactsOptions, LimitsOptions, Preset, StackFigure, Style};
 
 /// Canvas size in pixels (ROOT's drawing area of a 1200x700 TCanvas).
 const W: f64 = 1196.0;
@@ -93,7 +96,7 @@ impl Table {
     }
 }
 
-/// The KU style.
+/// The KU style (with opt-in [`Preset::Generic`] theme-aware rendering isolation).
 pub struct Ku {
     table: Table,
     /// Colours handed out to processes the table does not know, in order of appearance (the framework keeps
@@ -101,15 +104,54 @@ pub struct Ku {
     assigned: RefCell<(usize, HashMap<String, Color>)>,
     /// Labels from `--processes` files: these win over every built-in rule.
     user_labels: HashMap<String, String>,
+    /// Colours explicitly provided via `--processes` files (preserved in both `Ku` and `Generic` presets).
+    user_colors: HashMap<String, Color>,
     /// Optional experiment/status label override (`--experiment` / `--exp-label`).
     pub(super) exp_label: Option<String>,
+    /// Optional active collaboration theme (`--experiment`).
+    pub(super) experiment: Option<crate::plots::Experiment>,
+    /// Active visual layout preset (`Ku` default for 100% backward compatibility, or `Generic`).
+    pub(super) preset: Preset,
+    /// Whether `set_preset` was explicitly called (so `set_experiment` does not override `--preset ku`).
+    explicit_preset: bool,
 }
 
 impl Ku {
     pub fn new() -> Ku {
         let mut table = Table { labels: HashMap::new(), colors: HashMap::new(), fallback: Vec::new() };
         Table::parse(include_str!("processes.toml"), &mut table).expect("the built-in process table");
-        Ku { table, assigned: RefCell::new((0, HashMap::new())), user_labels: HashMap::new(), exp_label: None }
+        Ku {
+            table,
+            assigned: RefCell::new((0, HashMap::new())),
+            user_labels: HashMap::new(),
+            user_colors: HashMap::new(),
+            exp_label: None,
+            experiment: None,
+            preset: Preset::Ku,
+            explicit_preset: false,
+        }
+    }
+
+    /// Construct a style explicitly configured for [`Preset::Ku`] or [`Preset::Generic`].
+    pub fn with_preset(preset: Preset) -> Ku {
+        let mut ku = Ku::new();
+        ku.preset = preset;
+        ku.explicit_preset = true;
+        ku
+    }
+
+    /// Active collaboration theme resolved from `self.experiment` (defaulting to CMS).
+    pub(super) fn theme(&self) -> crate::plots::Theme {
+        let exp = self.experiment.unwrap_or(crate::plots::Experiment::Cms);
+        crate::plots::Theme::for_experiment(exp, None, None, None, None)
+    }
+
+    /// Colour for a process in [`Preset::Generic`] mode: explicit `--processes` colour wins, else the active theme palette.
+    pub(super) fn generic_color(&self, process: &str, theme: crate::plots::Theme, idx: usize) -> Color {
+        if let Some(&c) = self.user_colors.get(process) {
+            return c;
+        }
+        theme.color(idx)
     }
 
     fn color(&self, process: &str) -> Color {
@@ -367,7 +409,9 @@ fn number(v: f64) -> String {
 
 impl Style for Ku {
     fn order_channels(&self, channels: &mut [String]) {
-        bins::sort(channels);
+        if self.preset == Preset::Ku {
+            bins::sort(channels);
+        }
     }
 
     fn stack_path(&self, group: &str, fit: &str, ext: &str) -> PathBuf {
@@ -381,6 +425,7 @@ impl Style for Ku {
         let mut mine = Table { labels: HashMap::new(), colors: HashMap::new(), fallback: Vec::new() };
         Table::parse(&text, &mut mine).map_err(|e| format!("{}: {e}", path.display()))?;
         self.user_labels.extend(mine.labels.clone());
+        self.user_colors.extend(mine.colors.clone());
         Table::parse(&text, &mut self.table).map_err(|e| format!("{}: {e}", path.display()))
     }
 
@@ -422,6 +467,18 @@ impl Style for Ku {
 
     fn set_exp_label(&mut self, label: Option<String>) {
         self.exp_label = label;
+    }
+
+    fn set_preset(&mut self, preset: Preset) {
+        self.preset = preset;
+        self.explicit_preset = true;
+    }
+
+    fn set_experiment(&mut self, experiment: Option<crate::plots::Experiment>) {
+        self.experiment = experiment;
+        if !self.explicit_preset {
+            self.preset = Preset::resolve(None, experiment);
+        }
     }
 }
 
