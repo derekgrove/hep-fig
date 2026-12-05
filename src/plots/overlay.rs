@@ -12,9 +12,9 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    dotted_grid, draw_annotations, draw_axes_with_grid, draw_meta_header, draw_ref_lines, json_f64_vec,
-    json_opt_f64_vec, place_legend, redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem,
-    TitleAlign, W,
+    dotted_grid, draw_annotations, draw_axes_with_grid, draw_grid_lines, draw_meta_header, draw_ref_lines,
+    json_f64_vec, json_opt_f64_vec, place_legend, redraw_frame_ticks, Experiment, LabelLoc, LegendObstacles, LegendPos,
+    LineStyle, Meta, RichLegendItem, TitleAlign, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -38,9 +38,16 @@ pub const SCHEMA: &str = r##"{
     "annotations": "[{text, x, y, coords, angle, angle_data, slope, color, size, align, clip, bg_color, bg_alpha}]",
     "legend_pos": "top-right (default) | auto | top-left | bottom-right | bottom-left | top-center | none",
     "legend_frame": "bool (optional)", "legend_alpha": "number 0..1", "legend_bg": "colour", "legend_size": "number",
-    "x_title": "string", "y_title": "string", "log_x": "bool", "log_y": "bool",
+    "legend_entries": "[{label, fill, fill_alpha, band_lines, line, style, line_width, marker, marker_size, marker_edge_color}]",
+    "x_title": "string", "y_title": "string", "title": "string", "log_x": "bool", "log_y": "bool",
     "x_range": "[min, max]", "y_range": "[min, max]",
-    "cms_label": "string", "lumi_label": "string"
+    "grid": "bool", "grid_x": "bool", "grid_y": "bool", "minor_grid": "bool",
+    "grid_style": "dotted | dashed | solid | dashdot", "grid_color": "colour", "grid_width": "number", "grid_alpha": "number 0..1",
+    "experiment": "cms | atlas | lhcb | alice | dune | none",
+    "status": "string (e.g. Preliminary, Simulation, '')",
+    "label_loc": "0..5 or above | top-left | top-right | atlas",
+    "cms_label": "string", "lumi_label": "string", "extra_lines": "string[]",
+    "width": "number 400..2400 (default: 900)", "height": "number 320..2000 (default: 780 with ratio, 700 without)"
   }
 }"##;
 
@@ -190,8 +197,15 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         }
     });
 
+    let has_above_header = match theme.label_loc {
+        LabelLoc::AboveLeft | LabelLoc::Split => !spec.meta.cms_label.is_empty() || !spec.meta.lumi_label.is_empty(),
+        LabelLoc::InsideTopLeft if theme.experiment == Experiment::Cms => !spec.meta.lumi_label.is_empty(),
+        _ => false,
+    };
+    let title_above_header = !spec.meta.title.is_empty() && has_above_header;
+    let top_margin = if title_above_header { 0.135 } else { 0.08 };
     let bottom_margin = if spec.ratio { 0.34 } else { 0.13 };
-    let mut f = pad_rect.frame(0.14, 0.04, bottom_margin, 0.08, xmin, xmax, ymin, ymax);
+    let mut f = pad_rect.frame(0.14, 0.04, bottom_margin, top_margin, xmin, xmax, ymin, ymax);
     f.logx = spec.meta.log_x;
     f.logy = spec.meta.log_y;
 
@@ -265,6 +279,18 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
+    if !spec.meta.title.is_empty() {
+        let title_size = if title_above_header { 0.038 } else { 0.040 };
+        let title_y = if title_above_header {
+            let header_h = (0.042 * pad.height * 1.10).max(24.0);
+            (f.top - 10.0 - header_h - 8.0).max(title_size * pad.height + 6.0)
+        } else {
+            f.top - 12.0
+        };
+        Latex::new(&spec.meta.title, pix(0.5 * (f.x0 + f.x1)), pix(title_y), title_size, theme.font, 21)
+            .draw(&mut c, &pad);
+    }
+
     // Legend box
     let items: Vec<RichLegendItem> = spec
         .series
@@ -324,7 +350,7 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         let mut rf = pad_rect.frame(0.14, 0.04, 0.12, 0.69, xmin, xmax, ry_lo, ry_hi);
         rf.logx = spec.meta.log_x;
         let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
-        let grid = dotted_grid(&c);
+        let no_grid = dotted_grid(&c);
         c.rect(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top, Some(Color::WHITE), None);
 
         let xdiv = if rf.logx {
@@ -333,6 +359,8 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
             axis::linear(rf.xmin, rf.xmax, 510)
         };
         let ydiv = axis::linear(rf.ymin, rf.ymax, 505);
+
+        draw_grid_lines(&mut c, &rf, &xdiv, &ydiv, spec.meta.grid, Color(0.75, 0.75, 0.75), 1.0);
 
         HorizontalAxis {
             y: rf.bottom,
@@ -347,9 +375,9 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
             label_size: 0.036,
             label_offset: 0.008,
             font: theme.font,
-            grid_to: theme.grid.then_some(rf.top),
+            grid_to: None,
         }
-        .draw(&mut c, &pad, &black, &grid);
+        .draw(&mut c, &pad, &black, &no_grid);
 
         VerticalAxis {
             x: rf.x0,
@@ -363,9 +391,9 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
             label_size: 0.034,
             label_offset: 0.008,
             font: theme.font,
-            grid_to: theme.grid.then_some(rf.x1),
+            grid_to: None,
         }
-        .draw(&mut c, &pad, &black, &grid);
+        .draw(&mut c, &pad, &black, &no_grid);
 
         c.begin_clip(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top);
 
@@ -439,15 +467,15 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         }
         c.end_clip();
 
-        // Crisp ticks & border on ratio frame
-        let xt = 0.020 * (rf.x1 - rf.x0) / pad_rect.w * pad_rect.h;
+        // Crisp ticks & border on ratio frame matching theme proportions
+        let xt = theme.x_tick_size * (rf.x1 - rf.x0) / pad_rect.w * pad_rect.h;
         for t in &xdiv.ticks {
             let x = rf.x0 + t.at * (rf.x1 - rf.x0);
             let len = xt * 0.5f64.powi(t.rank as i32);
             c.line(x, rf.bottom - len, x, rf.bottom, &black);
             c.line(x, rf.top, x, rf.top + len, &black);
         }
-        let yt = 0.022 * (rf.bottom - rf.top) / pad_rect.h * pad_rect.w;
+        let yt = (theme.y_tick_size * 0.9) * (rf.bottom - rf.top) / pad_rect.h * pad_rect.w;
         for t in &ydiv.ticks {
             let y = rf.bottom - t.at * (rf.bottom - rf.top);
             let len = yt * 0.5f64.powi(t.rank as i32);
@@ -461,11 +489,13 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
                 TitleAlign::Center => (0.5 * (rf.x0 + rf.x1), 22),
                 TitleAlign::End => (rf.x1, 32),
             };
-            Latex::new(&spec.meta.x_title, pix(tx), pix(rf.bottom + 54.0), 0.042, theme.font, align)
+            let ty = (rf.bottom + 54.0 * (h / 780.0).clamp(0.75, 1.15)).min(h - 14.0);
+            Latex::new(&spec.meta.x_title, pix(tx), pix(ty), 0.042, theme.font, align)
                 .draw(&mut c, &pad);
         }
         if !spec.ratio_title.is_empty() {
-            Latex::new(&spec.ratio_title, pix(rf.x0 - 82.0), pix(0.5 * (rf.top + rf.bottom)), 0.036, theme.font, 22)
+            let rx = (rf.x0 - (82.0 * (w / W).clamp(0.75, 1.15))).max(18.0);
+            Latex::new(&spec.ratio_title, pix(rx), pix(0.5 * (rf.top + rf.bottom)), 0.036, theme.font, 22)
                 .angle(90.0)
                 .draw(&mut c, &pad);
         }
@@ -523,5 +553,37 @@ mod tests {
             .and_then(|s| s.parse().ok())
             .unwrap();
         assert!(x_val < 450.0, "expected auto-legend on left away from right peak, got x={x_val}");
+    }
+
+    #[test]
+    fn honors_custom_width_height_and_experiment_theme_on_both_pads() {
+        let json = r#"{
+            "experiment": "atlas",
+            "status": "Internal",
+            "title": "ATLAS Shape Comparison",
+            "width": 1100,
+            "height": 620,
+            "edges": [0, 50, 100, 150, 200],
+            "x_title": "p_{T} [GeV]",
+            "y_title": "Events",
+            "ratio_title": "Alt / Nom",
+            "series": [
+                {"label": "Nominal", "values": [100, 200, 150, 80], "errors": [10, 14, 12, 9]},
+                {"label": "Var", "values": [95, 210, 142, 86], "style": "dashed"}
+            ]
+        }"#;
+        let spec = OverlaySpec::from_json(json).unwrap();
+        let canvas = draw(&spec).unwrap();
+        assert!((canvas.width() - 1100.0).abs() < 1e-6 && (canvas.height() - 620.0).abs() < 1e-6);
+        let svg = canvas.svg();
+        assert!(!svg.contains("NaN"));
+        assert!(svg.contains("ATLAS") && svg.contains("ATLAS Shape Comparison") && svg.contains("Alt / Nom"));
+        // ATLAS default grid is false -> neither main nor ratio pad should emit dotted grid lines
+        assert!(!svg.contains("stroke=\"#bfbfbf\""));
+
+        // LHCb serif font should apply to both pads (including ratio_title)
+        let lhcb = json.replace("\"atlas\"", "\"lhcb\"");
+        let svg_l = draw(&OverlaySpec::from_json(&lhcb).unwrap()).unwrap().svg();
+        assert!(svg_l.contains("TeX Gyre Termes") && svg_l.contains("LHCb"));
     }
 }

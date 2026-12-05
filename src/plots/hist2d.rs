@@ -28,8 +28,8 @@ use super::cmap::{
 use super::{
     draw_annotations, draw_axes_with_grid, draw_grid_lines, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
     json_f64_vec, json_opt_f64_vec, parse_explicit_legend_entries, parse_legend_band_lines, parse_marker,
-    place_legend_with_scorer, redraw_frame_ticks, resolve_color, GridConfig, LegendObstacles, LegendPos, LineStyle,
-    Meta, RefLine, RichLegendItem, H, W,
+    place_legend_with_scorer, redraw_frame_ticks, resolve_color, AnnotationCoords, Experiment, GridConfig, LabelLoc,
+    LegendObstacles, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -37,9 +37,9 @@ pub const SCHEMA: &str = r##"{
   "fields": {
     "x_edges": "number[] (optional) — strictly increasing x bin edges (nx + 1); auto-generated if omitted",
     "y_edges": "number[] (optional) — strictly increasing y bin edges (ny + 1); auto-generated if omitted",
-    "values": "number[][] (pre-binned mode) — 2D bin contents values[iy][ix] ordered bottom-to-top (ny rows of length nx)",
-    "x": "number[] (unbinned scatter mode) — raw x samples binned automatically with `y`",
-    "y": "number[] (unbinned scatter mode) — raw y samples matching `x`",
+    "values": "number[][] (optional; omit for contour-only/band-only/overlay-only 2D planes) — 2D bin contents values[iy][ix] ordered bottom-to-top",
+    "x": "number[] (unbinned scatter mode, optional) — raw x samples binned automatically with `y`",
+    "y": "number[] (unbinned scatter mode, optional) — raw y samples matching `x`",
     "weights": "number[] (optional) — per-point weights matching `x` and `y`",
     "bins": "integer (default: 20) or [nx, ny] — bin counts when binning raw `x`/`y` samples",
     "x_bins": "integer or number[] (optional)", "y_bins": "integer or number[] (optional)",
@@ -54,7 +54,7 @@ pub const SCHEMA: &str = r##"{
     "rasterize": "auto (default: rasterize when nx*ny > 2500) | true | false — embed dense heatmap layer as compressed PNG inside SVG/PDF while keeping axes/contours/text pure vector",
     "log_z": "bool (default: false; or z_scale: 'linear'|'log')",
     "z_range": "[min, max] (optional)", "z_title": "string (default: Events)",
-    "show_colorbar": "bool (default: true for colz, false for box)",
+    "show_colorbar": "bool (default: true for colz with values, false for box or band/overlay-only mode)",
     "mask_zeros": "bool (default: true) — render <= 0 bins white",
     "normalize": "false (default) | true / unit | density | row | col",
     "show_values": "bool (default: false) — print bin values inside cells with automatic contrast",
@@ -80,6 +80,8 @@ pub const SCHEMA: &str = r##"{
       "color": "#RRGGBB, named colour, or C0..C9",
       "style": "solid | dashed (default) | dotted | dashdot | longdash | none",
       "line_width": "number (default: 2.2)",
+      "alpha": "number 0..1 (default: 1.0) — line/marker opacity (e.g. glow halos or subtle comparison contours)",
+      "zorder": "integer (default: 0) — deterministic stacking order among overlays (lower draws first)",
       "marker": "circle (o) | square (s) | triangle (^) | diamond (d) | star (*) | ... | none",
       "marker_size": "number (default: 1.0)",
       "marker_edge_color": "colour (optional contrasting outline around filled markers)",
@@ -182,6 +184,8 @@ pub struct Hist2dOverlay {
     pub color: Color,
     pub style: LineStyle,
     pub line_width: f64,
+    pub alpha: f64,
+    pub zorder: i32,
     pub marker: Option<i32>,
     pub marker_size: f64,
     pub marker_edge_color: Option<Color>,
@@ -456,47 +460,65 @@ impl Hist2dSpec {
             }
             (x_edges, y_edges, vals)
         } else {
-            return Err("missing 2D array \"values\" or unbinned arrays \"x\" and \"y\"".into());
+            // Contour-only / band-only / overlay-only 2D plane without a heatmap grid
+            let x_edges = match json_opt_f64_vec(&v, "x_edges")? {
+                Some(e) => {
+                    validate_edges(&e, "x_edges")?;
+                    e
+                }
+                None => Vec::new(),
+            };
+            let y_edges = match json_opt_f64_vec(&v, "y_edges")? {
+                Some(e) => {
+                    validate_edges(&e, "y_edges")?;
+                    e
+                }
+                None => Vec::new(),
+            };
+            (x_edges, y_edges, Vec::new())
         };
 
+        let has_grid = !values.is_empty();
         let normalize = Norm2d::parse(v.get("normalize"));
-        match normalize {
-            Norm2d::None => {}
-            Norm2d::Unit => {
-                let total: f64 = values.iter().flatten().copied().filter(|x| x.is_finite()).sum();
-                if total > 0.0 {
-                    for row in &mut values {
-                        row.iter_mut().for_each(|z| *z /= total);
-                    }
-                }
-            }
-            Norm2d::Density => {
-                let total: f64 = values.iter().flatten().copied().filter(|x| x.is_finite()).sum();
-                if total > 0.0 {
-                    for (iy, row) in values.iter_mut().enumerate() {
-                        let dy = (y_edges[iy + 1] - y_edges[iy]).max(1e-300);
-                        for (ix, z) in row.iter_mut().enumerate() {
-                            let dx = (x_edges[ix + 1] - x_edges[ix]).max(1e-300);
-                            *z /= total * dx * dy;
+        if has_grid {
+            match normalize {
+                Norm2d::None => {}
+                Norm2d::Unit => {
+                    let total: f64 = values.iter().flatten().copied().filter(|x| x.is_finite()).sum();
+                    if total > 0.0 {
+                        for row in &mut values {
+                            row.iter_mut().for_each(|z| *z /= total);
                         }
                     }
                 }
-            }
-            Norm2d::Row => {
-                for row in &mut values {
-                    let s: f64 = row.iter().copied().filter(|x| x.is_finite()).sum();
-                    if s > 0.0 {
-                        row.iter_mut().for_each(|z| *z /= s);
+                Norm2d::Density => {
+                    let total: f64 = values.iter().flatten().copied().filter(|x| x.is_finite()).sum();
+                    if total > 0.0 {
+                        for (iy, row) in values.iter_mut().enumerate() {
+                            let dy = (y_edges[iy + 1] - y_edges[iy]).max(1e-300);
+                            for (ix, z) in row.iter_mut().enumerate() {
+                                let dx = (x_edges[ix + 1] - x_edges[ix]).max(1e-300);
+                                *z /= total * dx * dy;
+                            }
+                        }
                     }
                 }
-            }
-            Norm2d::Col => {
-                let nx = x_edges.len() - 1;
-                for ix in 0..nx {
-                    let s: f64 = values.iter().map(|r| r[ix]).filter(|x| x.is_finite()).sum();
-                    if s > 0.0 {
-                        for row in &mut values {
-                            row[ix] /= s;
+                Norm2d::Row => {
+                    for row in &mut values {
+                        let s: f64 = row.iter().copied().filter(|x| x.is_finite()).sum();
+                        if s > 0.0 {
+                            row.iter_mut().for_each(|z| *z /= s);
+                        }
+                    }
+                }
+                Norm2d::Col => {
+                    let nx = x_edges.len() - 1;
+                    for ix in 0..nx {
+                        let s: f64 = values.iter().map(|r| r[ix]).filter(|x| x.is_finite()).sum();
+                        if s > 0.0 {
+                            for row in &mut values {
+                                row[ix] /= s;
+                            }
                         }
                     }
                 }
@@ -536,7 +558,7 @@ impl Hist2dSpec {
             (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
         });
         let z_title = v.get("z_title").and_then(Value::as_str).unwrap_or("Events").to_string();
-        let show_colorbar = v.get("show_colorbar").and_then(Value::as_bool).unwrap_or(draw == Hist2dDraw::Colz);
+        let show_colorbar = v.get("show_colorbar").and_then(Value::as_bool).unwrap_or(has_grid && draw == Hist2dDraw::Colz);
         let mask_zeros = v.get("mask_zeros").and_then(Value::as_bool).unwrap_or(true);
         let show_values = v.get("show_values").and_then(Value::as_bool).unwrap_or(false);
         let value_format = v.get("value_format").and_then(Value::as_str).unwrap_or("g").to_string();
@@ -664,6 +686,12 @@ impl Hist2dSpec {
                     LineStyle::Dashed,
                 );
                 let line_width = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
+                let alpha = item.get("alpha").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
+                let zorder = item
+                    .get("zorder")
+                    .and_then(|z| z.as_i64().or_else(|| z.as_f64().map(|f| f.round() as i64)))
+                    .unwrap_or(0)
+                    .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
                 let marker = parse_marker(item.get("marker"), None);
                 let marker_size = item.get("marker_size").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0);
                 let marker_edge_color = item
@@ -689,6 +717,8 @@ impl Hist2dSpec {
                     color,
                     style,
                     line_width,
+                    alpha,
+                    zorder,
                     marker,
                     marker_size,
                     marker_edge_color,
@@ -705,6 +735,19 @@ impl Hist2dSpec {
         let legend_entries = parse_explicit_legend_entries(&v, theme);
         let vlines = RefLine::parse_list(&v, "vlines", "x", theme)?;
         let hlines = RefLine::parse_list(&v, "hlines", "y", theme)?;
+
+        if !has_grid
+            && bands.is_empty()
+            && overlays.is_empty()
+            && vlines.is_empty()
+            && hlines.is_empty()
+            && (meta.x_range.is_none() || meta.y_range.is_none())
+            && (x_edges.is_empty() || y_edges.is_empty())
+        {
+            return Err(
+                "missing 2D array \"values\", unbinned \"x\"/\"y\", or bands/overlays with x_range/y_range".into()
+            );
+        }
 
         Ok(Hist2dSpec {
             meta,
@@ -1019,6 +1062,9 @@ fn draw_contour_level(
 /// Score occupied heatmap cells under a candidate legend rectangle `(bx0, by0, bx1, by1)`
 /// so auto-corner legend placement prefers white/masked corners when curves and annotations tie.
 fn score_occupied_cells(bx: (f64, f64, f64, f64), f: &Frame, spec: &Hist2dSpec) -> f64 {
+    if spec.values.is_empty() || spec.x_edges.len() < 2 || spec.y_edges.len() < 2 {
+        return 0.0;
+    }
     let (nx, ny) = (spec.x_edges.len() - 1, spec.y_edges.len() - 1);
     let step_x = (nx / 40).max(1);
     let step_y = (ny / 40).max(1);
@@ -1052,6 +1098,166 @@ fn score_occupied_cells(bx: (f64, f64, f64, f64), f: &Frame, spec: &Hist2dSpec) 
     if tested > 0 { 18.0 * (occupied as f64 / tested as f64) } else { 0.0 }
 }
 
+/// Derive an axis range from bands, overlays, reference lines, and data-coordinate annotations
+/// when neither `values`/`x_edges` nor an explicit range was given.
+fn derive_plane_axis_range(spec: &Hist2dSpec, is_y: bool, is_log: bool) -> Result<(f64, f64), String> {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut consider = |v: f64| {
+        if v.is_finite() && (!is_log || v > 0.0) {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    };
+    for band in &spec.bands {
+        for ring in &band.rings {
+            for &(x, y) in ring {
+                consider(if is_y { y } else { x });
+            }
+        }
+        for edge in &band.open_edges {
+            for &(x, y) in edge {
+                consider(if is_y { y } else { x });
+            }
+        }
+        if let Some(ref ctr) = band.center {
+            for &(x, y) in ctr {
+                consider(if is_y { y } else { x });
+            }
+        }
+    }
+    for ov in &spec.overlays {
+        let arr = if is_y { &ov.y } else { &ov.x };
+        for &v in arr {
+            consider(v);
+        }
+    }
+    for rl in if is_y { &spec.hlines } else { &spec.vlines } {
+        consider(rl.pos);
+    }
+    for ann in &spec.meta.annotations {
+        if ann.coords == AnnotationCoords::Data {
+            consider(if is_y { ann.y } else { ann.x });
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() {
+        let axis_name = if is_y { "y" } else { "x" };
+        return Err(format!("cannot determine {axis_name} range: provide values, {axis_name}_range, or bands/overlays"));
+    }
+    if (hi - lo).abs() < 1e-12 {
+        return Ok(if is_log { (lo * 0.5, lo * 2.0) } else { (lo - 1.0, hi + 1.0) });
+    }
+    if is_log {
+        let span = (hi.log10() - lo.log10()).abs();
+        let pad = 10f64.powf(0.03 * span);
+        Ok((lo / pad, hi * pad))
+    } else {
+        let pad = 0.03 * (hi - lo);
+        Ok((lo - pad, hi + pad))
+    }
+}
+
+/// Draw an overlay polyline honoring `alpha` (using true SVG `stroke-opacity` when `alpha < 1.0`).
+fn draw_overlay_polyline(c: &mut Canvas, pts: &[(f64, f64)], pen: &Stroke, alpha: f64) {
+    if pts.len() < 2 || alpha <= 0.0 {
+        return;
+    }
+    if alpha >= 1.0 {
+        c.polyline(pts, pen);
+    } else {
+        for seg in pts.windows(2) {
+            c.line_alpha(seg[0].0, seg[0].1, seg[1].0, seg[1].1, pen, alpha);
+        }
+    }
+}
+
+/// Draw an overlay marker honoring `alpha` (`0..1`).
+fn draw_overlay_marker(c: &mut Canvas, m: i32, px: f64, py: f64, ov: &Hist2dOverlay) {
+    if ov.alpha <= 0.0 {
+        return;
+    }
+    if ov.alpha >= 1.0 {
+        draw_marker_with_edge(c, m, px, py, ov.marker_size, ov.color, ov.marker_edge_color);
+        return;
+    }
+    let r = (4.0 * ov.marker_size).max(1.0);
+    let poly_stroke = |c: &mut Canvas, pts: &[(f64, f64)], pen: &Stroke, alpha: f64| {
+        for i in 0..pts.len() {
+            let a = pts[i];
+            let b = pts[(i + 1) % pts.len()];
+            c.line_alpha(a.0, a.1, b.0, b.1, pen, alpha);
+        }
+    };
+    let circle_pts = |cx: f64, cy: f64, rad: f64| -> Vec<(f64, f64)> {
+        (0..20)
+            .map(|k| {
+                let th = std::f64::consts::TAU * (k as f64 / 20.0);
+                (cx + rad * th.cos(), cy + rad * th.sin())
+            })
+            .collect()
+    };
+    let square = vec![(px - r, py - r), (px + r, py - r), (px + r, py + r), (px - r, py + r)];
+    let up = vec![(px - r, py + r), (px + r, py + r), (px, py - r)];
+    let down = vec![(px - r, py - r), (px + r, py - r), (px, py + r)];
+    let w = r * 2.0 / 3.0;
+    let diamond = vec![(px, py - r), (px + w, py), (px, py + r), (px - w, py)];
+    let pen = Stroke::solid(ov.color, c.line_unit());
+    let edge_pen = ov.marker_edge_color.map(|ec| Stroke::solid(ec, c.line_unit()));
+    match m {
+        20 | 1 | 6 | 7 => {
+            let rad = match m {
+                1 => 0.5 / c.pt_per_px(),
+                6 => 0.75 / c.pt_per_px(),
+                7 => 1.5 / c.pt_per_px(),
+                _ => r,
+            };
+            let pts = circle_pts(px, py, rad);
+            c.fill_alpha(&pts, ov.color, ov.alpha);
+            if let Some(ref ep) = edge_pen {
+                poly_stroke(c, &pts, ep, ov.alpha);
+            }
+        }
+        24 => poly_stroke(c, &circle_pts(px, py, r), &pen, ov.alpha),
+        21 => {
+            c.fill_alpha(&square, ov.color, ov.alpha);
+            if let Some(ref ep) = edge_pen {
+                poly_stroke(c, &square, ep, ov.alpha);
+            }
+        }
+        25 => poly_stroke(c, &square, &pen, ov.alpha),
+        22 => {
+            c.fill_alpha(&up, ov.color, ov.alpha);
+            if let Some(ref ep) = edge_pen {
+                poly_stroke(c, &up, ep, ov.alpha);
+            }
+        }
+        26 => poly_stroke(c, &up, &pen, ov.alpha),
+        23 => {
+            c.fill_alpha(&down, ov.color, ov.alpha);
+            if let Some(ref ep) = edge_pen {
+                poly_stroke(c, &down, ep, ov.alpha);
+            }
+        }
+        32 => poly_stroke(c, &down, &pen, ov.alpha),
+        33 => {
+            c.fill_alpha(&diamond, ov.color, ov.alpha);
+            if let Some(ref ep) = edge_pen {
+                poly_stroke(c, &diamond, ep, ov.alpha);
+            }
+        }
+        27 => poly_stroke(c, &diamond, &pen, ov.alpha),
+        5 => {
+            let d = 0.7 * r;
+            c.line_alpha(px - d, py - d, px + d, py + d, &pen, ov.alpha);
+            c.line_alpha(px - d, py + d, px + d, py - d, &pen, ov.alpha);
+        }
+        _ => {
+            c.line_alpha(px - r, py, px + r, py, &pen, ov.alpha);
+            c.line_alpha(px, py - r, px, py + r, &pen, ov.alpha);
+        }
+    }
+}
+
 /// Render a generic 2D histogram (`colz` heatmap or proportional `box` plot) with optional
 /// rasterized dense cell layer, colour bar, bin values, contours, shaded 2D bands, overlays,
 /// unclipped border markers, reference lines, rotated annotations, auto-corner legend, and grids.
@@ -1065,6 +1271,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
     let pad_rect = PadRect::canvas(w, h);
     let pad = pad_rect.text();
     let theme = spec.meta.theme;
+    let has_grid = !spec.values.is_empty() && spec.x_edges.len() >= 2 && spec.y_edges.len() >= 2;
 
     let (xmin, xmax) = match spec.meta.x_range {
         Some((lo, hi)) => {
@@ -1073,7 +1280,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
             }
             (lo, hi)
         }
-        None => {
+        None if spec.x_edges.len() >= 2 => {
             let lo = if spec.meta.log_x {
                 spec.x_edges.iter().copied().find(|&e| e > 0.0).ok_or("log_x requires positive x_edges")?
             } else {
@@ -1081,6 +1288,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
             };
             (lo, *spec.x_edges.last().unwrap())
         }
+        None => derive_plane_axis_range(spec, false, spec.meta.log_x)?,
     };
     let (ymin, ymax) = match spec.meta.y_range {
         Some((lo, hi)) => {
@@ -1089,7 +1297,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
             }
             (lo, hi)
         }
-        None => {
+        None if spec.y_edges.len() >= 2 => {
             let lo = if spec.meta.log_y {
                 spec.y_edges.iter().copied().find(|&e| e > 0.0).ok_or("log_y requires positive y_edges")?
             } else {
@@ -1097,6 +1305,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
             };
             (lo, *spec.y_edges.last().unwrap())
         }
+        None => derive_plane_axis_range(spec, true, spec.meta.log_y)?,
     };
 
     let base_colors = resolve_palette_colors(spec.palette, spec.palette_reversed, &spec.custom_palette);
@@ -1140,8 +1349,15 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
         })
     };
 
+    let has_above_header = match theme.label_loc {
+        LabelLoc::AboveLeft | LabelLoc::Split => !spec.meta.cms_label.is_empty() || !spec.meta.lumi_label.is_empty(),
+        LabelLoc::InsideTopLeft if theme.experiment == Experiment::Cms => !spec.meta.lumi_label.is_empty(),
+        _ => false,
+    };
+    let title_above_header = !spec.meta.title.is_empty() && has_above_header;
+    let top_margin = if title_above_header { 0.14 } else { 0.085 };
     let right_margin = if spec.show_colorbar { 0.175 } else { 0.045 };
-    let mut f = pad_rect.frame(0.135, right_margin, 0.135, 0.085, xmin, xmax, ymin, ymax);
+    let mut f = pad_rect.frame(0.135, right_margin, 0.135, top_margin, xmin, xmax, ymin, ymax);
     f.logx = spec.meta.log_x;
     f.logy = spec.meta.log_y;
 
@@ -1168,65 +1384,49 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
 
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
 
-    // If draw == Box, draw grid behind proportional boxes
-    if spec.draw == Hist2dDraw::Box && spec.meta.grid.explicit {
-        draw_grid_lines(&mut c, &f, &xdiv, &ydiv, spec.meta.grid, Color(0.72, 0.72, 0.72), 1.0);
+    // Draw grid behind content for box mode or band/overlay-only planes without a heatmap grid
+    if (!has_grid && (spec.meta.grid.x || spec.meta.grid.y)) || (spec.draw == Hist2dDraw::Box && spec.meta.grid.explicit) {
+        draw_grid_lines(&mut c, &f, &xdiv, &ydiv, spec.meta.grid, Color(0.75, 0.75, 0.75), 1.0);
     }
 
     let log_lo = zmin.max(1e-12).log10();
     let log_hi = zmax.max(zmin * 1.01).log10();
-    let (nx, ny) = (spec.x_edges.len() - 1, spec.y_edges.len() - 1);
-    let use_raster = spec.draw == Hist2dDraw::Colz
-        && !spec.show_values
-        && match spec.rasterize {
-            RasterMode::Always => true,
-            RasterMode::Never => false,
-            RasterMode::Auto => nx.saturating_mul(ny) > 2500,
-        };
+    if has_grid {
+        let (nx, ny) = (spec.x_edges.len() - 1, spec.y_edges.len() - 1);
+        let use_raster = spec.draw == Hist2dDraw::Colz
+            && !spec.show_values
+            && match spec.rasterize {
+                RasterMode::Always => true,
+                RasterMode::Never => false,
+                RasterMode::Auto => nx.saturating_mul(ny) > 2500,
+            };
 
-    if use_raster {
-        draw_colz_rasterized(&mut c, &f, spec, &colors, zmin, zmax, log_lo, log_hi)?;
-    } else {
-        let cell_font_size = (0.030 * (12.0 / nx.max(ny).max(6) as f64).sqrt()).clamp(0.014, 0.032);
-        for (iy, row) in spec.values.iter().enumerate() {
-            if f.logy && spec.y_edges[iy + 1] <= 0.0 {
-                continue;
-            }
-            let y0 = f.py(f.uy(if f.logy { spec.y_edges[iy].max(clamp_y_lo) } else { spec.y_edges[iy] }));
-            let y1 = f.py(f.uy(spec.y_edges[iy + 1]));
+        if use_raster {
+            draw_colz_rasterized(&mut c, &f, spec, &colors, zmin, zmax, log_lo, log_hi)?;
+        } else {
+            let cell_font_size = (0.030 * (12.0 / nx.max(ny).max(6) as f64).sqrt()).clamp(0.014, 0.032);
+            for (iy, row) in spec.values.iter().enumerate() {
+                if f.logy && spec.y_edges[iy + 1] <= 0.0 {
+                    continue;
+                }
+                let y0 = f.py(f.uy(if f.logy { spec.y_edges[iy].max(clamp_y_lo) } else { spec.y_edges[iy] }));
+                let y1 = f.py(f.uy(spec.y_edges[iy + 1]));
 
-            if spec.draw == Hist2dDraw::Colz && !spec.show_values {
-                // Horizontal run-length merge of adjacent identical-colour cells to keep vector PDFs lean
-                let mut ix = 0;
-                while ix < nx {
-                    if f.logx && spec.x_edges[ix + 1] <= 0.0 {
-                        ix += 1;
-                        continue;
-                    }
-                    let z = row[ix];
-                    if !z.is_finite() || (spec.mask_zeros && z <= 0.0) || (spec.log_z && z <= 0.0) {
-                        ix += 1;
-                        continue;
-                    }
-                    let idx = color_index_for(
-                        z,
-                        zmin,
-                        zmax,
-                        spec.log_z,
-                        log_lo,
-                        log_hi,
-                        spec.z_levels.as_deref(),
-                        colors.len(),
-                    );
-                    let start = ix;
-                    ix += 1;
+                if spec.draw == Hist2dDraw::Colz && !spec.show_values {
+                    // Horizontal run-length merge of adjacent identical-colour cells to keep vector PDFs lean
+                    let mut ix = 0;
                     while ix < nx {
-                        let zn = row[ix];
-                        if !zn.is_finite() || (spec.mask_zeros && zn <= 0.0) || (spec.log_z && zn <= 0.0) {
-                            break;
+                        if f.logx && spec.x_edges[ix + 1] <= 0.0 {
+                            ix += 1;
+                            continue;
                         }
-                        let idx_n = color_index_for(
-                            zn,
+                        let z = row[ix];
+                        if !z.is_finite() || (spec.mask_zeros && z <= 0.0) || (spec.log_z && z <= 0.0) {
+                            ix += 1;
+                            continue;
+                        }
+                        let idx = color_index_for(
+                            z,
                             zmin,
                             zmax,
                             spec.log_z,
@@ -1235,96 +1435,114 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
                             spec.z_levels.as_deref(),
                             colors.len(),
                         );
-                        if idx_n != idx {
-                            break;
-                        }
+                        let start = ix;
                         ix += 1;
-                    }
-                    let x0 = f.px(f.ux(if f.logx { spec.x_edges[start].max(clamp_x_lo) } else { spec.x_edges[start] }));
-                    let x1 = f.px(f.ux(spec.x_edges[ix]));
-                    c.root_box(x0, y1, x1, y0, colors[idx], 1.0);
-                }
-            } else {
-                for (ix, &z) in row.iter().enumerate() {
-                    if f.logx && spec.x_edges[ix + 1] <= 0.0 {
-                        continue;
-                    }
-                    if !z.is_finite() || (spec.mask_zeros && z <= 0.0) || (spec.log_z && z <= 0.0) {
-                        continue;
-                    }
-                    let x0 = f.px(f.ux(if f.logx { spec.x_edges[ix].max(clamp_x_lo) } else { spec.x_edges[ix] }));
-                    let x1 = f.px(f.ux(spec.x_edges[ix + 1]));
-                    let idx = color_index_for(
-                        z,
-                        zmin,
-                        zmax,
-                        spec.log_z,
-                        log_lo,
-                        log_hi,
-                        spec.z_levels.as_deref(),
-                        colors.len(),
-                    );
-                    let cell_col = match spec.draw {
-                        Hist2dDraw::Colz => {
-                            let col = colors[idx];
-                            c.root_box(x0, y1, x1, y0, col, 1.0);
-                            col
+                        while ix < nx {
+                            let zn = row[ix];
+                            if !zn.is_finite() || (spec.mask_zeros && zn <= 0.0) || (spec.log_z && zn <= 0.0) {
+                                break;
+                            }
+                            let idx_n = color_index_for(
+                                zn,
+                                zmin,
+                                zmax,
+                                spec.log_z,
+                                log_lo,
+                                log_hi,
+                                spec.z_levels.as_deref(),
+                                colors.len(),
+                            );
+                            if idx_n != idx {
+                                break;
+                            }
+                            ix += 1;
                         }
-                        Hist2dDraw::Box => {
-                            let t = idx as f64 / (colors.len() - 1).max(1) as f64;
-                            let frac = t.sqrt().clamp(0.08, 0.94);
-                            let (cx, cy) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
-                            let (hw, hh) = (0.5 * (x1 - x0).abs() * frac, 0.5 * (y0 - y1).abs() * frac);
-                            let pen = Stroke::solid(spec.box_color, 1.1 * c.line_unit());
-                            c.root_box(cx - hw, cy - hh, cx + hw, cy + hh, spec.box_color, 0.40);
-                            c.rect(cx - hw, cy - hh, 2.0 * hw, 2.0 * hh, None, Some(&pen));
-                            Color::WHITE
+                        let x0 = f.px(f.ux(if f.logx { spec.x_edges[start].max(clamp_x_lo) } else { spec.x_edges[start] }));
+                        let x1 = f.px(f.ux(spec.x_edges[ix]));
+                        c.root_box(x0, y1, x1, y0, colors[idx], 1.0);
+                    }
+                } else {
+                    for (ix, &z) in row.iter().enumerate() {
+                        if f.logx && spec.x_edges[ix + 1] <= 0.0 {
+                            continue;
                         }
-                    };
-                    if spec.show_values {
-                        let txt_col = if luminance(cell_col) < 0.46 { Color::WHITE } else { Color::BLACK };
-                        let txt = format_cell_value(z, &spec.value_format);
-                        Latex::new(&txt, pix(0.5 * (x0 + x1)), pix(0.5 * (y0 + y1)), cell_font_size, theme.font, 22)
-                            .color(txt_col)
-                            .draw(&mut c, &pad);
+                        if !z.is_finite() || (spec.mask_zeros && z <= 0.0) || (spec.log_z && z <= 0.0) {
+                            continue;
+                        }
+                        let x0 = f.px(f.ux(if f.logx { spec.x_edges[ix].max(clamp_x_lo) } else { spec.x_edges[ix] }));
+                        let x1 = f.px(f.ux(spec.x_edges[ix + 1]));
+                        let idx = color_index_for(
+                            z,
+                            zmin,
+                            zmax,
+                            spec.log_z,
+                            log_lo,
+                            log_hi,
+                            spec.z_levels.as_deref(),
+                            colors.len(),
+                        );
+                        let cell_col = match spec.draw {
+                            Hist2dDraw::Colz => {
+                                let col = colors[idx];
+                                c.root_box(x0, y1, x1, y0, col, 1.0);
+                                col
+                            }
+                            Hist2dDraw::Box => {
+                                let t = idx as f64 / (colors.len() - 1).max(1) as f64;
+                                let frac = t.sqrt().clamp(0.08, 0.94);
+                                let (cx, cy) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+                                let (hw, hh) = (0.5 * (x1 - x0).abs() * frac, 0.5 * (y0 - y1).abs() * frac);
+                                let pen = Stroke::solid(spec.box_color, 1.1 * c.line_unit());
+                                c.root_box(cx - hw, cy - hh, cx + hw, cy + hh, spec.box_color, 0.40);
+                                c.rect(cx - hw, cy - hh, 2.0 * hw, 2.0 * hh, None, Some(&pen));
+                                Color::WHITE
+                            }
+                        };
+                        if spec.show_values {
+                            let txt_col = if luminance(cell_col) < 0.46 { Color::WHITE } else { Color::BLACK };
+                            let txt = format_cell_value(z, &spec.value_format);
+                            Latex::new(&txt, pix(0.5 * (x0 + x1)), pix(0.5 * (y0 + y1)), cell_font_size, theme.font, 22)
+                                .color(txt_col)
+                                .draw(&mut c, &pad);
+                        }
                     }
                 }
             }
         }
-    }
 
-    // Over-cell grid lines when user requested grid on a colz heatmap
-    if spec.draw == Hist2dDraw::Colz && spec.meta.grid.explicit {
-        let light = spec.custom_palette.is_empty() && spec.palette.is_light_background(spec.palette_reversed);
-        let (def_col, def_alpha) = if light { (Color(0.25, 0.25, 0.25), 0.38) } else { (Color::WHITE, 0.52) };
-        draw_grid_lines(&mut c, &f, &xdiv, &ydiv, spec.meta.grid, def_col, def_alpha);
-    }
-
-    // Optional marching-squares iso-contours
-    let contour_levels: Vec<f64> = match &spec.contours {
-        ContourSpec::None => Vec::new(),
-        ContourSpec::Levels(ls) => ls.clone(),
-        ContourSpec::Auto(n) => {
-            let n = *n;
-            (1..=n)
-                .map(|k| {
-                    let frac = k as f64 / (n + 1) as f64;
-                    if spec.log_z {
-                        10f64.powf(log_lo + frac * (log_hi - log_lo))
-                    } else {
-                        zmin + frac * (zmax - zmin)
-                    }
-                })
-                .collect()
+        // Over-cell grid lines when user requested grid on a colz heatmap
+        if spec.draw == Hist2dDraw::Colz && spec.meta.grid.explicit {
+            let light = spec.custom_palette.is_empty() && spec.palette.is_light_background(spec.palette_reversed);
+            let (def_col, def_alpha) = if light { (Color(0.25, 0.25, 0.25), 0.38) } else { (Color::WHITE, 0.52) };
+            draw_grid_lines(&mut c, &f, &xdiv, &ydiv, spec.meta.grid, def_col, def_alpha);
         }
-    };
-    if !contour_levels.is_empty() && !spec.contour_style.is_none() {
-        let light = spec.draw == Hist2dDraw::Box
-            || (spec.custom_palette.is_empty() && spec.palette.is_light_background(spec.palette_reversed));
-        let col = spec.contour_color.unwrap_or(if light { Color(0.12, 0.12, 0.12) } else { Color::WHITE });
-        let pen = spec.contour_style.stroke(&c, col, spec.contour_width);
-        for level in contour_levels {
-            draw_contour_level(&mut c, &f, &spec.x_edges, &spec.y_edges, &spec.values, level, &pen);
+
+        // Optional marching-squares iso-contours
+        let contour_levels: Vec<f64> = match &spec.contours {
+            ContourSpec::None => Vec::new(),
+            ContourSpec::Levels(ls) => ls.clone(),
+            ContourSpec::Auto(n) => {
+                let n = *n;
+                (1..=n)
+                    .map(|k| {
+                        let frac = k as f64 / (n + 1) as f64;
+                        if spec.log_z {
+                            10f64.powf(log_lo + frac * (log_hi - log_lo))
+                        } else {
+                            zmin + frac * (zmax - zmin)
+                        }
+                    })
+                    .collect()
+            }
+        };
+        if !contour_levels.is_empty() && !spec.contour_style.is_none() {
+            let light = spec.draw == Hist2dDraw::Box
+                || (spec.custom_palette.is_empty() && spec.palette.is_light_background(spec.palette_reversed));
+            let col = spec.contour_color.unwrap_or(if light { Color(0.12, 0.12, 0.12) } else { Color::WHITE });
+            let pen = spec.contour_style.stroke(&c, col, spec.contour_width);
+            for level in contour_levels {
+                draw_contour_level(&mut c, &f, &spec.x_edges, &spec.y_edges, &spec.values, level, &pen);
+            }
         }
     }
 
@@ -1332,12 +1550,13 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
     draw_ref_lines(&mut c, &pad, &f, &spec.vlines, &spec.hlines, theme);
     draw_bands(&mut c, &f, &spec.bands, false);
 
-    // Clipped overlay polylines & clipped markers
-    let draw_marker_pt = |c: &mut Canvas, m: i32, px: f64, py: f64, ov: &Hist2dOverlay| {
-        draw_marker_with_edge(c, m, px, py, ov.marker_size, ov.color, ov.marker_edge_color);
-    };
+    // Deterministic stable z-ordering for overlays (lower `zorder` draws first; ties preserve input order)
+    let mut ov_order: Vec<usize> = (0..spec.overlays.len()).collect();
+    ov_order.sort_by_key(|&i| spec.overlays[i].zorder);
 
-    for ov in &spec.overlays {
+    // Clipped overlay polylines & clipped markers
+    for &idx in &ov_order {
+        let ov = &spec.overlays[idx];
         if !ov.clip {
             continue;
         }
@@ -1350,13 +1569,13 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
             .collect();
         if !ov.style.is_none() && pts.len() >= 2 {
             let pen = ov.style.stroke(&c, ov.color, ov.line_width);
-            c.polyline(&pts, &pen);
+            draw_overlay_polyline(&mut c, &pts, &pen, ov.alpha);
         }
         let cm = ov.clip_markers.unwrap_or(spec.clip_markers);
         if cm {
             if let Some(m) = ov.marker {
                 for &(px, py) in &pts {
-                    draw_marker_pt(&mut c, m, px, py, ov);
+                    draw_overlay_marker(&mut c, m, px, py, ov);
                 }
             }
         }
@@ -1374,7 +1593,8 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
     // Unclipped overlays and unclipped frame-border markers (`clip: false` or `clip_markers: false`)
     let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
     let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
-    for ov in &spec.overlays {
+    for &idx in &ov_order {
+        let ov = &spec.overlays[idx];
         let cm = ov.clip_markers.unwrap_or(spec.clip_markers);
         if ov.clip && cm {
             continue;
@@ -1389,13 +1609,13 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
         if !ov.clip && !ov.style.is_none() && pts_data.len() >= 2 {
             let pts: Vec<(f64, f64)> = pts_data.iter().map(|&(x, y)| (f.px(f.ux(x)), f.py(f.uy(y)))).collect();
             let pen = ov.style.stroke(&c, ov.color, ov.line_width);
-            c.polyline(&pts, &pen);
+            draw_overlay_polyline(&mut c, &pts, &pen, ov.alpha);
         }
         if !cm || !ov.clip {
             if let Some(m) = ov.marker {
                 for &(x, y) in &pts_data {
                     if !ov.clip || (x >= xmin - eps_x && x <= xmax + eps_x && y >= ymin - eps_y && y <= ymax + eps_y) {
-                        draw_marker_pt(&mut c, m, f.px(f.ux(x)), f.py(f.uy(y)), ov);
+                        draw_overlay_marker(&mut c, m, f.px(f.ux(x)), f.py(f.uy(y)), ov);
                     }
                 }
             }
@@ -1408,7 +1628,14 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
     if !spec.meta.title.is_empty() {
-        Latex::new(&spec.meta.title, pix(0.5 * (f.x0 + f.x1)), pix(f.top - 12.0), 0.040, theme.font, 21)
+        let title_size = if title_above_header { 0.038 } else { 0.040 };
+        let title_y = if title_above_header {
+            let header_h = (0.042 * pad.height * 1.10).max(24.0);
+            (f.top - 10.0 - header_h - 8.0).max(title_size * pad.height + 6.0)
+        } else {
+            f.top - 12.0
+        };
+        Latex::new(&spec.meta.title, pix(0.5 * (f.x0 + f.x1)), pix(title_y), title_size, theme.font, 21)
             .draw(&mut c, &pad);
     }
 
@@ -1678,6 +1905,52 @@ mod tests {
             .iter()
             .filter(|p| p.alpha() == 255 && p.blue() > p.red().saturating_add(30))
             .count();
+        // Verify vector mode works cleanly with horizontal RLE
         assert!(blue_teal_pixels > 500, "expected rasterized YlGnBu heatmap pixels, got {blue_teal_pixels}");
+    }
+
+    #[test]
+    fn contour_and_band_only_mode_without_values_derives_range_and_hides_colorbar() {
+        let json = r##"{
+            "experiment": "cms",
+            "lumi_label": "138 fb^{-1} (13 TeV)",
+            "title": "Exclusion Comparison Plane",
+            "x_title": "m_{1} [GeV]",
+            "y_title": "#Delta m [GeV]",
+            "legend_pos": "auto",
+            "bands": [{
+                "label": "LEP bound",
+                "polygon": [[100, 1], [103.5, 1], [103.5, 40], [100, 40]],
+                "color": "#94a4a2",
+                "alpha": 0.4
+            }],
+            "overlays": [
+                {"label": "High z", "x": [100, 200, 300], "y": [5, 25, 12], "color": "#0000ff", "style": "solid", "zorder": 5},
+                {"label": "", "x": [100, 200, 300], "y": [5, 25, 12], "color": "#ff0000", "style": "solid", "line_width": 6.0, "alpha": 0.35, "zorder": -2, "marker": "o"}
+            ]
+        }"##;
+        let spec = Hist2dSpec::from_json(json).unwrap();
+        assert!(!spec.show_colorbar, "colorbar should default to false without values");
+        assert!(spec.values.is_empty());
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN"));
+        assert!(svg.contains("LEP bound") && svg.contains("High z"));
+        assert!(svg.contains("stroke-opacity=\"0.3500\""), "expected overlay line alpha in SVG");
+        assert!(svg.contains("fill-opacity=\"0.3500\""), "expected overlay marker alpha in SVG");
+        // Lower zorder (-2, #ff0000) must render BEFORE higher zorder (+5, #0000ff)
+        let red_pos = svg.find("stroke=\"#ff0000\"").unwrap();
+        let blue_pos = svg.find("stroke=\"#0000ff\"").unwrap();
+        assert!(red_pos < blue_pos, "expected zorder -2 (#ff0000) before zorder 5 (#0000ff)");
+
+        // Title must sit cleanly above CMS stamp row
+        let y_of = |needle: &str| -> f64 {
+            let pos = svg.find(needle).unwrap();
+            let snip = &svg[pos.saturating_sub(220)..pos];
+            snip.rsplit(" y=\"").next().and_then(|s| s.split('"').next()).and_then(|s| s.parse().ok()).unwrap()
+        };
+        assert!(y_of("Exclusion Comparison Plane") < y_of(">CMS<") - 20.0);
+
+        // Truly empty spec without values/bands/overlays/ranges still errors
+        assert!(Hist2dSpec::from_json("{}").is_err());
     }
 }

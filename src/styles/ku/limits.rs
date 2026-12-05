@@ -85,21 +85,24 @@ struct Hist {
 /// The mass-plane extremes over all input points.
 struct Plane<'a> {
     points: &'a [Point],
-    min_mp: i64,
-    max_mp: i64,
-    min_mc: i64,
-    max_mc: i64,
-    min_dm: i64,
-    max_dm: i64,
+    min_mp: f64,
+    max_mp: f64,
+    min_mc: f64,
+    max_mc: f64,
+    min_dm: f64,
+    max_dm: f64,
 }
 
 impl<'a> Plane<'a> {
     /// The mass extremes over all points, whichever limits they have (`docs/cleanroom/limits_contours.md` section 2);
     /// -1 each without points.
     fn new(points: &'a [Point]) -> Plane<'a> {
-        let extreme = |f: fn(&Point) -> i64, largest: bool| {
-            let values = points.iter().map(f);
-            if largest { values.max() } else { values.min() }.unwrap_or(-1)
+        let extreme = |f: fn(&Point) -> f64, largest: bool| {
+            let mut values = points.iter().map(f).filter(|v| v.is_finite());
+            let Some(first) = values.next() else {
+                return -1.0;
+            };
+            values.fold(first, |acc, v| if largest { acc.max(v) } else { acc.min(v) })
         };
         Plane {
             points,
@@ -117,7 +120,7 @@ impl<'a> Plane<'a> {
         let (mut xs, mut ys, mut zs) = (Vec::new(), Vec::new(), Vec::new());
         for p in self.points {
             if let Some(r) = value(p, k) {
-                xs.push(p.mp as f64);
+                xs.push(p.mp);
                 ys.push(y(p));
                 zs.push(if r > 0.0 { 1.0 / r } else { r });
             }
@@ -129,21 +132,45 @@ impl<'a> Plane<'a> {
     /// section 3): 1/r interpolated at the cell centres, empty cells filled from the right then from above, and
     /// turned back into r.
     fn hist(&self, k: Kind, dm: bool) -> Hist {
-        let axis = |bins: i64, min: i64, max: i64| Axis { n: bins.max(1) as usize, min: min as f64, max: max as f64 };
-        let x = axis(self.max_mp + 2, 0, self.max_mp + 1);
-        let y = if dm {
-            axis(self.max_dm + 1 - self.min_dm, self.min_dm + 1, self.max_dm + 1)
+        let has_frac = self
+            .points
+            .iter()
+            .any(|p| (p.mp - p.mp.round()).abs() > 1e-9 || (p.mc - p.mc.round()).abs() > 1e-9);
+        let (x, y) = if has_frac {
+            let x_max = self.max_mp.ceil() + 1.0;
+            let x_bins = (x_max * 2.0).round().clamp(1.0, 2000.0) as usize;
+            let x = Axis { n: x_bins, min: 0.0, max: x_max };
+            let (y_min, y_max) = if dm {
+                (self.min_dm.floor(), self.max_dm.ceil() + 0.5)
+            } else {
+                (self.min_mc.floor(), self.max_mc.ceil() + 0.5)
+            };
+            let y_bins = ((y_max - y_min) * 2.0).round().clamp(1.0, 2000.0) as usize;
+            let y = Axis { n: y_bins, min: y_min, max: y_max };
+            (x, y)
         } else {
-            axis(self.max_mp + 1 - self.min_mc, self.min_mc + 1, self.max_mc + 1)
+            let axis = |bins: i64, min: i64, max: i64| Axis { n: bins.max(1) as usize, min: min as f64, max: max as f64 };
+            let max_mp = self.max_mp.round() as i64;
+            let min_mc = self.min_mc.round() as i64;
+            let max_mc = self.max_mc.round() as i64;
+            let min_dm = self.min_dm.round() as i64;
+            let max_dm = self.max_dm.round() as i64;
+            let x = axis(max_mp + 2, 0, max_mp + 1);
+            let y = if dm {
+                axis(max_dm + 1 - min_dm, min_dm + 1, max_dm + 1)
+            } else {
+                axis(max_mp + 1 - min_mc, min_mc + 1, max_mc + 1)
+            };
+            (x, y)
         };
-        let surface = self.graph(k, |p| if dm { (p.mp - p.mc) as f64 } else { p.mc as f64 });
+        let surface = self.graph(k, |p| if dm { p.mp - p.mc } else { p.mc });
         let mut c: Vec<Vec<f64>> = (0..x.n)
             .map(|i| {
                 let cx = x.center(i);
                 (0..y.n)
                     .map(|j| {
                         let cy = y.center(j);
-                        if !dm && cx - cy < self.min_dm as f64 {
+                        if !dm && cx - cy < self.min_dm {
                             0.0
                         } else {
                             surface.interpolate(cx, cy)
@@ -482,23 +509,40 @@ fn ndc_line(c: &mut Canvas, x1: f64, y1: f64, x2: f64, y2: f64, s: &Stroke) {
     c.line(canvas.x(x1), canvas.y(y1), canvas.x(x2), canvas.y(y2), s);
 }
 
-fn draw_contour_key(c: &mut Canvas, text: &Pad, x: f64, y: f64, solid_color: Color, band_color: Color) {
+fn draw_contour_key(
+    c: &mut Canvas,
+    text: &Pad,
+    x: f64,
+    y: f64,
+    solid_color: Color,
+    band_color: Color,
+    show_obs: bool,
+) {
     let canvas = PadRect::canvas(W, H);
+    let row_step = 0.055;
     let box_x = canvas.x(x - 0.012);
     let box_y = canvas.y(y + 0.032);
     let box_w = canvas.x(x + 0.255) - box_x;
-    let box_h = canvas.y(y - 0.032) - box_y;
+    let bot_ndc = if show_obs { y - row_step - 0.032 } else { y - 0.032 };
+    let box_h = canvas.y(bot_ndc) - box_y;
     let border = Stroke::solid(Color(0.75, 0.75, 0.75), c.line_unit());
     c.rect(box_x, box_y, box_w, box_h, Some(Color::WHITE), Some(&border));
-    ndc_latex(c, text, "expected #pm 1 #sigma", x + 0.05, y, 0.035, 12);
-    ndc_line(c, x, y, x + 0.04, y, &stroke(solid_color, 2.5, 1));
-    ndc_line(c, x, y + 0.012, x + 0.04, y + 0.012, &stroke(band_color, 2.0, 3));
-    ndc_line(c, x, y - 0.012, x + 0.04, y - 0.012, &stroke(band_color, 2.0, 3));
+    let exp_y = if show_obs {
+        ndc_latex(c, text, "observed", x + 0.05, y, 0.035, 12);
+        ndc_line(c, x, y, x + 0.04, y, &stroke(Color::BLACK, 2.5, 1));
+        y - row_step
+    } else {
+        y
+    };
+    ndc_latex(c, text, "expected #pm 1 #sigma", x + 0.05, exp_y, 0.035, 12);
+    ndc_line(c, x, exp_y, x + 0.04, exp_y, &stroke(solid_color, 2.5, 1));
+    ndc_line(c, x, exp_y + 0.012, x + 0.04, exp_y + 0.012, &stroke(band_color, 2.0, 3));
+    ndc_line(c, x, exp_y - 0.012, x + 0.04, exp_y - 0.012, &stroke(band_color, 2.0, 3));
 }
 
 fn data_x_range(h: &Hist, plane: &Plane) -> (usize, usize) {
-    if plane.min_mp >= 0 && plane.min_mp < plane.max_mp {
-        let (a, b) = h.x.zoom(plane.min_mp as f64, plane.max_mp as f64);
+    if plane.min_mp >= 0.0 && plane.min_mp < plane.max_mp {
+        let (a, b) = h.x.zoom(plane.min_mp, plane.max_mp);
         (a.max(1), b.min(h.x.n))
     } else {
         (1, h.x.n)
@@ -511,6 +555,7 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
         None => None,
     };
     let plane = Plane::new(&limits.points);
+    let has_obs = limits.points.iter().any(|p| p.obs.is_some());
     let text = PadRect::canvas(W, H).text();
     let magenta = colors::root(colors::K_MAGENTA).unwrap_or(Color::BLACK);
     let magenta1 = colors::root(colors::K_MAGENTA + 1).unwrap_or(Color::BLACK);
@@ -558,17 +603,19 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
     if let Some(l) = lumi {
         ndc_latex(&mut c, &text, l, 0.80, 0.95, 0.04, 31);
     }
-    let lines = vec![
+    let mut lines = vec![
         (plane.contour(Kind::Exp, false), stroke(magenta, 5.0, 1)),
         (plane.contour(Kind::Up, false), stroke(magenta1, 4.0, 7)),
         (plane.contour(Kind::Down, false), stroke(magenta1, 4.0, 7)),
     ];
+    if has_obs {
+        lines.push((plane.contour(Kind::Obs, false), stroke(Color::BLACK, 5.0, 1)));
+    }
     paint_contours(&mut c, &f, &lines);
-    draw_contour_key(&mut c, &text, 0.18, 0.85, magenta, magenta1);
+    draw_contour_key(&mut c, &text, 0.18, 0.85, magenta, magenta1, has_obs);
     let can_mc = c;
 
-    // ---- dM vs m1 (can_dM): colours from observed limits when present, else expected; contours from expected
-    let has_obs = limits.points.iter().any(|p| p.obs.is_some());
+    // ---- dM vs m1 (can_dM): colours from observed limits when present, else expected; observed + expected contours
     let mut h = plane.hist(if has_obs { Kind::Obs } else { Kind::Exp }, true);
     if let Some(table) = &xsec {
         scale_by_xsec(&mut h, table);
@@ -591,13 +638,16 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
     if let Some(l) = lumi {
         ndc_latex(&mut c, &text, l, 0.80, 0.95, 0.04, 31);
     }
-    let lines = vec![
+    let mut lines = vec![
         (plane.contour(Kind::Exp, true), stroke(magenta, 5.0, 1)),
         (plane.contour(Kind::Up, true), stroke(magenta1, 4.0, 7)),
         (plane.contour(Kind::Down, true), stroke(magenta1, 4.0, 7)),
     ];
+    if has_obs {
+        lines.push((plane.contour(Kind::Obs, true), stroke(Color::BLACK, 5.0, 1)));
+    }
     paint_contours(&mut c, &f, &lines);
-    draw_contour_key(&mut c, &text, 0.18, 0.85, magenta, magenta1);
+    draw_contour_key(&mut c, &text, 0.18, 0.85, magenta, magenta1, has_obs);
     let can_dm = c;
 
     let stem = limits.name.replace('.', "_");
@@ -675,7 +725,7 @@ mod tests {
         }
     }
 
-    fn point(mp: i64, mc: i64, r: [f64; 4]) -> Point {
+    fn point(mp: f64, mc: f64, r: [f64; 4]) -> Point {
         Point {
             key: String::new(),
             mp,
@@ -695,9 +745,9 @@ mod tests {
         ];
         (0..20)
             .map(|i| {
-                let mp = 10 + 5 * (i as i64 / 4);
+                let mp = (10 + 5 * (i / 4)) as f64;
                 let r = exp0[i];
-                point(mp, mp - 2 - 2 * (i as i64 % 4), [r, 1.4 * r, 0.7 * r, 1.1 * r])
+                point(mp, mp - 2.0 - 2.0 * (i % 4) as f64, [r, 1.4 * r, 0.7 * r, 1.1 * r])
             })
             .collect()
     }
@@ -706,7 +756,7 @@ mod tests {
     fn planes_spec_section_5() {
         let points = small_grid();
         let plane = Plane::new(&points);
-        assert_eq!([plane.max_mp, plane.min_mc, plane.max_mc, plane.min_dm, plane.max_dm], [30, 2, 28, 2, 8]);
+        assert_eq!([plane.max_mp, plane.min_mc, plane.max_mc, plane.min_dm, plane.max_dm], [30.0, 2.0, 28.0, 2.0, 8.0]);
         let h = plane.hist(Kind::Exp, false);
         assert_eq!((h.x.n, h.x.min, h.x.max, h.y.n, h.y.min, h.y.max), (32, 0.0, 31.0, 29, 3.0, 29.0));
         assert_eq!(h.c.iter().flatten().filter(|v| **v != 0.0).count(), 347);
@@ -732,13 +782,13 @@ mod tests {
         assert!(near(mc[40..].to_vec(), &[(20.828125, 4.344827586207), (20.828125, 3.448275862069)]));
 
         // one point (no triangles): an empty plane; no points: every extreme -1
-        let one = [point(12, 9, [0.5; 4])];
+        let one = [point(12.0, 9.0, [0.5; 4])];
         let plane = Plane::new(&one);
         let h = plane.hist(Kind::Exp, false);
         assert_eq!((h.x.n, h.y.n, h.y.min, h.y.max), (14, 4, 10.0, 10.0));
         assert!(h.c.iter().flatten().all(|v| *v == 0.0) && plane.contour(Kind::Exp, true).is_empty());
         let none = Plane::new(&[]);
-        assert_eq!([none.max_mp, none.min_mc, none.max_mc, none.min_dm, none.max_dm], [-1; 5]);
+        assert_eq!([none.max_mp, none.min_mc, none.max_mc, none.min_dm, none.max_dm], [-1.0; 5]);
     }
 
     #[test]
@@ -750,7 +800,7 @@ mod tests {
                 let m2 = m1 - dm;
                 if m2 >= 20 {
                     let r = 0.25 + ((m1 - 100) as f64 / 160.0) * 1.4;
-                    pts.push(point(m1, m2, [r, 1.3 * r, 0.75 * r, 1.05 * r]));
+                    pts.push(point(m1 as f64, m2 as f64, [r, 1.3 * r, 0.75 * r, 1.05 * r]));
                 }
             }
         }
@@ -787,5 +837,39 @@ mod tests {
         let vec_opts = LimitsOptions { rasterize: RasterMode::Never, ..opts };
         let vec_figs = draw(&Ku::new(), &limits, &vec_opts).unwrap();
         assert!(!vec_figs[0].pages[0].svg().contains("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn fractional_masses_and_observed_contour_draw_on_both_planes() {
+        let mut pts = Vec::new();
+        for m1 in [100.0, 125.0, 150.0, 175.0, 200.0] {
+            for dm in [2.5, 5.0, 7.5, 10.0] {
+                let m2 = m1 - dm;
+                let exp0 = 0.4 + ((m1 - 100.0) / 100.0) * 1.1;
+                let obs = 0.45 + ((m1 - 100.0) / 100.0) * 1.1;
+                pts.push(point(m1, m2, [exp0, 1.3 * exp0, 0.75 * exp0, obs]));
+            }
+        }
+        let limits = Limits { name: "frac_obs".into(), points: pts };
+        let figs = draw(&Ku::new(), &limits, &LimitsOptions::default()).unwrap();
+        assert_eq!(figs.len(), 2);
+        for fig in &figs {
+            let svg = fig.pages[0].svg();
+            assert!(!svg.contains("NaN"));
+            assert!(svg.contains(">observed<"), "expected observed legend entry in {}", fig.name.display());
+            assert!(svg.contains("expected"));
+        }
+
+        // Without obs values, legend omits "observed"
+        let no_obs_pts: Vec<Point> = limits
+            .points
+            .into_iter()
+            .map(|mut p| {
+                p.obs = None;
+                p
+            })
+            .collect();
+        let figs_no_obs = draw(&Ku::new(), &Limits { name: "no_obs".into(), points: no_obs_pts }, &LimitsOptions::default()).unwrap();
+        assert!(!figs_no_obs[0].pages[0].svg().contains(">observed<"));
     }
 }

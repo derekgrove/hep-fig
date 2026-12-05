@@ -10,10 +10,16 @@ use crate::stack::Series;
 use crate::styles::{BracketTier, StackFigure, StackLabels};
 
 use super::{
-    bins, dotted, draw_brackets, hatch, linear_ticks, number, pix, point, thin, tick_label_layout, tick_labels_differ,
-    Frame, Ku, PadBox, EXPONENT_X, GAP, H, LEFT, PT, RATIO_LABEL_RIGHT, RATIO_TITLE_X, RIGHT, TICK_LABEL_DY,
-    TOP_LABEL_RIGHT, TOP_TITLE_X, W,
+    bins, bracket_marks, dotted, draw_brackets, hatch, linear_ticks, number, pix, point, thin, tick_label_layout,
+    tick_labels_differ, Frame, Ku, Mark, PadBox, EXPONENT_X, GAP, GRAY2, H, LEFT, PT, RATIO_LABEL_RIGHT,
+    RATIO_TITLE_X, RIGHT, TICK_LABEL_DY, TOP_LABEL_RIGHT, TOP_TITLE_X, W,
 };
+
+/// Upper cap for automatic ratio-pad ceiling so a near-zero background bin cannot blow up the axis.
+const RATIO_MAX_AUTO: f64 = 5.0;
+
+/// High-contrast signal curve palette (used when a signal process is not overridden in `--processes`).
+const SIGNAL_COLORS: [&str; 6] = ["#0052CC", "#832DB6", "#008080", "#D55E00", "#C2185B", "#2E7D32"];
 
 /// The upper pad: canvas rows 0 to 336.
 const UPPER: PadBox = PadBox { top: 0.0, bottom: 336.0, text: Pad { height: 336.0, ttf_height: 336.0 } };
@@ -123,10 +129,12 @@ fn stack_up(
             largest = largest.max(bkg_hi);
         }
         let dv = data.values[b];
-        if dv.is_finite() && dv > 0.0 {
+        if dv.is_finite() && dv >= 0.0 {
             let de = data_err_hi.get(b).copied().unwrap_or(data.errors[b]);
-            let data_hi = if de.is_finite() { dv + de.max(0.0) } else { dv };
-            largest = largest.max(data_hi);
+            let de_pos = if de.is_finite() { de.max(0.0) } else { 0.0 };
+            if dv > 0.0 || de_pos > 0.0 {
+                largest = largest.max(dv + de_pos);
+            }
         }
     }
 
@@ -143,11 +151,8 @@ struct LogScale {
 
 impl LogScale {
     fn new(floor: f64, largest: f64, frame: Frame) -> LogScale {
-        let low = if largest > 0.0 {
-            (0.9 * floor).max(0.5_f64.min(0.1 * largest))
-        } else {
-            (0.9 * floor).max(0.5)
-        };
+        let min_floor = if largest > 0.0 { 1e-2_f64.min(0.1 * largest) } else { 1e-2 };
+        let low = (0.9 * floor).max(min_floor);
         LogScale { low, high: 1.8 * largest, frame }
     }
 
@@ -262,6 +267,12 @@ fn quotient_range(points: &[Quotient]) -> (f64, f64) {
     (bottom.min(0.6), (hi + room).max(1.4))
 }
 
+/// Auto ratio-pad range capped at `max_high` so a tiny background bin (e.g. 0.001) cannot blow up the axis.
+fn quotient_range_capped(points: &[Quotient], max_high: f64) -> (f64, f64) {
+    let (low, high) = quotient_range(points);
+    (low, high.min(max_high.max(1.4)))
+}
+
 /// The lower pad's linear y axis.
 struct LinearScale {
     low: f64,
@@ -357,6 +368,62 @@ fn centre_mark(c: &mut Canvas, f: &Frame, centre: f64, row: f64) {
     }
 }
 
+/// Choose a crisp dashed/styled stroke for overlaid signal hypothesis `idx`.
+fn signal_stroke(ku: &Ku, name: &str, idx: usize) -> Stroke {
+    let color = ku
+        .table
+        .colors
+        .get(name)
+        .copied()
+        .unwrap_or_else(|| Color::hex(SIGNAL_COLORS[idx % SIGNAL_COLORS.len()]).unwrap_or(Color::BLACK));
+    let dash = match idx % 4 {
+        0 => Some(vec![6.0 * LINE_UNIT, 4.0 * LINE_UNIT]),
+        1 => Some(vec![7.0 * LINE_UNIT, 3.0 * LINE_UNIT, 1.8 * LINE_UNIT, 3.0 * LINE_UNIT]),
+        2 => Some(vec![2.0 * LINE_UNIT, 3.0 * LINE_UNIT]),
+        _ => Some(vec![10.0 * LINE_UNIT, 4.0 * LINE_UNIT]),
+    };
+    Stroke { color, width: 2.4 * LINE_UNIT, dash }
+}
+
+/// Draw the bracket tiers under the ratio pad, measuring left tier captions so they never clip off `x < 4.0`.
+fn draw_brackets_safe(c: &mut Canvas, pad: &PadBox, tiers: &[bins::Tier], tick_labels: &[String]) {
+    let marks = bracket_marks(tiers, tick_labels);
+    let clips_left = marks.iter().any(|m| match m {
+        Mark::Text(s, x, _, size, 32) => {
+            let anchor_x = pix(x * W);
+            let tw = Latex::new(s, 0.0, 0.0, *size, 42, 32).size(&pad.text).width;
+            anchor_x - tw < 4.0
+        }
+        _ => false,
+    });
+    if !clips_left {
+        draw_brackets(c, pad, tiers, tick_labels);
+        return;
+    }
+    let gray = thin(GRAY2);
+    for mark in marks {
+        match mark {
+            Mark::Line(x1, y1, x2, y2) => c.line(x1 * W, pad.y(y1), x2 * W, pad.y(y2), &gray),
+            Mark::Text(s, x, y, size, align) => {
+                let anchor_x = pix(x * W);
+                if align == 32 {
+                    let avail = (anchor_x - 4.0).max(20.0);
+                    let mut draw_size = size;
+                    let tw = Latex::new(&s, 0.0, 0.0, draw_size, 42, 32).size(&pad.text).width;
+                    if tw > avail && tw > 0.0 {
+                        draw_size = (draw_size * (avail / tw)).max(0.024);
+                    }
+                    let final_w = Latex::new(&s, 0.0, 0.0, draw_size, 42, 32).size(&pad.text).width;
+                    let draw_x = if anchor_x - final_w < 4.0 { pix(4.0 + final_w) } else { anchor_x };
+                    Latex::new(&s, draw_x, pix(pad.y(y)), draw_size, 42, 32).draw(c, &pad.text);
+                } else {
+                    Latex::new(&s, anchor_x, pix(pad.y(y)), size, 42, align).draw(c, &pad.text);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     let group = &fig.group.name;
     let input = &fig.stack;
@@ -381,6 +448,16 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     let stacked = stack_up(&input.backgrounds, data, data_err_hi, input.total_background.as_ref());
     // fallback colours go out in stacking order, before anything else asks for one
     let colors: Vec<Color> = stacked.order.iter().map(|&k| ku.color(&input.backgrounds[k].name)).collect();
+    let signal_strokes: Vec<Stroke> =
+        input.signals.iter().enumerate().map(|(i, sig)| signal_stroke(ku, &sig.name, i)).collect();
+    let mut largest = stacked.largest;
+    for sig in &input.signals {
+        for &v in &sig.values {
+            if v.is_finite() && v > 0.0 {
+                largest = largest.max(v);
+            }
+        }
+    }
     let model = &stacked.model;
     let black = thin(Color::BLACK);
 
@@ -389,7 +466,7 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
 
     // ---- upper pad
     let f = UPPER.frame(0.10, 0.01);
-    let scale = LogScale::new(stacked.floor, stacked.largest, f);
+    let scale = LogScale::new(stacked.floor, largest, f);
     let edges = bin_edges(&f, n);
     let ticks = scale.ticks();
 
@@ -424,6 +501,10 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     }
     layer(&mut c, &scale, &edges, model, None, &Stroke::solid(Color::RED, SUM_WIDTH));
 
+    for (sig, s_pen) in input.signals.iter().zip(&signal_strokes) {
+        layer(&mut c, &scale, &edges, &sig.values, None, s_pen);
+    }
+
     for b in 0..n {
         let v = data.values[b];
         if v.is_finite() && v > 0.0 {
@@ -431,6 +512,16 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
             let e_hi = data_err_hi[b].max(0.0);
             let (lo, hi) = (scale.row_free(v - e_lo), scale.row_free(v + e_hi));
             point(&mut c, &f, edges[b], edges[b + 1], scale.row_free(v), lo, hi, DATA_RADIUS);
+        } else if v.is_finite() && v == 0.0 {
+            // Draw upward Garwood/Poisson error bar from axis floor up to `err_hi` so N = 0 bins stay visible
+            let e_hi = data_err_hi[b];
+            if e_hi.is_finite() && e_hi > 0.0 && e_hi > scale.low {
+                let xm = 0.5 * (edges[b] + edges[b + 1]);
+                let y_up = scale.row(e_hi);
+                if y_up < f.bottom {
+                    c.line(xm, f.bottom, xm, y_up, &black);
+                }
+            }
         }
     }
     for b in 0..n {
@@ -441,7 +532,7 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
         centre_mark(&mut c, &f, 0.5 * (edges[b] + edges[b + 1]), scale.row_free(m));
     }
 
-    draw_key(&mut c, ku, input, &stacked, &colors);
+    draw_key(&mut c, ku, input, &stacked, &colors, &signal_strokes);
 
     // the brackets and the heading: as the caller gives them, else read from the channel names
     let (tiers, heading) = match fig.labels {
@@ -470,7 +561,7 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     // ---- lower pad
     let f = LOWER.frame(0.01, 0.35);
     let points = quotients(data, data_err_lo, data_err_hi, model, &stacked.spread);
-    let (low, high) = quotient_range(&points);
+    let (low, high) = quotient_range_capped(&points, RATIO_MAX_AUTO);
     let scale = LinearScale { low, high, frame: f };
     let (majors, minors) = linear_ticks(low, high, 5, 5);
     let power = label_power(&majors);
@@ -483,9 +574,30 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
         c.line(f.x1, y, f.x0, y, &dotted());
     }
     for (b, q) in points.iter().enumerate() {
-        if q.valid && q.r != 0.0 {
+        if !q.valid {
+            continue;
+        }
+        if q.r > scale.high {
+            let xm = 0.5 * (edges[b] + edges[b + 1]);
+            if q.r - q.err_lo < scale.high {
+                let y_lo = scale.row(q.r - q.err_lo);
+                if y_lo > f.top {
+                    c.line(xm, y_lo, xm, f.top, &black);
+                }
+            }
+            // Out-of-range upward arrow marker at top edge of ratio pad
+            c.fill(&[(xm, f.top + 1.0), (xm - 3.5, f.top + 8.0), (xm + 3.5, f.top + 8.0)], Color::BLACK);
+        } else if q.r != 0.0 {
             let (lo, hi) = (scale.row_free(q.r - q.err_lo), scale.row_free(q.r + q.err_hi));
             point(&mut c, &f, edges[b], edges[b + 1], scale.row_free(q.r), lo, hi, RATIO_RADIUS);
+        } else if q.err_hi > 0.0 && q.err_hi > scale.low {
+            // Upward Garwood error bar for N = 0 data bin in ratio pad
+            let xm = 0.5 * (edges[b] + edges[b + 1]);
+            let y_bot = scale.row(0.0);
+            let y_top = scale.row(q.err_hi);
+            if y_top < y_bot {
+                c.line(xm, y_bot, xm, y_top, &black);
+            }
         }
     }
     for b in 0..n {
@@ -539,7 +651,7 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     Latex::new("#frac{data}{bkg model}", pix(RATIO_TITLE_X), pix(middle), 0.07, 42, 22)
         .angle(90.0)
         .draw(&mut c, &LOWER.text);
-    draw_brackets(&mut c, &LOWER, &tiers, &labels);
+    draw_brackets_safe(&mut c, &LOWER, &tiers, &labels);
     Ok(c)
 }
 
@@ -568,18 +680,29 @@ enum Symbol {
     Filled(Color),
     Marker,
     Hatched,
+    Signal(Stroke),
 }
 
 /// The legend (spec section 8): a white box, then each row's symbol and text, top to bottom.
-fn draw_key(c: &mut Canvas, ku: &Ku, input: &crate::stack::StackData, stacked: &Stacked, colors: &[Color]) {
+fn draw_key(
+    c: &mut Canvas,
+    ku: &Ku,
+    input: &crate::stack::StackData,
+    stacked: &Stacked,
+    colors: &[Color],
+    signal_strokes: &[Stroke],
+) {
     let mut rows: Vec<(Symbol, String)> = vec![(Symbol::Line, "SM total".into())];
     for (&k, &color) in stacked.order.iter().zip(colors) {
         rows.push((Symbol::Filled(color), ku.label(&input.backgrounds[k].name)));
     }
     rows.push((Symbol::Marker, "Data".into()));
     rows.push((Symbol::Hatched, "Bkg unc.".into()));
+    for (sig, s_pen) in input.signals.iter().zip(signal_strokes) {
+        rows.push((Symbol::Signal(s_pen.clone()), ku.significance_label(&sig.name)));
+    }
 
-    let grid = KeyGrid::new(stacked.order.len());
+    let grid = KeyGrid::new(stacked.order.len() + input.signals.len());
     let (top_row, bottom_row) = (UPPER.y(KEY_TOP), UPPER.y(grid.bottom));
     c.rect(KEY_LEFT * W, top_row, (KEY_RIGHT - KEY_LEFT) * W, bottom_row - top_row, Some(Color::WHITE), None);
 
@@ -606,6 +729,7 @@ fn draw_key(c: &mut Canvas, ku: &Ku, input: &crate::stack::StackData, stacked: &
                 c.circle(xm, y, DATA_RADIUS, Color::BLACK);
             }
             Symbol::Hatched => hatch(c, &UPPER, xl, y - dy, xr, y + dy),
+            Symbol::Signal(pen) => c.line(xl, y, xr, y, pen),
         }
         if !text.is_empty() {
             let mut size = 0.05;

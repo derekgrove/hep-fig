@@ -10,7 +10,7 @@ pub const HELP: &str = "\
 hep-fig limits <input> [options]: 95% CL upper limits over a 2D mass plane
 
 Produces two canvases: <name>_can_MC (m2 vs m1) and <name>_can_dM (delta-m vs m1), drawing the
-upper limit as a log-scale kViridis colour map with smooth expected and ±1σ exclusion contours.
+upper limit as a log-scale kViridis colour map with smooth observed (when present), expected, and ±1σ exclusion contours.
 With --xsec FILE, signal-strength limits r are scaled to cross-section limits (r * sigma); without
 --xsec, r is plotted directly.
 
