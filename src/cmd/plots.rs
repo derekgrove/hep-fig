@@ -13,8 +13,25 @@ use crate::styles::Figure;
 use super::{save, say_line, split};
 
 pub const PLOT_NAMES: &[&str] = &[
-    "brazil", "nll", "matrix", "overlay", "forest", "gof", "eff", "roc", "massfit", "spectrum", "hist", "hist1d",
-    "hist2d", "figure",
+    "brazil",
+    "nll",
+    "matrix",
+    "overlay",
+    "forest",
+    "gof",
+    "eff",
+    "roc",
+    "massfit",
+    "spectrum",
+    "hist",
+    "hist1d",
+    "hist2d",
+    "figure",
+    "dist1d",
+    "plane2d",
+    "curve1d",
+    "table2d",
+    "summary1d",
 ];
 
 pub const HELP_SCHEMA: &str = "\
@@ -48,6 +65,21 @@ pub fn help_for(kind: &str) -> String {
         }
         "figure" => {
             "declarative multi-panel / sidebar / inset scene figure supporting 15 z-ordered HEP layer types"
+        }
+        "dist1d" => {
+            "1D binned distribution, stacked Data/MC, multi-region SR summary, or systematic breakdown with 0..2 lower pads"
+        }
+        "plane2d" => {
+            "2D parameter plane, exclusion contours, heatmaps, Delaunay maps, forbidden wedges, insets, and multi-experiment sidebars"
+        }
+        "curve1d" => {
+            "1D continuous curves, vertical & transposed horizontal Brazil limits, Clopper-Pearson efficiencies, ROCs, NLLs, and spectra"
+        }
+        "table2d" => {
+            "2D categorical correlation/covariance/migration matrix or yield/cutflow table with auto-contrast values and block dividers"
+        }
+        "summary1d" => {
+            "1D categorical horizontal (forest/impacts) or vertical (significance/points/pulls) multi-series parameter summary"
         }
         _ => "standard JSON-driven publication plot",
     };
@@ -83,6 +115,9 @@ pub fn draw_json(kind: &str, text: &str) -> Result<Canvas, String> {
         "hist" | "hist1d" => hist::draw(&hist::HistSpec::from_json(text)?),
         "hist2d" => hist2d::draw(&hist2d::Hist2dSpec::from_json(text)?),
         "figure" => crate::scene::draw_json(text),
+        "dist1d" | "plane2d" | "curve1d" | "table2d" | "summary1d" => {
+            crate::scene::archetypes::draw_json(kind, text)
+        }
         _ => Err(format!("unknown plot '{kind}'")),
     }
 }

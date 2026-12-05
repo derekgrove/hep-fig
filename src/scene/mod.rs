@@ -4,6 +4,7 @@
 //! `style_key`, `note`), and inset figures out of 15 z-ordered publication-grade layers on top of
 //! [`crate::render`].
 
+pub mod archetypes;
 pub mod layout;
 pub mod render;
 pub mod spec;
