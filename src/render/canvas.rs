@@ -44,6 +44,44 @@ impl Color {
     }
 }
 
+/// Line end-cap style for stroked paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+impl LineCap {
+    fn svg(self) -> &'static str {
+        match self {
+            LineCap::Butt => "butt",
+            LineCap::Round => "round",
+            LineCap::Square => "square",
+        }
+    }
+}
+
+/// Line corner-join style for stroked polylines and polygons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+
+impl LineJoin {
+    fn svg(self) -> &'static str {
+        match self {
+            LineJoin::Miter => "miter",
+            LineJoin::Round => "round",
+            LineJoin::Bevel => "bevel",
+        }
+    }
+}
+
 /// How a line is drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
@@ -59,6 +97,31 @@ impl Stroke {
         Stroke { color, width, dash: None }
     }
 
+    pub fn dashed(color: Color, width: f64, dash: Vec<f64>) -> Stroke {
+        Stroke { color, width, dash: Some(dash) }
+    }
+
+    /// Upgrade to a [`StrokeStyle`] with the given line cap.
+    pub fn with_cap(&self, cap: LineCap) -> StrokeStyle {
+        StrokeStyle::from(self).with_cap(cap)
+    }
+
+    /// Upgrade to a [`StrokeStyle`] with the given line join.
+    pub fn with_join(&self, join: LineJoin) -> StrokeStyle {
+        StrokeStyle::from(self).with_join(join)
+    }
+
+    /// Upgrade to a [`StrokeStyle`] with the given stroke opacity (`0..1`).
+    pub fn with_alpha(&self, alpha: f64) -> StrokeStyle {
+        StrokeStyle::from(self).with_alpha(alpha)
+    }
+
+    /// Upgrade to a [`StrokeStyle`] with `Round` cap and `Round` join (prevents spiky miter
+    /// joints on thick exclusion contours).
+    pub fn round(&self) -> StrokeStyle {
+        StrokeStyle::from(self).round()
+    }
+
     fn svg(&self) -> String {
         let mut s = format!(
             "fill=\"none\" stroke=\"{}\" stroke-width=\"{:.4}\" stroke-linecap=\"butt\" stroke-linejoin=\"miter\"",
@@ -68,6 +131,76 @@ impl Stroke {
         if let Some(d) = &self.dash {
             let d: Vec<String> = d.iter().map(|v| format!("{v:.4}")).collect();
             let _ = write!(s, " stroke-dasharray=\"{}\"", d.join(" "));
+        }
+        s
+    }
+}
+
+/// Extended stroke specification adding configurable [`LineCap`], [`LineJoin`], and stroke opacity.
+///
+/// Converts cleanly from [`Stroke`] and `&Stroke` with default `Butt` cap, `Miter` join, and
+/// `alpha = 1.0`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrokeStyle {
+    pub stroke: Stroke,
+    pub cap: LineCap,
+    pub join: LineJoin,
+    pub alpha: f64,
+}
+
+impl From<Stroke> for StrokeStyle {
+    fn from(stroke: Stroke) -> StrokeStyle {
+        StrokeStyle { stroke, cap: LineCap::Butt, join: LineJoin::Miter, alpha: 1.0 }
+    }
+}
+
+impl From<&Stroke> for StrokeStyle {
+    fn from(stroke: &Stroke) -> StrokeStyle {
+        StrokeStyle { stroke: stroke.clone(), cap: LineCap::Butt, join: LineJoin::Miter, alpha: 1.0 }
+    }
+}
+
+impl StrokeStyle {
+    pub fn solid(color: Color, width: f64) -> StrokeStyle {
+        StrokeStyle::from(Stroke::solid(color, width))
+    }
+
+    pub fn with_cap(mut self, cap: LineCap) -> Self {
+        self.cap = cap;
+        self
+    }
+
+    pub fn with_join(mut self, join: LineJoin) -> Self {
+        self.join = join;
+        self
+    }
+
+    pub fn with_alpha(mut self, alpha: f64) -> Self {
+        self.alpha = alpha;
+        self
+    }
+
+    /// Set both `LineCap::Round` and `LineJoin::Round`.
+    pub fn round(mut self) -> Self {
+        self.cap = LineCap::Round;
+        self.join = LineJoin::Round;
+        self
+    }
+
+    fn svg(&self) -> String {
+        let mut s = format!(
+            "fill=\"none\" stroke=\"{}\" stroke-width=\"{:.4}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"",
+            self.stroke.color.svg(),
+            self.stroke.width,
+            self.cap.svg(),
+            self.join.svg(),
+        );
+        if let Some(d) = &self.stroke.dash {
+            let d: Vec<String> = d.iter().map(|v| format!("{v:.4}")).collect();
+            let _ = write!(s, " stroke-dasharray=\"{}\"", d.join(" "));
+        }
+        if self.alpha < 1.0 {
+            let _ = write!(s, " stroke-opacity=\"{:.4}\"", self.alpha.clamp(0.0, 1.0));
         }
         s
     }
@@ -113,6 +246,84 @@ fn points(pts: &[(f64, f64)]) -> String {
         let _ = write!(s, "{}{:.4},{:.4}", if i == 0 { "" } else { " " }, x, y);
     }
     s
+}
+
+/// Build an SVG closed-ring subpath (`M ... L ... Z`) from a polygon ring with at least 3 vertices.
+fn append_ring_path(out: &mut String, pts: &[(f64, f64)]) {
+    if pts.len() < 3 {
+        return;
+    }
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        if i == 0 {
+            let _ = write!(out, "M{x:.4} {y:.4}");
+        } else {
+            let _ = write!(out, " L{x:.4} {y:.4}");
+        }
+    }
+    out.push('Z');
+}
+
+/// Build an SVG path `d` combining one or more closed polygon rings.
+fn polygons_path(rings: &[Vec<(f64, f64)>]) -> String {
+    let mut d = String::new();
+    for ring in rings {
+        append_ring_path(&mut d, ring);
+    }
+    d
+}
+
+/// Parsed hatch pattern counts (repeated characters scale spacing cleanly by count).
+#[derive(Default)]
+struct HatchCounts {
+    slash: usize,
+    bslash: usize,
+    vert: usize,
+    horiz: usize,
+    dot: usize,
+    circle: usize,
+    large_circle: bool,
+}
+
+impl HatchCounts {
+    fn parse(pattern: &str) -> HatchCounts {
+        let mut h = HatchCounts::default();
+        for ch in pattern.chars() {
+            match ch {
+                '/' => h.slash += 1,
+                '\\' => h.bslash += 1,
+                'x' | 'X' => {
+                    h.slash += 1;
+                    h.bslash += 1;
+                }
+                '|' => h.vert += 1,
+                '-' => h.horiz += 1,
+                '+' => {
+                    h.vert += 1;
+                    h.horiz += 1;
+                }
+                '.' => h.dot += 1,
+                'o' => h.circle += 1,
+                'O' => {
+                    h.circle += 1;
+                    h.large_circle = true;
+                }
+                _ => {}
+            }
+        }
+        h
+    }
+
+    fn is_empty(&self) -> bool {
+        self.slash == 0
+            && self.bslash == 0
+            && self.vert == 0
+            && self.horiz == 0
+            && self.dot == 0
+            && self.circle == 0
+    }
 }
 
 impl Canvas {
@@ -210,11 +421,50 @@ impl Canvas {
         );
     }
 
+    /// A line drawn with extended [`StrokeStyle`] (configurable cap, join, and opacity).
+    pub fn line_styled(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, style: impl Into<StrokeStyle>) {
+        let style = style.into();
+        if style.alpha <= 0.0 {
+            return;
+        }
+        let _ = writeln!(
+            self.body,
+            "<line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\" {}/>",
+            style.svg()
+        );
+    }
+
     pub fn polyline(&mut self, pts: &[(f64, f64)], stroke: &Stroke) {
         if pts.len() < 2 {
             return;
         }
         let _ = writeln!(self.body, "<polyline points=\"{}\" {}/>", points(pts), stroke.svg());
+    }
+
+    /// A polyline drawn with stroke opacity `alpha` (`0..1`).
+    pub fn polyline_alpha(&mut self, pts: &[(f64, f64)], stroke: &Stroke, alpha: f64) {
+        if pts.len() < 2 || alpha <= 0.0 {
+            return;
+        }
+        if alpha >= 1.0 {
+            self.polyline(pts, stroke);
+            return;
+        }
+        let _ = writeln!(
+            self.body,
+            "<polyline points=\"{}\" {} stroke-opacity=\"{alpha:.4}\"/>",
+            points(pts),
+            stroke.svg()
+        );
+    }
+
+    /// A polyline drawn with extended [`StrokeStyle`] (configurable cap, join, and opacity).
+    pub fn polyline_styled(&mut self, pts: &[(f64, f64)], style: impl Into<StrokeStyle>) {
+        let style = style.into();
+        if pts.len() < 2 || style.alpha <= 0.0 {
+            return;
+        }
+        let _ = writeln!(self.body, "<polyline points=\"{}\" {}/>", points(pts), style.svg());
     }
 
     /// A filled polygon (even-odd rule, no outline).
@@ -251,6 +501,15 @@ impl Canvas {
         let _ = writeln!(self.body, "<polygon points=\"{}\" {}/>", points(pts), stroke.svg());
     }
 
+    /// A closed outline drawn with extended [`StrokeStyle`] (configurable cap, join, and opacity).
+    pub fn polygon_styled(&mut self, pts: &[(f64, f64)], style: impl Into<StrokeStyle>) {
+        let style = style.into();
+        if pts.len() < 2 || style.alpha <= 0.0 {
+            return;
+        }
+        let _ = writeln!(self.body, "<polygon points=\"{}\" {}/>", points(pts), style.svg());
+    }
+
     /// A rectangle (x, y is the top-left corner), filled and/or outlined.
     pub fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, fill: Option<Color>, stroke: Option<&Stroke>) {
         let fill = fill.map_or("none".to_string(), |c| c.svg());
@@ -285,6 +544,157 @@ impl Canvas {
         let _ = writeln!(
             self.body,
             "<rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\" {fill_attr} {stroke}/>"
+        );
+    }
+
+    /// A rounded rectangle (`rx` corner radius in pixels) with optional translucent fill and
+    /// optional outline, suitable for callout and footnote boxes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_rect(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        rx: f64,
+        fill: Option<Color>,
+        fill_alpha: f64,
+        stroke: Option<&Stroke>,
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = rx.max(0.0).min(0.5 * w).min(0.5 * h);
+        let fill_attr = match fill {
+            None => "fill=\"none\"".to_string(),
+            Some(_) if fill_alpha <= 0.0 => "fill=\"none\"".to_string(),
+            Some(c) if fill_alpha >= 1.0 => format!("fill=\"{}\"", c.svg()),
+            Some(c) => format!("fill=\"{}\" fill-opacity=\"{fill_alpha:.4}\"", c.svg()),
+        };
+        let stroke_attr = stroke.map_or("stroke=\"none\"".to_string(), |s| {
+            s.svg().replacen("fill=\"none\" ", "", 1)
+        });
+        let _ = writeln!(
+            self.body,
+            "<rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\" rx=\"{r:.4}\" ry=\"{r:.4}\" {fill_attr} {stroke_attr}/>"
+        );
+    }
+
+    /// Draw an arrow from `(x1, y1)` to `(x2, y2)` with filled triangular arrowhead(s) of length
+    /// `head_len` and full base width `head_w`.
+    ///
+    /// The shaft is trimmed cleanly to the base of each arrowhead so thick strokes never poke
+    /// through the sharp tip. When `both_ends == true`, arrowheads are drawn at both ends.
+    #[allow(clippy::too_many_arguments)]
+    pub fn arrow(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        stroke: impl Into<StrokeStyle>,
+        head_len: f64,
+        head_w: f64,
+        both_ends: bool,
+    ) {
+        let style = stroke.into();
+        let dx = x2 - x1;
+        let dy = y2 - y1;
+        let len = dx.hypot(dy);
+        if len < 1e-9 || style.alpha <= 0.0 {
+            return;
+        }
+        let (ux, uy) = (dx / len, dy / len);
+        let (nx, ny) = (-uy, ux);
+        let max_hl = if both_ends { 0.45 * len } else { 0.90 * len };
+        let hl = head_len.max(0.0).min(max_hl);
+        let hw = 0.5 * head_w.max(0.0);
+
+        // Trim the shaft back to the arrowhead base (with tiny inward tuck to avoid anti-aliasing
+        // gaps on Butt caps, while respecting Round/Square cap overhang).
+        let cap_overhang = match style.cap {
+            LineCap::Butt => 0.0,
+            LineCap::Round | LineCap::Square => 0.5 * style.stroke.width,
+        };
+        let trim = if hl > 0.0 {
+            (hl - (0.08 * hl).min(0.5)).max(cap_overhang).min(hl)
+        } else {
+            0.0
+        };
+        let total_trim = if both_ends { 2.0 * trim } else { trim };
+        if len > total_trim + 1e-6 {
+            let (sx1, sy1) = if both_ends && hl > 0.0 {
+                (x1 + ux * trim, y1 + uy * trim)
+            } else {
+                (x1, y1)
+            };
+            let (sx2, sy2) = if hl > 0.0 { (x2 - ux * trim, y2 - uy * trim) } else { (x2, y2) };
+            self.line_styled(sx1, sy1, sx2, sy2, style.clone());
+        }
+
+        if hl > 0.0 && hw > 0.0 {
+            let col = style.stroke.color;
+            let alpha = style.alpha;
+            let end_head = [
+                (x2, y2),
+                (x2 - ux * hl + nx * hw, y2 - uy * hl + ny * hw),
+                (x2 - ux * hl - nx * hw, y2 - uy * hl - ny * hw),
+            ];
+            if alpha >= 1.0 {
+                self.fill(&end_head, col);
+            } else {
+                self.fill_alpha(&end_head, col, alpha);
+            }
+            if both_ends {
+                let start_head = [
+                    (x1, y1),
+                    (x1 + ux * hl + nx * hw, y1 + uy * hl + ny * hw),
+                    (x1 + ux * hl - nx * hw, y1 + uy * hl - ny * hw),
+                ];
+                if alpha >= 1.0 {
+                    self.fill(&start_head, col);
+                } else {
+                    self.fill_alpha(&start_head, col, alpha);
+                }
+            }
+        }
+    }
+
+    /// Draw a directional triangular marker centered at `(cx, cy)` pointing at `dir_deg` degrees
+    /// counter-clockwise from `+x` (`0°` right, `90°` up, `180°` left, `-90°`/`270°` down).
+    ///
+    /// Useful for off-scale ratio panel arrows and N-1 kinematic cut indicators.
+    #[allow(clippy::too_many_arguments)]
+    pub fn triangle_marker(
+        &mut self,
+        cx: f64,
+        cy: f64,
+        dir_deg: f64,
+        size: f64,
+        fill: Option<Color>,
+        stroke: Option<&Stroke>,
+    ) {
+        if size <= 0.0 {
+            return;
+        }
+        let rad = dir_deg.to_radians();
+        let (fx, fy) = (rad.cos(), -rad.sin());
+        let (px, py) = (-fy, fx);
+        let half_len = 0.5 * size;
+        let half_w = 0.42 * size;
+        let pts = [
+            (cx + half_len * fx, cy + half_len * fy),
+            (cx - half_len * fx + half_w * px, cy - half_len * fy + half_w * py),
+            (cx - half_len * fx - half_w * px, cy - half_len * fy - half_w * py),
+        ];
+        let fill_attr = fill.map_or("none".to_string(), |c| c.svg());
+        let stroke_attr = stroke.map_or("stroke=\"none\"".to_string(), |s| {
+            s.svg().replacen("fill=\"none\" ", "", 1)
+        });
+        let _ = writeln!(
+            self.body,
+            "<polygon points=\"{}\" fill=\"{fill_attr}\" {stroke_attr}/>",
+            points(&pts)
         );
     }
 
@@ -447,8 +857,297 @@ impl Canvas {
         let _ = writeln!(self.body, "<g clip-path=\"url(#{id})\">");
     }
 
+    /// Clip what follows to an arbitrary SVG path `d` until `end_clip`.
+    ///
+    /// Sets both `fill-rule` and `clip-rule` (`evenodd` or `nonzero`) so `resvg`, `svg2pdf`, and
+    /// all standalone SVG viewers respect multi-ring holes identically.
+    pub fn begin_clip_path(&mut self, d: &str, even_odd: bool) {
+        let id = format!("c{}", self.next_id);
+        self.next_id += 1;
+        let rule = if even_odd { "evenodd" } else { "nonzero" };
+        if d.trim().is_empty() {
+            let _ = writeln!(
+                self.clips,
+                "<clipPath id=\"{id}\"><rect x=\"0\" y=\"0\" width=\"0\" height=\"0\"/></clipPath>"
+            );
+        } else {
+            let _ = writeln!(
+                self.clips,
+                "<clipPath id=\"{id}\"><path d=\"{d}\" fill-rule=\"{rule}\" clip-rule=\"{rule}\"/></clipPath>"
+            );
+        }
+        let _ = writeln!(self.body, "<g clip-path=\"url(#{id})\">");
+    }
+
+    /// Clip what follows to a single polygon ring until `end_clip`.
+    pub fn begin_clip_polygon(&mut self, pts: &[(f64, f64)]) {
+        let mut d = String::new();
+        append_ring_path(&mut d, pts);
+        self.begin_clip_path(&d, false);
+    }
+
+    /// Clip what follows to one or more polygon rings (e.g., an annulus or exclusion band with
+    /// holes when `even_odd == true`) until `end_clip`.
+    pub fn begin_clip_polygons(&mut self, rings: &[Vec<(f64, f64)>], even_odd: bool) {
+        let d = polygons_path(rings);
+        self.begin_clip_path(&d, even_odd);
+    }
+
     pub fn end_clip(&mut self) {
         self.body.push_str("</g>\n");
+    }
+
+    /// Emit pure-vector hatch strokes and/or stipple dots covering bounding box
+    /// `[xmin, xmax] × [ymin, ymax]` (intended to run inside an active clip group).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_hatch_in_bbox(
+        &mut self,
+        xmin: f64,
+        ymin: f64,
+        xmax: f64,
+        ymax: f64,
+        counts: &HatchCounts,
+        color: Color,
+        line_width: f64,
+        spacing: f64,
+        alpha: f64,
+    ) {
+        let pad = line_width + 1.0;
+        let (x0, y0, x1, y1) = (xmin - pad, ymin - pad, xmax + pad, ymax + pad);
+        let diag = (x1 - x0).hypot(y1 - y0);
+        let min_step = (diag / 2000.0).max(0.5);
+        let col_svg = color.svg();
+        let stroke_op = if alpha < 1.0 {
+            format!(" stroke-opacity=\"{:.4}\"", alpha.clamp(0.0, 1.0))
+        } else {
+            String::new()
+        };
+
+        let mut lines_d = String::new();
+
+        // 45 deg up-right ("/"): x + y = c (in y-down screen coordinates)
+        if counts.slash > 0 {
+            let step = (spacing / counts.slash as f64).max(min_step);
+            let dc = step * std::f64::consts::SQRT_2;
+            let c_min = x0 + y0;
+            let c_max = x1 + y1;
+            let mut c = (c_min / dc).floor() * dc;
+            while c <= c_max + 1e-9 {
+                let xa = x0.max(c - y1);
+                let xb = x1.min(c - y0);
+                if xb > xa + 1e-6 {
+                    let _ = write!(lines_d, "M{xa:.4} {:.4}L{xb:.4} {:.4}", c - xa, c - xb);
+                }
+                c += dc;
+            }
+        }
+
+        // 45 deg down-right ("\"): y - x = c (in y-down screen coordinates)
+        if counts.bslash > 0 {
+            let step = (spacing / counts.bslash as f64).max(min_step);
+            let dc = step * std::f64::consts::SQRT_2;
+            let c_min = y0 - x1;
+            let c_max = y1 - x0;
+            let mut c = (c_min / dc).floor() * dc;
+            while c <= c_max + 1e-9 {
+                let xa = x0.max(y0 - c);
+                let xb = x1.min(y1 - c);
+                if xb > xa + 1e-6 {
+                    let _ = write!(lines_d, "M{xa:.4} {:.4}L{xb:.4} {:.4}", xa + c, xb + c);
+                }
+                c += dc;
+            }
+        }
+
+        // Vertical ("|"): x = c
+        if counts.vert > 0 {
+            let step = (spacing / counts.vert as f64).max(min_step);
+            let mut x = (x0 / step).floor() * step;
+            while x <= x1 + 1e-9 {
+                if x >= x0 - 1e-6 {
+                    let _ = write!(lines_d, "M{x:.4} {y0:.4}L{x:.4} {y1:.4}");
+                }
+                x += step;
+            }
+        }
+
+        // Horizontal ("-"): y = c
+        if counts.horiz > 0 {
+            let step = (spacing / counts.horiz as f64).max(min_step);
+            let mut y = (y0 / step).floor() * step;
+            while y <= y1 + 1e-9 {
+                if y >= y0 - 1e-6 {
+                    let _ = write!(lines_d, "M{x0:.4} {y:.4}L{x1:.4} {y:.4}");
+                }
+                y += step;
+            }
+        }
+
+        if !lines_d.is_empty() {
+            let _ = writeln!(
+                self.body,
+                "<path d=\"{lines_d}\" fill=\"none\" stroke=\"{col_svg}\" stroke-width=\"{line_width:.4}\" stroke-linecap=\"butt\"{stroke_op}/>"
+            );
+        }
+
+        // Stipple dots (".") on a staggered lattice
+        if counts.dot > 0 {
+            let step = (spacing / counts.dot as f64).max(min_step);
+            let r = (line_width * 0.9).max(0.9).min(0.32 * step);
+            let fill_op = if alpha < 1.0 {
+                format!(" fill-opacity=\"{:.4}\"", alpha.clamp(0.0, 1.0))
+            } else {
+                String::new()
+            };
+            let _ = writeln!(self.body, "<g fill=\"{col_svg}\"{fill_op} stroke=\"none\">");
+            let j0 = (y0 / step).floor() as i64 - 1;
+            let j1 = (y1 / step).ceil() as i64 + 1;
+            let i0 = (x0 / step).floor() as i64 - 1;
+            let i1 = (x1 / step).ceil() as i64 + 1;
+            for j in j0..=j1 {
+                let y = j as f64 * step;
+                if y < y0 - r || y > y1 + r {
+                    continue;
+                }
+                let x_off = if j.rem_euclid(2) == 1 { 0.5 * step } else { 0.0 };
+                for i in i0..=i1 {
+                    let x = i as f64 * step + x_off;
+                    if x >= x0 - r && x <= x1 + r {
+                        let _ = writeln!(self.body, "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>");
+                    }
+                }
+            }
+            self.body.push_str("</g>\n");
+        }
+
+        // Open stipple circles ("o" / "O") on a staggered lattice
+        if counts.circle > 0 {
+            let step = (spacing / counts.circle as f64).max(min_step);
+            let scale = if counts.large_circle { 0.28 } else { 0.20 };
+            let r = (step * scale).max(line_width * 1.1).min(0.40 * step);
+            let _ = writeln!(
+                self.body,
+                "<g fill=\"none\" stroke=\"{col_svg}\" stroke-width=\"{line_width:.4}\"{stroke_op}>"
+            );
+            let j0 = (y0 / step).floor() as i64 - 1;
+            let j1 = (y1 / step).ceil() as i64 + 1;
+            let i0 = (x0 / step).floor() as i64 - 1;
+            let i1 = (x1 / step).ceil() as i64 + 1;
+            for j in j0..=j1 {
+                let y = j as f64 * step;
+                if y < y0 - r || y > y1 + r {
+                    continue;
+                }
+                let x_off = if j.rem_euclid(2) == 1 { 0.5 * step } else { 0.0 };
+                for i in i0..=i1 {
+                    let x = i as f64 * step + x_off;
+                    if x >= x0 - r && x <= x1 + r {
+                        let _ = writeln!(self.body, "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>");
+                    }
+                }
+            }
+            self.body.push_str("</g>\n");
+        }
+    }
+
+    /// Fill one or more polygon rings with a pure-vector `<clipPath>`-clipped hatch pattern.
+    ///
+    /// Supported pattern tokens (combinable, and repeating a character increases density by its
+    /// count, e.g. `"///"`, `"\\\\\\"`, `"xxx"`):
+    /// - `"/"`: 45° up-right diagonal lines
+    /// - `"\\"`: 45° down-right diagonal lines
+    /// - `"x"` / `"X"`: cross-hatch (`/` + `\`)
+    /// - `"|"`: vertical lines
+    /// - `"-"`: horizontal lines
+    /// - `"+"`: orthogonal grid (`|` + `-`)
+    /// - `"."`: filled stipple dots
+    /// - `"o"` / `"O"`: open stipple circles
+    ///
+    /// Pure vector in SVG, PNG (`resvg`), and PDF (`svg2pdf`), with full even-odd hole support.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hatch_polygons(
+        &mut self,
+        rings: &[Vec<(f64, f64)>],
+        even_odd: bool,
+        pattern: &str,
+        color: Color,
+        line_width: f64,
+        spacing: f64,
+        alpha: f64,
+    ) {
+        if alpha <= 0.0 || spacing <= 0.0 || line_width <= 0.0 {
+            return;
+        }
+        let counts = HatchCounts::parse(pattern);
+        if counts.is_empty() {
+            return;
+        }
+        let (mut xmin, mut ymin) = (f64::INFINITY, f64::INFINITY);
+        let (mut xmax, mut ymax) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut any_ring = false;
+        for ring in rings {
+            if ring.len() < 3 {
+                continue;
+            }
+            any_ring = true;
+            for &(x, y) in ring {
+                if x.is_finite() && y.is_finite() {
+                    xmin = xmin.min(x);
+                    ymin = ymin.min(y);
+                    xmax = xmax.max(x);
+                    ymax = ymax.max(y);
+                }
+            }
+        }
+        if !(any_ring && xmin < xmax && ymin < ymax) {
+            return;
+        }
+        self.begin_clip_polygons(rings, even_odd);
+        self.draw_hatch_in_bbox(xmin, ymin, xmax, ymax, &counts, color, line_width, spacing, alpha);
+        self.end_clip();
+    }
+
+    /// Fill a single polygon with a pure-vector `<clipPath>`-clipped hatch pattern.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hatch_polygon(
+        &mut self,
+        pts: &[(f64, f64)],
+        pattern: &str,
+        color: Color,
+        line_width: f64,
+        spacing: f64,
+        alpha: f64,
+    ) {
+        if pts.len() < 3 {
+            return;
+        }
+        self.hatch_polygons(&[pts.to_vec()], false, pattern, color, line_width, spacing, alpha);
+    }
+
+    /// Fill a rectangle `(x, y, w, h)` with a pure-vector `<clipPath>`-clipped hatch pattern.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hatch_rect(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        pattern: &str,
+        color: Color,
+        line_width: f64,
+        spacing: f64,
+        alpha: f64,
+    ) {
+        if w <= 0.0 || h <= 0.0 || alpha <= 0.0 || spacing <= 0.0 || line_width <= 0.0 {
+            return;
+        }
+        let counts = HatchCounts::parse(pattern);
+        if counts.is_empty() {
+            return;
+        }
+        self.begin_clip(x, y, w, h);
+        self.draw_hatch_in_bbox(x, y, x + w, y + h, &counts, color, line_width, spacing, alpha);
+        self.end_clip();
     }
 
     /// The figure as an SVG document (text as text), sized to the page in pixels.
@@ -637,5 +1336,153 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert!(s.starts_with("<svg width=\"51.000pt\" height=\"26.000pt\" viewBox=\"0 0 102 52\""), "{}", &s[..200]);
         assert!(s.contains("xmlns=\"http://www.w3.org/2000/svg\""));
+    }
+
+    #[test]
+    fn annular_even_odd_hatch_renders_clean_hole_in_png_and_pdf() {
+        // Both rings wound clockwise so ONLY true even-odd clipping leaves the center hole white!
+        let outer = vec![(10.0, 10.0), (110.0, 10.0), (110.0, 110.0), (10.0, 110.0)];
+        let inner = vec![(35.0, 35.0), (85.0, 35.0), (85.0, 85.0), (35.0, 85.0)];
+        let mut c = Canvas::new(120.0, 120.0, 1.0);
+        c.hatch_polygons(&[outer, inner], true, "x", Color::RED, 2.0, 8.0, 0.9);
+
+        let svg = c.svg();
+        assert!(svg.contains("<clipPath id=\"c0\"><path d="));
+        assert!(svg.contains("fill-rule=\"evenodd\""));
+        assert!(svg.contains("clip-rule=\"evenodd\""));
+
+        // Verify PNG export at 150 DPI and PDF export both succeed
+        let png = c.to_png(150.0).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let pdf = c.to_pdf().unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf.len() > 400);
+
+        // Pixel-level check via resvg at 1:1 scale: ink in the ring, pure white inside the hole
+        let tree = c.tree().unwrap();
+        let mut pixmap = tiny_skia::Pixmap::new(120, 120).unwrap();
+        resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+        let pixel = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().demultiply();
+
+        // Inside the inner hole [40..80] x [40..80]: every pixel MUST be pure white!
+        for y in 40..80 {
+            for x in 40..80 {
+                let px = pixel(x, y);
+                assert_eq!(
+                    (px.red(), px.green(), px.blue()),
+                    (255, 255, 255),
+                    "hatch leaked into even-odd hole at ({x}, {y})"
+                );
+            }
+        }
+        // Outside the outer square [0..6] x [0..6]: every pixel MUST be pure white!
+        for y in 0..6 {
+            for x in 0..6 {
+                let px = pixel(x, y);
+                assert_eq!((px.red(), px.green(), px.blue()), (255, 255, 255));
+            }
+        }
+        // Inside the annular band [15..30] x [15..105]: MUST have red hatch ink!
+        let mut inked = 0usize;
+        for y in 15..105 {
+            for x in 15..30 {
+                let px = pixel(x, y);
+                if px.green() < 200 && px.red() > 200 {
+                    inked += 1;
+                }
+            }
+        }
+        assert!(inked > 200, "expected visible red hatch ink inside annulus, got {inked} pixels");
+    }
+
+    #[test]
+    fn hatch_patterns_and_density_scaling() {
+        let mut c1 = Canvas::new(100.0, 100.0, 1.0);
+        c1.hatch_rect(10.0, 10.0, 80.0, 80.0, "/", Color::BLACK, 1.0, 12.0, 1.0);
+        let mut c3 = Canvas::new(100.0, 100.0, 1.0);
+        c3.hatch_rect(10.0, 10.0, 80.0, 80.0, "///", Color::BLACK, 1.0, 12.0, 1.0);
+
+        let segs1 = c1.svg().matches('L').count();
+        let segs3 = c3.svg().matches('L').count();
+        assert!(segs3 >= segs1 * 2 + 2, "expected /// ({segs3}) to be ~3x denser than / ({segs1})");
+
+        // Exercise every supported hatch token and verify PNG + PDF render cleanly
+        let mut all = Canvas::new(360.0, 120.0, 1.0);
+        let patterns = ["/", "\\", "x", "X", "///", "\\\\\\", "xxx", "|", "-", "+", ".", "o"];
+        for (idx, pat) in patterns.iter().enumerate() {
+            let col = idx % 6;
+            let row = idx / 6;
+            let x = 10.0 + col as f64 * 56.0;
+            let y = 10.0 + row as f64 * 52.0;
+            all.hatch_rect(x, y, 48.0, 42.0, pat, Color(0.1, 0.3, 0.7), 1.0, 10.0, 0.75);
+        }
+        all.hatch_polygon(
+            &[(20.0, 20.0), (50.0, 10.0), (45.0, 45.0)],
+            "+",
+            Color::RED,
+            1.0,
+            8.0,
+            0.6,
+        );
+        assert!(all.to_png(100.0).unwrap().starts_with(b"\x89PNG"));
+        assert!(all.to_pdf().unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn stroke_style_caps_joins_and_polyline_alpha() {
+        let base = Stroke::solid(Color::BLACK, 2.5);
+        assert_eq!(StrokeStyle::from(&base).svg(), base.svg());
+
+        let rounded = base.round().with_alpha(0.6);
+        let mut c = Canvas::new(100.0, 100.0, 1.0);
+        c.polyline_styled(&[(10.0, 10.0), (50.0, 80.0), (90.0, 20.0)], rounded);
+        c.line_styled(5.0, 5.0, 95.0, 5.0, Stroke::solid(Color::RED, 3.0).with_cap(LineCap::Square));
+        c.polygon_styled(
+            &[(20.0, 20.0), (40.0, 20.0), (30.0, 40.0)],
+            Stroke::dashed(Color::BLACK, 1.5, vec![4.0, 2.0]).with_join(LineJoin::Bevel),
+        );
+        c.polyline_alpha(&[(10.0, 90.0), (90.0, 90.0)], &base, 0.35);
+
+        let svg = c.svg();
+        assert!(svg.contains("stroke-linecap=\"round\" stroke-linejoin=\"round\""));
+        assert!(svg.contains("stroke-opacity=\"0.6000\""));
+        assert!(svg.contains("stroke-linecap=\"square\""));
+        assert!(svg.contains("stroke-linejoin=\"bevel\""));
+        assert!(svg.contains("stroke-dasharray=\"4.0000 2.0000\""));
+        assert!(svg.contains("stroke-opacity=\"0.3500\""));
+        assert!(c.to_png(72.0).is_ok());
+        assert!(c.to_pdf().is_ok());
+    }
+
+    #[test]
+    fn rounded_rect_arrows_and_triangle_markers() {
+        let mut c = Canvas::new(200.0, 120.0, 1.0);
+        let border = Stroke::solid(Color(0.2, 0.2, 0.2), 1.5);
+        c.rounded_rect(10.0, 10.0, 80.0, 40.0, 8.0, Some(Color(0.95, 0.95, 0.98)), 0.85, Some(&border));
+        // Radius larger than half height is clamped cleanly
+        c.rounded_rect(100.0, 10.0, 80.0, 20.0, 50.0, Some(Color::WHITE), 1.0, Some(&border));
+
+        // Single-ended and double-ended arrows
+        c.arrow(20.0, 75.0, 100.0, 75.0, Stroke::solid(Color::RED, 2.5), 12.0, 8.0, false);
+        c.arrow(20.0, 98.0, 120.0, 98.0, Stroke::solid(Color::BLACK, 2.0).round(), 10.0, 7.0, true);
+
+        // Directional triangle markers: up (90), down (-90), right (0), left (180)
+        c.triangle_marker(150.0, 75.0, 90.0, 12.0, Some(Color::RED), Some(&border));
+        c.triangle_marker(170.0, 75.0, -90.0, 12.0, Some(Color::BLACK), None);
+        c.triangle_marker(150.0, 98.0, 0.0, 10.0, None, Some(&border));
+        c.triangle_marker(170.0, 98.0, 180.0, 10.0, Some(Color(0.1, 0.5, 0.2)), None);
+
+        let svg = c.svg();
+        assert!(svg.contains("rx=\"8.0000\" ry=\"8.0000\""));
+        assert!(svg.contains("rx=\"10.0000\" ry=\"10.0000\""));
+        // Single-ended arrow shaft from x=20 to x=100 with head_len=12 stops before x=100
+        assert!(svg.contains("x1=\"20.0000\" y1=\"75.0000\" x2=\"88.5000\" y2=\"75.0000\""));
+        // Upward triangle marker at (150, 75) size 12 has apex at (150, 69)
+        assert!(svg.contains("150.0000,69.0000"));
+        // Downward triangle marker at (170, 75) size 12 has apex at (170, 81)
+        assert!(svg.contains("170.0000,81.0000"));
+
+        assert!(c.to_png(120.0).unwrap().starts_with(b"\x89PNG"));
+        assert!(c.to_pdf().unwrap().starts_with(b"%PDF-"));
     }
 }

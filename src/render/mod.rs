@@ -4,6 +4,7 @@
 pub mod axis;
 pub mod canvas;
 pub mod colors;
+pub mod contour;
 pub mod curve;
 pub mod delaunay;
 pub mod fonts;
@@ -16,5 +17,5 @@ pub mod pad;
 pub mod palette;
 pub mod zaxis;
 
-pub use canvas::{Canvas, Color, Stroke};
+pub use canvas::{Canvas, Color, LineCap, LineJoin, Stroke, StrokeStyle};
 pub use latex::{Latex, Pad};
