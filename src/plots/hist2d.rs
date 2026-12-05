@@ -18,16 +18,18 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::render::axis::{self, format_g, pixel as pix};
-use crate::render::marker;
 use crate::render::pad::{Frame, PadRect};
-use crate::render::palette;
-use crate::render::zaxis::{gradient, viridis, PaletteAxis};
+use crate::render::zaxis::PaletteAxis;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
+use super::cmap::{
+    color_index_for, luminance, parse_custom_palette, quantize_colors, resolve_palette_colors, NamedPalette, RasterMode,
+};
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_grid_lines, draw_meta_header, draw_ref_lines, draw_rich_legend_box,
-    json_f64_vec, json_opt_f64_vec, parse_marker, redraw_frame_ticks, resolve_color, rich_legend_box_size, GridConfig,
-    LegendBoxStyle, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
+    draw_annotations, draw_axes_with_grid, draw_grid_lines, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
+    json_f64_vec, json_opt_f64_vec, parse_explicit_legend_entries, parse_legend_band_lines, parse_marker,
+    place_legend_with_scorer, redraw_frame_ticks, resolve_color, GridConfig, LegendObstacles, LegendPos, LineStyle,
+    Meta, RefLine, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -116,231 +118,13 @@ pub const SCHEMA: &str = r##"{
   }
 }"##;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hist2dPalette {
-    Viridis,
-    Bird,
-    Plasma,
-    Inferno,
-    Magma,
-    Cividis,
-    Turbo,
-    Coolwarm,
-    RdBu,
-    YlGnBu,
-    YlOrRd,
-    PuBu,
-    PuBuGn,
-    BuPu,
-    Spectral,
-    Blues,
-    Reds,
-    Greens,
-    Greys,
-}
-
-impl Hist2dPalette {
-    fn parse(s: Option<&str>) -> (Self, bool) {
-        let Some(raw) = s else {
-            return (Self::Viridis, false);
-        };
-        let norm = raw.trim().to_ascii_lowercase();
-        let (base, rev) = match norm.strip_suffix("_r") {
-            Some(b) => (b, true),
-            None => (norm.as_str(), false),
-        };
-        let pal = match base {
-            "bird" | "kbird" => Self::Bird,
-            "plasma" => Self::Plasma,
-            "inferno" => Self::Inferno,
-            "magma" => Self::Magma,
-            "cividis" => Self::Cividis,
-            "turbo" => Self::Turbo,
-            "coolwarm" => Self::Coolwarm,
-            "rdbu" => Self::RdBu,
-            "ylgnbu" => Self::YlGnBu,
-            "ylorrd" => Self::YlOrRd,
-            "pubu" => Self::PuBu,
-            "pubugn" => Self::PuBuGn,
-            "bupu" => Self::BuPu,
-            "spectral" => Self::Spectral,
-            "blues" | "blue" => Self::Blues,
-            "reds" | "red" => Self::Reds,
-            "greens" | "green" => Self::Greens,
-            "greys" | "grays" | "grey" | "gray" => Self::Greys,
-            _ => Self::Viridis,
-        };
-        (pal, rev)
-    }
-
-    fn is_diverging(self) -> bool {
-        matches!(self, Self::RdBu | Self::Coolwarm | Self::Spectral)
-    }
-
-    fn is_light_background(self, reversed: bool) -> bool {
-        if reversed {
-            matches!(self, Self::Viridis | Self::Bird | Self::Plasma | Self::Inferno | Self::Magma | Self::Cividis)
-        } else {
-            matches!(
-                self,
-                Self::Blues
-                    | Self::Reds
-                    | Self::Greens
-                    | Self::Greys
-                    | Self::Coolwarm
-                    | Self::RdBu
-                    | Self::YlGnBu
-                    | Self::YlOrRd
-                    | Self::PuBu
-                    | Self::PuBuGn
-                    | Self::BuPu
-                    | Self::Spectral
-            )
-        }
-    }
-
-    fn colors(self, reversed: bool) -> Vec<Color> {
-        let mut cols = match self {
-            Self::Viridis => viridis(),
-            Self::Bird => (0..palette::NCOLORS).map(palette::bird).collect(),
-            Self::Plasma => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.050, 0.494, 0.798, 0.973, 0.940],
-                &[0.030, 0.012, 0.280, 0.584, 0.975],
-                &[0.528, 0.658, 0.470, 0.251, 0.131],
-                255,
-            ),
-            Self::Inferno => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.001, 0.341, 0.735, 0.978, 0.988],
-                &[0.000, 0.062, 0.216, 0.553, 0.998],
-                &[0.014, 0.429, 0.330, 0.038, 0.645],
-                255,
-            ),
-            Self::Magma => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.001, 0.316, 0.716, 0.988, 0.987],
-                &[0.000, 0.071, 0.215, 0.553, 0.991],
-                &[0.014, 0.485, 0.475, 0.391, 0.750],
-                255,
-            ),
-            Self::Cividis => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.000, 0.256, 0.489, 0.742, 0.996],
-                &[0.135, 0.305, 0.486, 0.684, 0.916],
-                &[0.305, 0.423, 0.471, 0.423, 0.219],
-                255,
-            ),
-            Self::Turbo => gradient(
-                &[0.0, 0.20, 0.40, 0.60, 0.80, 1.0],
-                &[0.190, 0.253, 0.160, 0.633, 0.968, 0.480],
-                &[0.072, 0.588, 0.858, 0.988, 0.471, 0.016],
-                &[0.232, 0.973, 0.616, 0.235, 0.114, 0.011],
-                255,
-            ),
-            Self::Coolwarm => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.230, 0.553, 0.865, 0.958, 0.706],
-                &[0.299, 0.688, 0.865, 0.602, 0.016],
-                &[0.754, 0.995, 0.865, 0.482, 0.150],
-                255,
-            ),
-            Self::RdBu => gradient(
-                &[0.0, 0.25, 0.5, 0.75, 1.0],
-                &[0.129, 0.404, 0.985, 0.937, 0.698],
-                &[0.400, 0.663, 0.985, 0.541, 0.094],
-                &[0.675, 0.812, 0.985, 0.384, 0.169],
-                255,
-            ),
-            Self::YlGnBu => gradient(
-                &[0.0, 0.125, 0.25, 0.375, 0.50, 0.625, 0.75, 0.875, 1.0],
-                &[1.000, 0.929, 0.780, 0.498, 0.255, 0.114, 0.133, 0.145, 0.031],
-                &[1.000, 0.973, 0.914, 0.804, 0.714, 0.569, 0.369, 0.204, 0.114],
-                &[0.851, 0.694, 0.706, 0.733, 0.769, 0.753, 0.659, 0.580, 0.345],
-                255,
-            ),
-            Self::YlOrRd => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[1.000, 0.996, 0.992, 0.890, 0.502],
-                &[1.000, 0.851, 0.553, 0.102, 0.000],
-                &[0.800, 0.463, 0.235, 0.110, 0.149],
-                255,
-            ),
-            Self::PuBu => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[1.000, 0.816, 0.455, 0.020, 0.008],
-                &[0.969, 0.820, 0.663, 0.439, 0.220],
-                &[0.984, 0.902, 0.812, 0.690, 0.345],
-                255,
-            ),
-            Self::PuBuGn => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[1.000, 0.816, 0.404, 0.008, 0.004],
-                &[0.969, 0.820, 0.663, 0.506, 0.275],
-                &[0.984, 0.902, 0.812, 0.541, 0.212],
-                255,
-            ),
-            Self::BuPu => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.969, 0.749, 0.549, 0.533, 0.302],
-                &[0.988, 0.827, 0.588, 0.255, 0.000],
-                &[0.992, 0.902, 0.776, 0.616, 0.294],
-                255,
-            ),
-            Self::Spectral => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.620, 0.957, 1.000, 0.400, 0.369],
-                &[0.004, 0.427, 1.000, 0.761, 0.310],
-                &[0.259, 0.263, 0.749, 0.647, 0.635],
-                255,
-            ),
-            Self::Blues => gradient(
-                &[0.0, 0.35, 0.70, 1.0],
-                &[0.969, 0.620, 0.192, 0.031],
-                &[0.984, 0.792, 0.510, 0.188],
-                &[1.000, 0.882, 0.741, 0.420],
-                255,
-            ),
-            Self::Reds => gradient(
-                &[0.0, 0.35, 0.70, 1.0],
-                &[1.000, 0.988, 0.871, 0.404],
-                &[0.961, 0.682, 0.176, 0.000],
-                &[0.941, 0.569, 0.149, 0.051],
-                255,
-            ),
-            Self::Greens => gradient(
-                &[0.0, 0.35, 0.70, 1.0],
-                &[0.969, 0.631, 0.192, 0.000],
-                &[0.988, 0.851, 0.639, 0.267],
-                &[0.961, 0.608, 0.329, 0.106],
-                255,
-            ),
-            Self::Greys => gradient(
-                &[0.0, 0.50, 1.0],
-                &[0.97, 0.52, 0.05],
-                &[0.97, 0.52, 0.05],
-                &[0.97, 0.52, 0.05],
-                255,
-            ),
-        };
-        if reversed {
-            cols.reverse();
-        }
-        cols
-    }
-}
+/// Alias for the shared 19-palette [`NamedPalette`] enum.
+pub type Hist2dPalette = NamedPalette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hist2dDraw {
     Colz,
     Box,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RasterMode {
-    Auto,
-    Always,
-    Never,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,129 +351,6 @@ fn parse_point_ring(val: &Value, label: &str) -> Result<Vec<(f64, f64)>, String>
     Ok(pts)
 }
 
-fn parse_custom_palette(v: &Value, theme: super::Theme) -> Result<Vec<(f64, Color)>, String> {
-    if let Some(arr) = v.get("palette_stops").and_then(Value::as_array) {
-        if arr.len() < 2 {
-            return Err("\"palette_stops\" requires at least 2 [stop, color] entries".into());
-        }
-        let mut out = Vec::with_capacity(arr.len());
-        for (i, item) in arr.iter().enumerate() {
-            let pair = item.as_array().ok_or_else(|| format!("palette_stops[{i}] must be [stop, color]"))?;
-            let t = pair.first().and_then(Value::as_f64).ok_or_else(|| format!("palette_stops[{i}][0] is not a number"))?;
-            let cstr = pair.get(1).and_then(Value::as_str).ok_or_else(|| format!("palette_stops[{i}][1] is not a string"))?;
-            let col = resolve_color(cstr, Some(theme))
-                .ok_or_else(|| format!("palette_stops[{i}]: unknown colour '{cstr}'"))?;
-            out.push((t.clamp(0.0, 1.0), col));
-        }
-        out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        return Ok(out);
-    }
-    if let Some(arr) = v.get("palette").and_then(Value::as_array) {
-        if arr.len() < 2 {
-            return Err("custom \"palette\" array requires at least 2 colours".into());
-        }
-        let n = arr.len();
-        let mut out = Vec::with_capacity(n);
-        for (i, item) in arr.iter().enumerate() {
-            let cstr = item.as_str().ok_or_else(|| format!("palette[{i}] must be a colour string"))?;
-            let col = resolve_color(cstr, Some(theme)).ok_or_else(|| format!("palette[{i}]: unknown colour '{cstr}'"))?;
-            out.push((i as f64 / (n - 1) as f64, col));
-        }
-        return Ok(out);
-    }
-    Ok(Vec::new())
-}
-
-fn parse_legend_band_lines(
-    v: Option<&Value>,
-    fallback_col: Color,
-    theme: super::Theme,
-) -> Option<(Color, f64, LineStyle)> {
-    let val = v?;
-    if let Some(b) = val.as_bool() {
-        return b.then_some((fallback_col, 1.5, LineStyle::Dotted));
-    }
-    if let Some(obj) = val.as_object() {
-        let col = obj
-            .get("color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
-            .unwrap_or(fallback_col);
-        let style = LineStyle::parse(
-            obj.get("style").or_else(|| obj.get("line_style")).and_then(Value::as_str),
-            LineStyle::Dotted,
-        );
-        let width = obj
-            .get("width")
-            .or_else(|| obj.get("line_width"))
-            .and_then(Value::as_f64)
-            .unwrap_or(1.5)
-            .clamp(0.4, 8.0);
-        return (!style.is_none()).then_some((col, width, style));
-    }
-    None
-}
-
-fn parse_explicit_legend_entries(v: &Value, theme: super::Theme) -> Option<Vec<RichLegendItem>> {
-    let arr = v.get("legend_entries").and_then(Value::as_array)?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
-        if label.is_empty() {
-            continue;
-        }
-        let base_col = item
-            .get("color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
-            .unwrap_or(Color::BLACK);
-        let fill = item
-            .get("fill")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
-            .map(|c| {
-                let a = item.get("fill_alpha").and_then(Value::as_f64).unwrap_or(0.30).clamp(0.0, 1.0);
-                (c, a)
-            });
-        let line_style = item
-            .get("style")
-            .or_else(|| item.get("line_style"))
-            .and_then(Value::as_str)
-            .map(|s| LineStyle::parse(Some(s), LineStyle::Solid));
-        let line = if let Some(ls) = line_style {
-            let lcol = item
-                .get("line")
-                .or_else(|| item.get("line_color"))
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)))
-                .unwrap_or(base_col);
-            let lw = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
-            (!ls.is_none()).then_some((lcol, lw, ls))
-        } else if let Some(lcol) = item.get("line").and_then(Value::as_str).and_then(|s| resolve_color(s, Some(theme))) {
-            let lw = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
-            Some((lcol, lw, LineStyle::Solid))
-        } else {
-            None
-        };
-        let band_lines = parse_legend_band_lines(item.get("band_lines"), base_col, theme);
-        let marker = parse_marker(item.get("marker"), None).map(|m| {
-            let ms = item.get("marker_size").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0);
-            let mc = item
-                .get("marker_color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)))
-                .unwrap_or(base_col);
-            (m, ms, mc)
-        });
-        let marker_edge = item
-            .get("marker_edge_color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)));
-        out.push(RichLegendItem { label, fill, band_lines, line, marker, marker_edge });
-    }
-    Some(out)
-}
-
 impl Hist2dSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
@@ -853,7 +514,7 @@ impl Hist2dSpec {
             .and_then(|s| resolve_color(s, Some(theme)))
             .unwrap_or_else(|| theme.color(0));
         let custom_palette = parse_custom_palette(&v, theme)?;
-        let (pal, palette_reversed) = Hist2dPalette::parse(v.get("palette").and_then(Value::as_str));
+        let (pal, palette_reversed) = NamedPalette::parse(v.get("palette").and_then(Value::as_str), NamedPalette::Viridis);
         let n_levels = v.get("n_levels").and_then(Value::as_u64).map(|n| (n as usize).clamp(2, 255));
         let z_levels = match json_opt_f64_vec(&v, "z_levels")? {
             Some(lv) => {
@@ -862,16 +523,7 @@ impl Hist2dSpec {
             }
             None => None,
         };
-        let rasterize = match v.get("rasterize") {
-            Some(Value::Bool(true)) => RasterMode::Always,
-            Some(Value::Bool(false)) => RasterMode::Never,
-            Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
-                "true" | "always" | "on" => RasterMode::Always,
-                "false" | "never" | "off" | "vector" => RasterMode::Never,
-                _ => RasterMode::Auto,
-            },
-            _ => RasterMode::Auto,
-        };
+        let rasterize = RasterMode::from_json(v.get("rasterize"));
 
         let z_scale_log = v.get("z_scale").and_then(Value::as_str).and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
             "log" | "log10" | "logarithmic" => Some(true),
@@ -1106,80 +758,6 @@ fn format_cell_value(v: f64, fmt: &str) -> String {
         ".2e" => format!("{v:.2e}"),
         _ => format_g(v, 3),
     }
-}
-
-/// Build the 255-entry colour lookup table (from `custom_palette` if supplied, else built-in `palette`).
-fn resolve_palette_colors(spec: &Hist2dSpec) -> Vec<Color> {
-    if !spec.custom_palette.is_empty() {
-        let mut pts = spec.custom_palette.clone();
-        if pts[0].0 > 0.0 {
-            pts.insert(0, (0.0, pts[0].1));
-        }
-        if pts.last().unwrap().0 < 1.0 {
-            pts.push((1.0, pts.last().unwrap().1));
-        }
-        let n = 255usize;
-        return (0..n)
-            .map(|i| {
-                let t = i as f64 / (n - 1) as f64;
-                let mut k = 0usize;
-                while k + 1 < pts.len() - 1 && pts[k + 1].0 <= t {
-                    k += 1;
-                }
-                let (t0, c0) = pts[k];
-                let (t1, c1) = pts[k + 1];
-                let u = if (t1 - t0).abs() > 1e-12 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
-                Color(c0.0 + u * (c1.0 - c0.0), c0.1 + u * (c1.1 - c0.1), c0.2 + u * (c1.2 - c0.2))
-            })
-            .collect();
-    }
-    spec.palette.colors(spec.palette_reversed)
-}
-
-/// Quantize a continuous 255-entry colour table into `n` discrete evenly sampled bands (matching
-/// ROOT's `SetNumberContours(n)` and Matplotlib's `BoundaryNorm`).
-fn quantize_colors(colors: &[Color], n: usize) -> Vec<Color> {
-    let n = n.max(2);
-    let last = (colors.len() - 1) as f64;
-    (0..n)
-        .map(|k| {
-            let idx = ((k as f64 / (n - 1) as f64) * last).round() as usize;
-            colors[idx.min(colors.len() - 1)]
-        })
-        .collect()
-}
-
-/// Map a cell value `z` to a discrete colour index in `0..colors.len()`.
-#[allow(clippy::too_many_arguments)]
-fn color_index_for(
-    z: f64,
-    zmin: f64,
-    zmax: f64,
-    log_z: bool,
-    log_lo: f64,
-    log_hi: f64,
-    z_levels: Option<&[f64]>,
-    colors_len: usize,
-) -> usize {
-    if let Some(lv) = z_levels {
-        // BoundaryNorm: N intervals between lv[0]..lv[N]
-        let n_int = lv.len().saturating_sub(1).max(1);
-        let bin = if z <= lv[0] {
-            0
-        } else if z >= lv[n_int] {
-            n_int - 1
-        } else {
-            lv.partition_point(|&e| e <= z).saturating_sub(1).min(n_int - 1)
-        };
-        let frac = if n_int > 1 { bin as f64 / (n_int - 1) as f64 } else { 0.0 };
-        return ((frac * (colors_len - 1) as f64).round() as usize).min(colors_len - 1);
-    }
-    let t = if log_z {
-        ((z.clamp(zmin, zmax).log10() - log_lo) / (log_hi - log_lo)).clamp(0.0, 1.0)
-    } else {
-        ((z.clamp(zmin, zmax) - zmin) / (zmax - zmin)).clamp(0.0, 1.0)
-    };
-    ((t * (colors_len - 1) as f64).round() as usize).min(colors_len - 1)
 }
 
 /// Draw shaded 2D bands / multi-ring polygons matching `above_overlays`.
@@ -1438,86 +1016,9 @@ fn draw_contour_level(
     }
 }
 
-fn rects_overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
-    a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1
-}
-
-/// Score a candidate legend box rectangle `(bx0, by0, bx1, by1)` against overlays, bands,
-/// annotations, inside-frame headers, and occupied heatmap cells (lower = cleaner corner).
-#[allow(clippy::too_many_arguments)]
-fn score_legend_corner(
-    bx: (f64, f64, f64, f64),
-    f: &Frame,
-    pad_rect: &PadRect,
-    pad: &crate::render::Pad,
-    spec: &Hist2dSpec,
-    header_box: Option<(f64, f64, f64, f64)>,
-) -> f64 {
-    let mut score = 0.0;
-    // 1. Inside-frame experiment header / extra_lines collision
-    if let Some(hb) = header_box {
-        if rects_overlap(bx, hb) {
-            score += 500.0;
-        }
-    }
-    // 2. Annotation text collision (sample along rotated centerline so 45° labels don't over-penalize corners)
-    let pad_box = (bx.0 - 6.0, bx.1 - 6.0, bx.2 + 6.0, bx.3 + 6.0);
-    for ann in &spec.meta.annotations {
-        let Some((px, py)) = ann.pixel_pos(f, pad_rect) else {
-            continue;
-        };
-        let sz = Latex::new(&ann.text, 0.0, 0.0, ann.size, spec.meta.theme.font, ann.align).size(pad);
-        let rad = ann.resolved_angle(f).to_radians();
-        let (dx, dy) = (rad.cos(), -rad.sin()); // CCW angle in canvas y-down coords
-        let h_align = ann.align / 10;
-        let (t0, t1) = match h_align {
-            1 => (0.0, sz.width),
-            3 => (-sz.width, 0.0),
-            _ => (-0.5 * sz.width, 0.5 * sz.width),
-        };
-        let a = (px + t0 * dx, py + t0 * dy);
-        let b = (px + t1 * dx, py + t1 * dy);
-        if crate::render::pad::clip(a, b, pad_box).is_some() {
-            score += 120.0;
-        }
-    }
-    // 3. Overlay curves & points (exact Liang-Barsky segment-box intersection!)
-    let in_box = |px: f64, py: f64| px >= pad_box.0 && px <= pad_box.2 && py >= pad_box.1 && py <= pad_box.3;
-    let score_polyline = |pts: &[(f64, f64)]| -> f64 {
-        let mut s = 0.0;
-        let mut prev: Option<(f64, f64)> = None;
-        for &(x, y) in pts {
-            if (f.logx && x <= 0.0) || (f.logy && y <= 0.0) {
-                prev = None;
-                continue;
-            }
-            let cur = (f.px(f.ux(x)), f.py(f.uy(y)));
-            if in_box(cur.0, cur.1) {
-                s += 22.0;
-            }
-            if let Some(p) = prev {
-                if let Some((c0, c1)) = crate::render::pad::clip(p, cur, pad_box) {
-                    let seg_len = (c1.0 - c0.0).hypot(c1.1 - c0.1);
-                    s += 30.0 + 0.5 * seg_len;
-                }
-            }
-            prev = Some(cur);
-        }
-        s
-    };
-    for ov in &spec.overlays {
-        let pts: Vec<(f64, f64)> = ov.x.iter().copied().zip(ov.y.iter().copied()).collect();
-        score += score_polyline(&pts);
-    }
-    for band in &spec.bands {
-        for ring in &band.rings {
-            score += 0.5 * score_polyline(ring);
-        }
-        if let Some(ref ctr) = band.center {
-            score += score_polyline(ctr);
-        }
-    }
-    // 4. Occupied heatmap cells (prefer white/masked corners when available)
+/// Score occupied heatmap cells under a candidate legend rectangle `(bx0, by0, bx1, by1)`
+/// so auto-corner legend placement prefers white/masked corners when curves and annotations tie.
+fn score_occupied_cells(bx: (f64, f64, f64, f64), f: &Frame, spec: &Hist2dSpec) -> f64 {
     let (nx, ny) = (spec.x_edges.len() - 1, spec.y_edges.len() - 1);
     let step_x = (nx / 40).max(1);
     let step_y = (ny / 40).max(1);
@@ -1548,10 +1049,7 @@ fn score_legend_corner(
             }
         }
     }
-    if tested > 0 {
-        score += 18.0 * (occupied as f64 / tested as f64);
-    }
-    score
+    if tested > 0 { 18.0 * (occupied as f64 / tested as f64) } else { 0.0 }
 }
 
 /// Render a generic 2D histogram (`colz` heatmap or proportional `box` plot) with optional
@@ -1601,7 +1099,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
         }
     };
 
-    let base_colors = resolve_palette_colors(spec);
+    let base_colors = resolve_palette_colors(spec.palette, spec.palette_reversed, &spec.custom_palette);
     let discrete_n = spec
         .z_levels
         .as_ref()
@@ -1784,8 +1282,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
                         }
                     };
                     if spec.show_values {
-                        let lum = 0.2126 * cell_col.0 + 0.7152 * cell_col.1 + 0.0722 * cell_col.2;
-                        let txt_col = if lum < 0.46 { Color::WHITE } else { Color::BLACK };
+                        let txt_col = if luminance(cell_col) < 0.46 { Color::WHITE } else { Color::BLACK };
                         let txt = format_cell_value(z, &spec.value_format);
                         Latex::new(&txt, pix(0.5 * (x0 + x1)), pix(0.5 * (y0 + y1)), cell_font_size, theme.font, 22)
                             .color(txt_col)
@@ -1837,12 +1334,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
 
     // Clipped overlay polylines & clipped markers
     let draw_marker_pt = |c: &mut Canvas, m: i32, px: f64, py: f64, ov: &Hist2dOverlay| {
-        marker::draw(c, m, px, py, ov.marker_size, ov.color);
-        if let Some(edge_col) = ov.marker_edge_color {
-            if let Some(open) = marker::open_counterpart(m) {
-                marker::draw(c, open, px, py, ov.marker_size, edge_col);
-            }
-        }
+        draw_marker_with_edge(c, m, px, py, ov.marker_size, ov.color, ov.marker_edge_color);
     };
 
     for ov in &spec.overlays {
@@ -1954,62 +1446,58 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
     };
 
     if !leg_items.is_empty() && spec.legend_pos != LegendPos::None {
-        let leg_style = LegendBoxStyle::from_meta(&spec.meta);
-        let (lw, lh) = rich_legend_box_size(&leg_items, &pad, spec.legend_size, leg_style);
-        let has_inside_header = theme.label_loc.is_inside()
-            && (!spec.meta.cms_label.is_empty() || !spec.meta.lumi_label.is_empty() || !spec.meta.extra_lines.is_empty())
-            || (!theme.label_loc.is_inside() && !spec.meta.extra_lines.is_empty());
-        let header_box = if has_inside_header {
-            if theme.label_loc.is_inside_right() {
-                Some((f.x1 - 280.0, f.top + 8.0, f.x1 - 12.0, header_bot + 4.0))
-            } else {
-                Some((f.x0 + 12.0, f.top + 8.0, f.x0 + 280.0, header_bot + 4.0))
+        let mut obs = LegendObstacles::default();
+        if spec.legend_pos == LegendPos::Auto {
+            let map_pts = |xs: &[f64], ys: &[f64]| -> Vec<(f64, f64)> {
+                xs.iter()
+                    .copied()
+                    .zip(ys.iter().copied())
+                    .map(|(x, y)| {
+                        if (f.logx && x <= 0.0) || (f.logy && y <= 0.0) {
+                            (f64::NAN, f64::NAN)
+                        } else {
+                            (f.px(f.ux(x)), f.py(f.uy(y)))
+                        }
+                    })
+                    .collect()
+            };
+            let map_pairs = |pts: &[(f64, f64)]| -> Vec<(f64, f64)> {
+                pts.iter()
+                    .map(|&(x, y)| {
+                        if (f.logx && x <= 0.0) || (f.logy && y <= 0.0) {
+                            (f64::NAN, f64::NAN)
+                        } else {
+                            (f.px(f.ux(x)), f.py(f.uy(y)))
+                        }
+                    })
+                    .collect()
+            };
+            for ov in &spec.overlays {
+                obs.push_polyline(map_pts(&ov.x, &ov.y), 1.0);
             }
-        } else {
-            None
-        };
-        let top_left_y = if has_inside_header && !theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
-        let top_right_y = if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
-
-        let chosen = match spec.legend_pos {
-            LegendPos::Auto => {
-                let candidates = [
-                    (LegendPos::TopRight, (f.x1 - 18.0 - lw, top_right_y, f.x1 - 18.0, top_right_y + lh)),
-                    (LegendPos::TopLeft, (f.x0 + 18.0, top_left_y, f.x0 + 18.0 + lw, top_left_y + lh)),
-                    (LegendPos::BottomRight, (f.x1 - 18.0 - lw, f.bottom - 18.0 - lh, f.x1 - 18.0, f.bottom - 18.0)),
-                    (LegendPos::BottomLeft, (f.x0 + 18.0, f.bottom - 18.0 - lh, f.x0 + 18.0 + lw, f.bottom - 18.0)),
-                ];
-                let mut best = LegendPos::TopRight;
-                let mut best_score = f64::INFINITY;
-                for (pos, rect) in candidates {
-                    let sc = score_legend_corner(rect, &f, &pad_rect, &pad, spec, header_box);
-                    if sc < best_score - 1e-6 {
-                        best_score = sc;
-                        best = pos;
-                    }
+            for band in &spec.bands {
+                for ring in &band.rings {
+                    obs.push_polyline(map_pairs(ring), 0.5);
                 }
-                best
+                if let Some(ref ctr) = band.center {
+                    obs.push_polyline(map_pairs(ctr), 1.0);
+                }
             }
-            other => other,
-        };
-
-        match chosen {
-            LegendPos::TopRight => {
-                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, top_right_y, true, spec.legend_size, leg_style);
-            }
-            LegendPos::TopLeft => {
-                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, top_left_y, false, spec.legend_size, leg_style);
-            }
-            LegendPos::BottomRight => {
-                let ly = (f.bottom - 18.0 - lh).max(f.top + 16.0);
-                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, ly, true, spec.legend_size, leg_style);
-            }
-            LegendPos::BottomLeft => {
-                let ly = (f.bottom - 18.0 - lh).max(f.top + 16.0);
-                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, ly, false, spec.legend_size, leg_style);
-            }
-            LegendPos::Auto | LegendPos::None => {}
         }
+        place_legend_with_scorer(
+            &mut c,
+            &pad,
+            &pad_rect,
+            &f,
+            &spec.meta,
+            header_bot,
+            spec.legend_pos,
+            &leg_items,
+            spec.legend_size,
+            18.0,
+            &obs,
+            |rect| score_occupied_cells(rect, &f, spec),
+        );
     }
 
     // Colour bar

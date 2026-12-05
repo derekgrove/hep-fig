@@ -13,7 +13,10 @@ use crate::render::marker;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
-use super::{dotted_grid, parse_color, LineStyle, Meta, TitleAlign};
+use super::{
+    dotted_grid, draw_annotations, draw_marker_with_edge, draw_ref_lines, parse_marker, resolve_color, LineStyle, Meta,
+    TitleAlign,
+};
 
 pub const SCHEMA: &str = r##"{
   "command": "hep-fig forest <spec.json> --out <file>",
@@ -28,14 +31,19 @@ pub const SCHEMA: &str = r##"{
       "syst_lo": "number (optional)", "syst_hi": "number (optional)",
       "tot": "number (optional) — symmetric total uncertainty",
       "tot_lo": "number (optional)", "tot_hi": "number (optional)",
-      "color": "#RRGGBB (optional)",
-      "marker": "integer ROOT marker style (default: 20)",
+      "color": "#RRGGBB, named colour, or C0..C9 (optional)",
+      "marker": "circle (o) | square (s) | diamond (d) | ... | ROOT code (default: 20, or 21 for bold)",
+      "marker_edge_color": "colour (optional contrasting outline around markers)",
+      "clip_markers": "bool (optional override of top-level clip_markers)",
       "bold": "bool (default: false) — highlight summary/combined row",
       "divider_above": "bool (default: false) — draw horizontal divider above this row"
     }],
     "ref_value": "number (optional) — vertical theory/SM reference value",
     "ref_err": "number (optional) — symmetric uncertainty band around ref_value",
     "ref_label": "string (optional) — legend label for the reference line/band",
+    "clip_markers": "bool (default: true)",
+    "vlines": "[number | {x, label, color, style, width}]", "hlines": "[number | {y, label, color, style, width}]",
+    "annotations": "[{text, x, y, coords, angle, angle_data, slope, color, size, align, clip, bg_color, bg_alpha}]",
     "show_values": "bool (default: true) — print numeric values on the right",
     "precision": "integer (default: 2) — decimal places in right-hand column",
     "unit": "string (optional) — unit suffix for right-hand values",
@@ -54,6 +62,8 @@ pub struct ForestEntry {
     pub tot_hi: f64,
     pub color: Color,
     pub marker: i32,
+    pub marker_edge_color: Option<Color>,
+    pub clip_markers: Option<bool>,
     pub bold: bool,
     pub divider_above: bool,
 }
@@ -73,6 +83,8 @@ pub struct ForestSpec {
 impl ForestSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let meta = Meta::from_json(&v, "Measured value", "", false);
+        let theme = meta.theme;
         let arr = v.get("entries").and_then(Value::as_array).ok_or("missing array \"entries\"")?;
         if arr.is_empty() {
             return Err("\"entries\" cannot be empty".into());
@@ -109,11 +121,30 @@ impl ForestSpec {
             let color = item
                 .get("color")
                 .and_then(Value::as_str)
-                .map(|s| parse_color(Some(s), i))
+                .and_then(|s| resolve_color(s, Some(theme)))
                 .unwrap_or(default_col);
-            let marker = item.get("marker").and_then(Value::as_i64).unwrap_or(if bold { 21 } else { 20 }) as i32;
+            let def_m = if bold { 21 } else { 20 };
+            let marker = parse_marker(item.get("marker"), Some(def_m)).unwrap_or(def_m);
+            let marker_edge_color = item
+                .get("marker_edge_color")
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)));
+            let clip_markers = item.get("clip_markers").and_then(Value::as_bool);
             let divider_above = item.get("divider_above").and_then(Value::as_bool).unwrap_or(false);
-            entries.push(ForestEntry { label, value, stat_lo, stat_hi, tot_lo, tot_hi, color, marker, bold, divider_above });
+            entries.push(ForestEntry {
+                label,
+                value,
+                stat_lo,
+                stat_hi,
+                tot_lo,
+                tot_hi,
+                color,
+                marker,
+                marker_edge_color,
+                clip_markers,
+                bold,
+                divider_above,
+            });
         }
         let ref_value = v.get("ref_value").and_then(Value::as_f64);
         let ref_err = v.get("ref_err").and_then(Value::as_f64).map(f64::abs);
@@ -121,7 +152,6 @@ impl ForestSpec {
         let show_values = v.get("show_values").and_then(Value::as_bool).unwrap_or(true);
         let precision = v.get("precision").and_then(Value::as_u64).unwrap_or(2) as usize;
         let unit = v.get("unit").and_then(Value::as_str).unwrap_or("").to_string();
-        let meta = Meta::from_json(&v, "Measured value", "", false);
         Ok(ForestSpec { meta, entries, ref_value, ref_err, ref_label, show_values, precision, unit })
     }
 
@@ -145,13 +175,13 @@ fn format_value(e: &ForestEntry, prec: usize, unit: &str) -> String {
 /// Render a horizontal measurement summary / forest plot.
 pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     let n = spec.entries.len();
-    let w = 960.0;
+    let w = spec.meta.width.unwrap_or(960.0);
     let row_h = 46.0;
     let key_band = 42.0;
     let top_px = 58.0;
     let bot_px = 86.0;
     let frame_h = key_band + n as f64 * row_h;
-    let h = (top_px + frame_h + bot_px).max(400.0);
+    let h = spec.meta.height.unwrap_or((top_px + frame_h + bot_px).max(400.0));
     let pt = 566.929_133_858_267_7 / w;
     let mut c = Canvas::new(w, h, pt);
     c.set_page((w * pt).ceil(), (h * pt).ceil());
@@ -204,7 +234,12 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
 
     // Clip vertical reference band & points inside the data region (below key_band)
     let data_top = f.top + key_band;
+    let data_frame = crate::render::pad::Frame { top: data_top, ..f };
+    let mut unclipped_markers: Vec<(i32, f64, f64, f64, Color, Option<Color>)> = Vec::new();
+    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
     c.begin_clip(f.x0, data_top, f.x1 - f.x0, f.bottom - data_top);
+
+    draw_ref_lines(&mut c, &pad, &data_frame, &spec.meta.vlines, &spec.meta.hlines, theme);
 
     // Optional reference prediction vertical band + line
     let ref_col = Color::hex("#3D9350").unwrap();
@@ -255,8 +290,15 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
         }
 
         // Point marker
-        marker::draw(&mut c, e.marker, x_val, cy, if e.bold { 1.45 } else { 1.3 }, e.color);
+        let msz = if e.bold { 1.45 } else { 1.3 };
+        let cm = e.clip_markers.unwrap_or(spec.meta.clip_markers);
+        if cm {
+            draw_marker_with_edge(&mut c, e.marker, x_val, cy, msz, e.color, e.marker_edge_color);
+        } else if e.value >= xmin - eps_x && e.value <= xmax + eps_x {
+            unclipped_markers.push((e.marker, x_val, cy, msz, e.color, e.marker_edge_color));
+        }
     }
+    draw_annotations(&mut c, &pad, &pad_rect, &data_frame, &spec.meta.annotations, theme.font, true);
     c.end_clip();
 
     // Horizontal legend strip inside top of frame (guaranteed zero overlap with points)
@@ -301,6 +343,10 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
         c.line(x, f.top, x, f.top + len * 0.65, &black);
     }
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
+    for (m, x_val, cy, msz, col, edge) in unclipped_markers {
+        draw_marker_with_edge(&mut c, m, x_val, cy, msz, col, edge);
+    }
+    draw_annotations(&mut c, &pad, &pad_rect, &data_frame, &spec.meta.annotations, theme.font, false);
 
     // Left-hand row labels (auto-fitted into left margin)
     let left_avail = (f.x0 - 24.0).max(80.0);
@@ -387,5 +433,22 @@ mod tests {
         let spec = ForestSpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN") && svg.contains("Combined") && svg.contains("SM prediction"));
+    }
+
+    #[test]
+    fn supports_named_markers_outlines_vlines_and_annotations() {
+        let json = r#"{
+            "x_title": "Signal strength #mu",
+            "clip_markers": false,
+            "vlines": [{"x": 1.0, "label": "SM", "color": "seagreen"}],
+            "annotations": [{"text": "Run 2 + Run 3", "x": 0.85, "y": 0.88, "coords": "axes"}],
+            "entries": [
+                {"label": "Channel A", "value": 1.08, "stat": 0.14, "syst": 0.10, "marker": "diamond", "marker_edge_color": "white"},
+                {"label": "Combined", "value": 1.02, "stat": 0.10, "syst": 0.07, "bold": true, "marker": "square"}
+            ]
+        }"#;
+        let spec = ForestSpec::from_json(json).unwrap();
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN") && svg.contains("Run 2 + Run 3"));
     }
 }

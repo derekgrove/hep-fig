@@ -1,0 +1,420 @@
+//! Shared continuous colourmaps, discrete quantization (`n_levels` / `z_levels`), custom stop
+//! interpolation, and rasterization mode shared across 2D plot types (`hist2d`, `matrix`, `limits`).
+
+use serde_json::Value;
+
+use crate::render::palette;
+use crate::render::zaxis::{gradient, viridis};
+use crate::render::Color;
+
+use super::{resolve_color, Theme};
+
+/// Rasterization policy for dense 2D heatmap cell layers inside SVG/PDF outputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RasterMode {
+    /// Rasterize automatically when cell count exceeds the threshold (`> 2500` cells).
+    #[default]
+    Auto,
+    /// Always embed heatmap cells as a lossless compressed PNG image layer.
+    Always,
+    /// Keep every cell as pure vector rectangles (with horizontal RLE merging where applicable).
+    Never,
+}
+
+impl RasterMode {
+    /// Parse `"auto" | "true" | "always" | "on" | "false" | "never" | "off" | "vector"`.
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "true" | "always" | "on" | "yes" | "1" => Some(Self::Always),
+            "false" | "never" | "off" | "no" | "0" | "vector" => Some(Self::Never),
+            _ => None,
+        }
+    }
+
+    /// Parse from a JSON value (`bool` or `string`), defaulting to [`RasterMode::Auto`].
+    pub fn from_json(v: Option<&Value>) -> Self {
+        match v {
+            Some(Value::Bool(true)) => Self::Always,
+            Some(Value::Bool(false)) => Self::Never,
+            Some(Value::String(s)) => Self::parse_str(s).unwrap_or(Self::Auto),
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Built-in 2D continuous colourmaps (all 19 reversible via a `_r` suffix).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedPalette {
+    Viridis,
+    Bird,
+    Plasma,
+    Inferno,
+    Magma,
+    Cividis,
+    Turbo,
+    Coolwarm,
+    RdBu,
+    YlGnBu,
+    YlOrRd,
+    PuBu,
+    PuBuGn,
+    BuPu,
+    Spectral,
+    Blues,
+    Reds,
+    Greens,
+    Greys,
+}
+
+impl NamedPalette {
+    /// Canonical lowercase names of all 19 built-in colourmaps (append `_r` to reverse any).
+    pub const ALL_NAMES: &'static [&'static str] = &[
+        "viridis", "bird", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "rdbu", "ylgnbu", "ylorrd",
+        "pubu", "pubugn", "bupu", "spectral", "blues", "reds", "greens", "greys",
+    ];
+
+    /// Strictly parse a palette name (with optional `_r` suffix), returning `None` if unknown.
+    pub fn parse_strict(raw: &str) -> Option<(Self, bool)> {
+        let norm = raw.trim().to_ascii_lowercase();
+        let (base, rev) = match norm.strip_suffix("_r") {
+            Some(b) => (b, true),
+            None => (norm.as_str(), false),
+        };
+        let pal = match base {
+            "viridis" | "kviridis" => Self::Viridis,
+            "bird" | "kbird" => Self::Bird,
+            "plasma" => Self::Plasma,
+            "inferno" => Self::Inferno,
+            "magma" => Self::Magma,
+            "cividis" => Self::Cividis,
+            "turbo" => Self::Turbo,
+            "coolwarm" => Self::Coolwarm,
+            "rdbu" => Self::RdBu,
+            "ylgnbu" => Self::YlGnBu,
+            "ylorrd" => Self::YlOrRd,
+            "pubu" => Self::PuBu,
+            "pubugn" => Self::PuBuGn,
+            "bupu" => Self::BuPu,
+            "spectral" => Self::Spectral,
+            "blues" | "blue" => Self::Blues,
+            "reds" | "red" => Self::Reds,
+            "greens" | "green" => Self::Greens,
+            "greys" | "grays" | "grey" | "gray" => Self::Greys,
+            _ => return None,
+        };
+        Some((pal, rev))
+    }
+
+    /// Parse an optional palette name (with optional `_r` suffix), falling back to `(default, false)`.
+    pub fn parse(s: Option<&str>, default: Self) -> (Self, bool) {
+        s.and_then(Self::parse_strict).unwrap_or((default, false))
+    }
+
+    /// Whether this palette is a symmetric diverging colourmap (centered at 0 by default).
+    pub fn is_diverging(self) -> bool {
+        matches!(self, Self::RdBu | Self::Coolwarm | Self::Spectral)
+    }
+
+    /// Whether low/background values in this palette are light (used for contrasting grid/contour defaults).
+    pub fn is_light_background(self, reversed: bool) -> bool {
+        if reversed {
+            matches!(self, Self::Viridis | Self::Bird | Self::Plasma | Self::Inferno | Self::Magma | Self::Cividis)
+        } else {
+            matches!(
+                self,
+                Self::Blues
+                    | Self::Reds
+                    | Self::Greens
+                    | Self::Greys
+                    | Self::Coolwarm
+                    | Self::RdBu
+                    | Self::YlGnBu
+                    | Self::YlOrRd
+                    | Self::PuBu
+                    | Self::PuBuGn
+                    | Self::BuPu
+                    | Self::Spectral
+            )
+        }
+    }
+
+    /// Build the 255-entry colour lookup table for this palette.
+    pub fn colors(self, reversed: bool) -> Vec<Color> {
+        let mut cols = match self {
+            Self::Viridis => viridis(),
+            Self::Bird => (0..palette::NCOLORS).map(palette::bird).collect(),
+            Self::Plasma => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[0.050, 0.494, 0.798, 0.973, 0.940],
+                &[0.030, 0.012, 0.280, 0.584, 0.975],
+                &[0.528, 0.658, 0.470, 0.251, 0.131],
+                255,
+            ),
+            Self::Inferno => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[0.001, 0.341, 0.735, 0.978, 0.988],
+                &[0.000, 0.062, 0.216, 0.553, 0.998],
+                &[0.014, 0.429, 0.330, 0.038, 0.645],
+                255,
+            ),
+            Self::Magma => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[0.001, 0.316, 0.716, 0.988, 0.987],
+                &[0.000, 0.071, 0.215, 0.553, 0.991],
+                &[0.014, 0.485, 0.475, 0.391, 0.750],
+                255,
+            ),
+            Self::Cividis => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[0.000, 0.256, 0.489, 0.742, 0.996],
+                &[0.135, 0.305, 0.486, 0.684, 0.916],
+                &[0.305, 0.423, 0.471, 0.423, 0.219],
+                255,
+            ),
+            Self::Turbo => gradient(
+                &[0.0, 0.20, 0.40, 0.60, 0.80, 1.0],
+                &[0.190, 0.253, 0.160, 0.633, 0.968, 0.480],
+                &[0.072, 0.588, 0.858, 0.988, 0.471, 0.016],
+                &[0.232, 0.973, 0.616, 0.235, 0.114, 0.011],
+                255,
+            ),
+            Self::Coolwarm => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[0.230, 0.553, 0.865, 0.958, 0.706],
+                &[0.299, 0.688, 0.865, 0.602, 0.016],
+                &[0.754, 0.995, 0.865, 0.482, 0.150],
+                255,
+            ),
+            Self::RdBu => gradient(
+                &[0.0, 0.25, 0.5, 0.75, 1.0],
+                &[0.129, 0.404, 0.985, 0.937, 0.698],
+                &[0.400, 0.663, 0.985, 0.541, 0.094],
+                &[0.675, 0.812, 0.985, 0.384, 0.169],
+                255,
+            ),
+            Self::YlGnBu => gradient(
+                &[0.0, 0.125, 0.25, 0.375, 0.50, 0.625, 0.75, 0.875, 1.0],
+                &[1.000, 0.929, 0.780, 0.498, 0.255, 0.114, 0.133, 0.145, 0.031],
+                &[1.000, 0.973, 0.914, 0.804, 0.714, 0.569, 0.369, 0.204, 0.114],
+                &[0.851, 0.694, 0.706, 0.733, 0.769, 0.753, 0.659, 0.580, 0.345],
+                255,
+            ),
+            Self::YlOrRd => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[1.000, 0.996, 0.992, 0.890, 0.502],
+                &[1.000, 0.851, 0.553, 0.102, 0.000],
+                &[0.800, 0.463, 0.235, 0.110, 0.149],
+                255,
+            ),
+            Self::PuBu => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[1.000, 0.816, 0.455, 0.020, 0.008],
+                &[0.969, 0.820, 0.663, 0.439, 0.220],
+                &[0.984, 0.902, 0.812, 0.690, 0.345],
+                255,
+            ),
+            Self::PuBuGn => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[1.000, 0.816, 0.404, 0.008, 0.004],
+                &[0.969, 0.820, 0.663, 0.506, 0.275],
+                &[0.984, 0.902, 0.812, 0.541, 0.212],
+                255,
+            ),
+            Self::BuPu => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[0.969, 0.749, 0.549, 0.533, 0.302],
+                &[0.988, 0.827, 0.588, 0.255, 0.000],
+                &[0.992, 0.902, 0.776, 0.616, 0.294],
+                255,
+            ),
+            Self::Spectral => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[0.620, 0.957, 1.000, 0.400, 0.369],
+                &[0.004, 0.427, 1.000, 0.761, 0.310],
+                &[0.259, 0.263, 0.749, 0.647, 0.635],
+                255,
+            ),
+            Self::Blues => gradient(
+                &[0.0, 0.35, 0.70, 1.0],
+                &[0.969, 0.620, 0.192, 0.031],
+                &[0.984, 0.792, 0.510, 0.188],
+                &[1.000, 0.882, 0.741, 0.420],
+                255,
+            ),
+            Self::Reds => gradient(
+                &[0.0, 0.35, 0.70, 1.0],
+                &[1.000, 0.988, 0.871, 0.404],
+                &[0.961, 0.682, 0.176, 0.000],
+                &[0.941, 0.569, 0.149, 0.051],
+                255,
+            ),
+            Self::Greens => gradient(
+                &[0.0, 0.35, 0.70, 1.0],
+                &[0.969, 0.631, 0.192, 0.000],
+                &[0.988, 0.851, 0.639, 0.267],
+                &[0.961, 0.608, 0.329, 0.106],
+                255,
+            ),
+            Self::Greys => gradient(
+                &[0.0, 0.50, 1.0],
+                &[0.97, 0.52, 0.05],
+                &[0.97, 0.52, 0.05],
+                &[0.97, 0.52, 0.05],
+                255,
+            ),
+        };
+        if reversed {
+            cols.reverse();
+        }
+        cols
+    }
+}
+
+/// Parse optional custom colourmap stops from either `"palette_stops": [[t, color], ...]`
+/// or `"palette": [color1, color2, ...]`.
+pub fn parse_custom_palette(v: &Value, theme: Theme) -> Result<Vec<(f64, Color)>, String> {
+    if let Some(arr) = v.get("palette_stops").and_then(Value::as_array) {
+        if arr.len() < 2 {
+            return Err("\"palette_stops\" requires at least 2 [stop, color] entries".into());
+        }
+        let mut out = Vec::with_capacity(arr.len());
+        for (i, item) in arr.iter().enumerate() {
+            let pair = item.as_array().ok_or_else(|| format!("palette_stops[{i}] must be [stop, color]"))?;
+            let t = pair.first().and_then(Value::as_f64).ok_or_else(|| format!("palette_stops[{i}][0] is not a number"))?;
+            let cstr =
+                pair.get(1).and_then(Value::as_str).ok_or_else(|| format!("palette_stops[{i}][1] is not a string"))?;
+            let col = resolve_color(cstr, Some(theme))
+                .ok_or_else(|| format!("palette_stops[{i}]: unknown colour '{cstr}'"))?;
+            out.push((t.clamp(0.0, 1.0), col));
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return Ok(out);
+    }
+    if let Some(arr) = v.get("palette").and_then(Value::as_array) {
+        if arr.len() < 2 {
+            return Err("custom \"palette\" array requires at least 2 colours".into());
+        }
+        let n = arr.len();
+        let mut out = Vec::with_capacity(n);
+        for (i, item) in arr.iter().enumerate() {
+            let cstr = item.as_str().ok_or_else(|| format!("palette[{i}] must be a colour string"))?;
+            let col = resolve_color(cstr, Some(theme)).ok_or_else(|| format!("palette[{i}]: unknown colour '{cstr}'"))?;
+            out.push((i as f64 / (n - 1) as f64, col));
+        }
+        return Ok(out);
+    }
+    Ok(Vec::new())
+}
+
+/// Build the 255-entry colour lookup table from `custom_stops` (if non-empty) or built-in `palette`.
+pub fn resolve_palette_colors(palette: NamedPalette, reversed: bool, custom_stops: &[(f64, Color)]) -> Vec<Color> {
+    if !custom_stops.is_empty() {
+        let mut pts = custom_stops.to_vec();
+        if pts[0].0 > 0.0 {
+            pts.insert(0, (0.0, pts[0].1));
+        }
+        if pts.last().unwrap().0 < 1.0 {
+            pts.push((1.0, pts.last().unwrap().1));
+        }
+        let n = 255usize;
+        return (0..n)
+            .map(|i| {
+                let t = i as f64 / (n - 1) as f64;
+                let mut k = 0usize;
+                while k + 1 < pts.len() - 1 && pts[k + 1].0 <= t {
+                    k += 1;
+                }
+                let (t0, c0) = pts[k];
+                let (t1, c1) = pts[k + 1];
+                let u = if (t1 - t0).abs() > 1e-12 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
+                Color(c0.0 + u * (c1.0 - c0.0), c0.1 + u * (c1.1 - c0.1), c0.2 + u * (c1.2 - c0.2))
+            })
+            .collect();
+    }
+    palette.colors(reversed)
+}
+
+/// Quantize a continuous 255-entry colour table into `n` discrete evenly sampled bands (matching
+/// ROOT's `SetNumberContours(n)` and Matplotlib's `BoundaryNorm`).
+pub fn quantize_colors(colors: &[Color], n: usize) -> Vec<Color> {
+    let n = n.max(2);
+    let last = (colors.len() - 1) as f64;
+    (0..n)
+        .map(|k| {
+            let idx = ((k as f64 / (n - 1) as f64) * last).round() as usize;
+            colors[idx.min(colors.len() - 1)]
+        })
+        .collect()
+}
+
+/// Map a cell value `z` to a discrete colour index in `0..colors_len`.
+#[allow(clippy::too_many_arguments)]
+pub fn color_index_for(
+    z: f64,
+    zmin: f64,
+    zmax: f64,
+    log_z: bool,
+    log_lo: f64,
+    log_hi: f64,
+    z_levels: Option<&[f64]>,
+    colors_len: usize,
+) -> usize {
+    if let Some(lv) = z_levels {
+        let n_int = lv.len().saturating_sub(1).max(1);
+        let bin = if z <= lv[0] {
+            0
+        } else if z >= lv[n_int] {
+            n_int - 1
+        } else {
+            lv.partition_point(|&e| e <= z).saturating_sub(1).min(n_int - 1)
+        };
+        let frac = if n_int > 1 { bin as f64 / (n_int - 1) as f64 } else { 0.0 };
+        return ((frac * (colors_len - 1) as f64).round() as usize).min(colors_len - 1);
+    }
+    let t = if log_z {
+        ((z.clamp(zmin, zmax).log10() - log_lo) / (log_hi - log_lo)).clamp(0.0, 1.0)
+    } else {
+        ((z.clamp(zmin, zmax) - zmin) / (zmax - zmin)).clamp(0.0, 1.0)
+    };
+    ((t * (colors_len - 1) as f64).round() as usize).min(colors_len - 1)
+}
+
+/// Relative perceived luminance in `[0, 1]` for automatic black-vs-white cell text contrast.
+pub fn luminance(c: Color) -> f64 {
+    0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_named_palettes_resolve_and_reverse() {
+        for &name in NamedPalette::ALL_NAMES {
+            let (p, rev) = NamedPalette::parse_strict(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert!(!rev);
+            let (pr, rev2) = NamedPalette::parse_strict(&format!("{name}_r")).unwrap();
+            assert_eq!(p, pr);
+            assert!(rev2);
+            let fwd = p.colors(false);
+            let bwd = p.colors(true);
+            assert_eq!(fwd.len(), bwd.len());
+            assert_eq!(fwd[0], *bwd.last().unwrap());
+        }
+        assert!(NamedPalette::parse_strict("not_a_palette").is_none());
+    }
+
+    #[test]
+    fn custom_stops_and_quantization_work() {
+        let v = serde_json::json!({ "palette_stops": [[0.0, "#000000"], [1.0, "#ffffff"]] });
+        let stops = parse_custom_palette(&v, Theme::for_experiment(super::super::Experiment::None, None, None, None, None)).unwrap();
+        let cols = resolve_palette_colors(NamedPalette::Viridis, false, &stops);
+        assert_eq!(cols.len(), 255);
+        assert!(cols[0].0 < 1e-6 && (cols[254].0 - 1.0).abs() < 1e-6);
+        let q = quantize_colors(&cols, 5);
+        assert_eq!(q.len(), 5);
+        assert!((q[2].0 - 0.5).abs() < 0.01);
+        assert_eq!(color_index_for(0.5, 0.0, 1.0, false, 0.0, 0.0, Some(&[0.0, 0.2, 0.6, 1.0]), 3), 1);
+    }
+}

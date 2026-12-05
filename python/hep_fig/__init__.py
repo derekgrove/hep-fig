@@ -416,6 +416,9 @@ def limits(
     status: str | None = None,
     exp_label: str | None = None,
     lumi_label: str | None = None,
+    palette: str | None = None,
+    n_levels: int | None = None,
+    rasterize: str | bool | None = None,
     style: str | None = None,
     out: PathLike | None = None,
     format: str | None = None,
@@ -433,6 +436,11 @@ def limits(
     _append_opt(args, "--status", status)
     _append_opt(args, "--exp-label", exp_label)
     _append_opt(args, "--lumi-label", lumi_label)
+    _append_opt(args, "--palette", palette)
+    _append_opt(args, "--n-levels", n_levels)
+    if rasterize is not None:
+        r_val = "true" if rasterize is True else ("false" if rasterize is False else str(rasterize))
+        _append_opt(args, "--rasterize", r_val)
     _append_opt(args, "--style", style)
     _append_opt(args, "--out", out)
     _append_opt(args, "--format", format)

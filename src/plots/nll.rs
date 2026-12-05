@@ -13,8 +13,8 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex};
 
 use super::{
-    draw_axes_with_grid, draw_header_above, draw_legend_box, json_f64_vec, parse_color, redraw_frame_ticks,
-    LegendItem, LineStyle, Meta, H, PT, W,
+    draw_annotations, draw_axes_with_grid, draw_header_above, draw_ref_lines, json_f64_vec, place_legend,
+    redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r#"{
@@ -24,11 +24,15 @@ pub const SCHEMA: &str = r#"{
       "label": "string — legend label",
       "x": "number[] — parameter scan values",
       "y": "number[] — -2 Delta ln L values",
-      "color": "string (optional hex, e.g. #000000)",
+      "color": "string (optional hex, named colour, or C0..C9)",
       "style": "solid | dashed | dotted | dashdot (optional)"
     }],
     "show_cl_lines": "bool (default true: horizontal lines at 1.0 and 3.84)",
     "best_fit_label": "string (optional TLatex annotation, e.g. #hat{#mu} = 1.04^{+0.18}_{-0.16})",
+    "vlines": "[number | {x, label, color, style, width}]", "hlines": "[number | {y, label, color, style, width}]",
+    "annotations": "[{text, x, y, coords, angle, angle_data, slope, color, size, align, clip, bg_color, bg_alpha}]",
+    "legend_pos": "top-center (default) | auto | top-right | top-left | bottom-right | bottom-left | none",
+    "legend_frame": "bool (optional)", "legend_alpha": "number 0..1", "legend_bg": "colour", "legend_size": "number",
     "x_title": "string", "y_title": "string", "cms_label": "string", "lumi_label": "string",
     "x_range": "[min, max]", "y_range": "[min, max]"
   }
@@ -49,11 +53,14 @@ pub struct NllSpec {
     pub curves: Vec<NllCurve>,
     pub show_cl_lines: bool,
     pub best_fit_label: Option<String>,
+    pub legend_pos: LegendPos,
 }
 
 impl NllSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let meta = Meta::from_json(&v, "#mu", "#minus2 #Delta ln L", false);
+        let theme = meta.theme;
         let arr = v.get("curves").and_then(Value::as_array).ok_or("missing \"curves\" array")?;
         if arr.is_empty() {
             return Err("\"curves\" must contain at least one curve".into());
@@ -70,15 +77,15 @@ impl NllSpec {
             let color = if i == 0 && item.get("color").is_none() {
                 Color::BLACK
             } else {
-                parse_color(item.get("color").and_then(Value::as_str), i.saturating_sub(1))
+                theme.parse_color(item.get("color").and_then(Value::as_str), i.saturating_sub(1))
             };
             let style = LineStyle::parse(item.get("style").and_then(Value::as_str), default_styles[i % default_styles.len()]);
             curves.push(NllCurve { label, x, y, color, style });
         }
         let show_cl_lines = v.get("show_cl_lines").and_then(Value::as_bool).unwrap_or(true);
         let best_fit_label = v.get("best_fit_label").and_then(Value::as_str).map(String::from);
-        let meta = Meta::from_json(&v, "#mu", "#minus2 #Delta ln L", false);
-        Ok(NllSpec { meta, curves, show_cl_lines, best_fit_label })
+        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopCenter);
+        Ok(NllSpec { meta, curves, show_cl_lines, best_fit_label, legend_pos })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -107,15 +114,26 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
         (0.0, hi)
     });
 
-    let mut c = Canvas::new(W, H, PT);
-    c.set_page((W * PT).ceil(), (H * PT).ceil());
-    let pad_rect = PadRect::canvas(W, H);
+    let w = spec.meta.width.unwrap_or(W);
+    let h = spec.meta.height.unwrap_or(H);
+    let pt = 566.929_133_858_267_7 / w;
+    let mut c = Canvas::new(w, h, pt);
+    c.set_page((w * pt).ceil(), (h * pt).ceil());
+    let pad_rect = PadRect::canvas(w, h);
     let pad = pad_rect.text();
     let f = pad_rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
 
     let theme = spec.meta.theme;
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
     draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
+
+    let mut obstacles = LegendObstacles::with_prefer(&[
+        LegendPos::TopCenter,
+        LegendPos::TopRight,
+        LegendPos::TopLeft,
+        LegendPos::BottomRight,
+        LegendPos::BottomLeft,
+    ]);
 
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
     if spec.show_cl_lines {
@@ -130,6 +148,7 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
             }
         }
     }
+    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
 
     for curve in &spec.curves {
         let mut order: Vec<usize> = (0..curve.x.len()).collect();
@@ -137,33 +156,47 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
         let pts: Vec<(f64, f64)> = order.iter().map(|&i| (f.px(curve.x[i]), f.py(curve.y[i]))).collect();
         let s = curve.style.stroke(&c, curve.color, 2.8);
         c.polyline(&pts, &s);
+        obstacles.push_polyline(pts, 1.0);
     }
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
     c.end_clip();
 
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
     draw_header_above(&mut c, &pad, &f, &spec.meta, 0.042);
 
-    let items: Vec<LegendItem> = spec
+    let items: Vec<RichLegendItem> = spec
         .curves
         .iter()
-        .map(|cv| LegendItem {
+        .map(|cv| RichLegendItem {
             label: cv.label.clone(),
             fill: None,
+            band_lines: None,
             line: Some((cv.color, 2.6, cv.style)),
             marker: None,
+            marker_edge: None,
         })
         .collect();
-    // Place legend centered near the top (above the U-shaped parabola minimum!)
-    let cx = 0.5 * (f.x0 + f.x1);
-    let est_w = items
-        .iter()
-        .map(|it| Latex::new(&it.label, 0.0, 0.0, 0.033, theme.font, 12).size(&pad).width)
-        .fold(0.0f64, f64::max)
-        + 68.0;
-    draw_legend_box(&mut c, &pad, &items, cx - 0.5 * est_w, f.top + 16.0, false, 0.033, theme);
+    let placed = place_legend(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta,
+        f.top,
+        spec.legend_pos,
+        &items,
+        0.033,
+        16.0,
+        &obstacles,
+    );
 
     if let Some(bf) = &spec.best_fit_label {
-        let y_bf = f.top + 16.0 + 18.0 + items.len() as f64 * (0.033 * pad.height * 1.48).max(24.0) + 22.0;
+        let cx = 0.5 * (f.x0 + f.x1);
+        let y_bf = match placed {
+            Some((LegendPos::TopCenter, rect)) => rect.3 + 22.0,
+            _ => f.top + 30.0,
+        };
         Latex::new(bf, pix(cx), pix(y_bf), 0.038, theme.font, 22).draw(&mut c, &pad);
     }
     Ok(c)
@@ -186,5 +219,21 @@ mod tests {
         let spec = NllSpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN") && svg.contains("68% CL") && svg.contains("95% CL"));
+    }
+
+    #[test]
+    fn supports_auto_legend_annotations_and_ref_lines() {
+        let json = r##"{
+            "legend_pos": "auto",
+            "legend_alpha": 0.8,
+            "vlines": [{"x": 1.0, "label": "SM", "color": "seagreen"}],
+            "annotations": [{"text": "Global min", "x": 1.0, "y": 0.6, "color": "crimson"}],
+            "curves": [
+                {"label": "Total", "x": [0.6, 0.8, 1.0, 1.2, 1.4], "y": [6.4, 1.9, 0.0, 1.1, 4.8]}
+            ]
+        }"##;
+        let spec = NllSpec::from_json(json).unwrap();
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN") && svg.contains("Global min") && svg.contains("SM"));
     }
 }

@@ -12,14 +12,13 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::render::axis::{format_g, pixel as pix};
-use crate::render::marker;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_hatch_rect, draw_meta_header, draw_ref_lines, draw_rich_legend_box,
-    json_f64_vec, json_opt_f64_vec, parse_marker, redraw_frame_ticks, resolve_color, rich_legend_box_size, HatchStyle,
-    LegendBoxStyle, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
+    draw_annotations, draw_axes_with_grid, draw_hatch_rect, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
+    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, HatchStyle,
+    LegendObstacles, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -50,7 +49,9 @@ pub const SCHEMA: &str = r##"{
       "style": "solid (-) | dashed (--) | dotted (:) | dashdot (-.) | longdash | dashdotdot | loosely_dashed | densely_dotted | none",
       "line_width": "number (default: 2.2)",
       "marker": "circle (o) | square (s) | triangle (^) | triangle_down (v) | diamond (d) | star (*) | cross (x) | plus (+) | open_circle | open_square | open_triangle | open_diamond | none | ROOT code",
-      "marker_size": "number (default: 1.0)",
+      "marker_size": "number (default: 1.05)",
+      "marker_edge_color": "colour (optional contrasting outline around filled markers)",
+      "clip_markers": "bool (optional override of top-level clip_markers)",
       "bar_width": "number 0.1..1.0 (default: 0.82; used when draw='bar')",
       "error_style": "bars | band | hatch | none (auto: bars for points, band for step/stepfilled)",
       "x_err": "bool (default: true for points/errorbar) — draw horizontal half-bin error bars"
@@ -59,9 +60,13 @@ pub const SCHEMA: &str = r##"{
     "normalize": "false (default) | true / unit | density | width | peak",
     "cumulative": "false (default) | true / forward | reverse",
     "stats_box": "bool (default: false) — show ROOT-style Entries / Mean / Std Dev summary box",
+    "clip_markers": "bool (default: true) — set false to keep frame-boundary markers unclipped",
     "vlines": "[number | {x, label, color, style, width}] — vertical reference/cut lines",
     "hlines": "[number | {y, label, color, style, width}] — horizontal reference lines",
-    "legend_pos": "top-right (default) | top-left | bottom-right | bottom-left | none",
+    "annotations": "[{text, x, y, coords, angle, angle_data, slope, color, size, align, clip, bg_color, bg_alpha}]",
+    "legend_pos": "top-right (default) | auto | top-left | bottom-right | bottom-left | top-center | none",
+    "legend_frame": "bool (optional)", "legend_alpha": "number 0..1", "legend_bg": "colour", "legend_size": "number",
+    "legend_entries": "[{label, fill, fill_alpha, band_lines, line, style, line_width, marker, marker_size, marker_edge_color}]",
     "x_title": "string", "y_title": "string", "title": "string",
     "log_x": "bool (or x_scale: 'linear'|'log')", "log_y": "bool (or y_scale: 'linear'|'log')",
     "x_range": "[min, max]", "y_range": "[min, max]",
@@ -193,6 +198,8 @@ pub struct HistSeries {
     pub line_width: f64,
     pub marker: Option<i32>,
     pub marker_size: f64,
+    pub marker_edge_color: Option<Color>,
+    pub clip_markers: Option<bool>,
     pub bar_width: f64,
     pub error_style: ErrorStyle,
     pub x_err: bool,
@@ -583,6 +590,12 @@ impl HistSpec {
                 .and_then(Value::as_f64)
                 .unwrap_or(1.05)
                 .clamp(0.2, 4.0);
+            let marker_edge_color = item
+                .get("marker_edge_color")
+                .or_else(|| if items.len() == 1 { v.get("marker_edge_color") } else { None })
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)));
+            let clip_markers = item.get("clip_markers").and_then(Value::as_bool);
             let bar_width = item
                 .get("bar_width")
                 .or_else(|| if items.len() == 1 { v.get("bar_width") } else { None })
@@ -623,6 +636,8 @@ impl HistSpec {
                 line_width,
                 marker,
                 marker_size,
+                marker_edge_color,
+                clip_markers,
                 bar_width,
                 error_style,
                 x_err,
@@ -930,36 +945,48 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
     // Reference lines behind or alongside data
     draw_ref_lines(&mut c, &pad, &f, &spec.vlines, &spec.hlines, theme);
 
+    let mut obstacles = LegendObstacles::default();
+    let mut unclipped_markers: Vec<(i32, f64, f64, f64, Color, Option<Color>)> = Vec::new();
+    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
+    let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
+    let in_frame_data = |x: f64, y: f64| x >= xmin - eps_x && x <= xmax + eps_x && y >= ymin - eps_y && y <= ymax + eps_y;
+
     for (idx, s) in spec.series.iter().enumerate() {
         let base = &bases[idx];
         let top = &tops[idx];
         let (_, elo, ehi) = &transformed[idx];
         let n = top.len();
+        let cm = s.clip_markers.unwrap_or(spec.meta.clip_markers);
 
         // 1. Filled regions & hatches (Step, StepFilled, Bar)
         match s.draw {
             DrawMode::Step | DrawMode::StepFilled => {
                 let alpha = s.fill_alpha.unwrap_or(0.0);
-                if alpha > 0.0 || !s.hatch.is_none() {
-                    for i in 0..n {
-                        if f.logx && s.edges[i + 1] <= 0.0 {
-                            continue;
-                        }
-                        let y_bot = base[i].max(clamp_y_lo);
-                        let y_top = top[i].max(clamp_y_lo);
-                        if y_top <= y_bot {
-                            continue;
-                        }
-                        let x0 = map_x(s.edges[i], &f);
-                        let x1 = map_x(s.edges[i + 1], &f);
-                        let py0 = map_y(y_top, &f);
-                        let py1 = map_y(y_bot, &f);
+                let is_filled = alpha > 0.0 || !s.hatch.is_none();
+                for i in 0..n {
+                    if f.logx && s.edges[i + 1] <= 0.0 {
+                        continue;
+                    }
+                    let y_bot = base[i].max(clamp_y_lo);
+                    let y_top = top[i].max(clamp_y_lo);
+                    if y_top <= y_bot {
+                        continue;
+                    }
+                    let x0 = map_x(s.edges[i], &f);
+                    let x1 = map_x(s.edges[i + 1], &f);
+                    let py0 = map_y(y_top, &f);
+                    let py1 = map_y(y_bot, &f);
+                    if is_filled {
                         if alpha > 0.0 {
                             c.root_box(x0, py0, x1, py1, s.fill_color, alpha);
                         }
                         if !s.hatch.is_none() {
                             draw_hatch_rect(&mut c, x0, py0, x1, py1, s.color, s.hatch, 9.0, 0.75);
                         }
+                        obstacles.push_rect(x0, py0, x1, py1, 0.65);
+                    } else {
+                        // Light interior occupancy so empty sky beats sitting inside a tall hollow peak
+                        obstacles.push_rect(x0, py0, x1, py1, 0.18);
                     }
                 }
             }
@@ -992,6 +1019,7 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                     if let Some(ref pen) = stroke {
                         c.rect(x0, py0, x1 - x0, py1 - py0, None, Some(pen));
                     }
+                    obstacles.push_rect(x0, py0, x1, py1, 0.85);
                 }
             }
             DrawMode::Line => {
@@ -1045,6 +1073,7 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                                     let pat = if s.hatch.is_none() { HatchStyle::Slash } else { s.hatch };
                                     draw_hatch_rect(&mut c, x0, py0, x1, py1, s.color, pat, 8.0, 0.75);
                                 }
+                                obstacles.push_rect(x0, py0, x1, py1, 0.7);
                             }
                         }
                     }
@@ -1082,6 +1111,7 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                     }
                     let pen = s.style.stroke(&c, s.color, s.line_width);
                     c.polyline(&pts, &pen);
+                    obstacles.push_polyline(pts, 1.0);
                 }
                 if let Some(m) = s.marker {
                     for (i, &t) in top.iter().enumerate() {
@@ -1091,13 +1121,21 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                         if f.logy && t <= 0.0 {
                             continue;
                         }
+                        let x_mid = 0.5 * (s.edges[i] + s.edges[i + 1]);
                         let xm = 0.5 * (map_x(s.edges[i], &f) + map_x(s.edges[i + 1], &f));
-                        marker::draw(&mut c, m, xm, map_y(t, &f), s.marker_size, s.color);
+                        let ym = map_y(t, &f);
+                        obstacles.push_point(xm, ym, 1.0);
+                        if cm {
+                            draw_marker_with_edge(&mut c, m, xm, ym, s.marker_size, s.color, s.marker_edge_color);
+                        } else if in_frame_data(x_mid, t) {
+                            unclipped_markers.push((m, xm, ym, s.marker_size, s.color, s.marker_edge_color));
+                        }
                     }
                 }
             }
             DrawMode::Line => {
                 let mut pts = Vec::with_capacity(n);
+                let mut data_pts = Vec::with_capacity(n);
                 for (i, &t) in top.iter().enumerate() {
                     if f.logx && s.edges[i + 1] <= 0.0 {
                         continue;
@@ -1105,16 +1143,25 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                     if f.logy && t <= 0.0 {
                         continue;
                     }
+                    let x_mid = 0.5 * (s.edges[i] + s.edges[i + 1]);
                     let xm = 0.5 * (map_x(s.edges[i], &f) + map_x(s.edges[i + 1], &f));
-                    pts.push((xm, map_y(t, &f)));
+                    let ym = map_y(t, &f);
+                    pts.push((xm, ym));
+                    data_pts.push((x_mid, t, xm, ym));
                 }
                 if !s.style.is_none() {
                     let pen = s.style.stroke(&c, s.color, s.line_width);
                     c.polyline(&pts, &pen);
                 }
+                obstacles.push_polyline(pts, 1.0);
                 if let Some(m) = s.marker {
-                    for &(xm, ym) in &pts {
-                        marker::draw(&mut c, m, xm, ym, s.marker_size, s.color);
+                    for &(x_mid, t, xm, ym) in &data_pts {
+                        obstacles.push_point(xm, ym, 1.0);
+                        if cm {
+                            draw_marker_with_edge(&mut c, m, xm, ym, s.marker_size, s.color, s.marker_edge_color);
+                        } else if in_frame_data(x_mid, t) {
+                            unclipped_markers.push((m, xm, ym, s.marker_size, s.color, s.marker_edge_color));
+                        }
                     }
                 }
             }
@@ -1129,11 +1176,13 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                     if f.logy && t <= 0.0 {
                         continue;
                     }
+                    let x_mid = 0.5 * (s.edges[i] + s.edges[i + 1]);
                     let x0 = map_x(s.edges[i], &f);
                     let x1 = map_x(s.edges[i + 1], &f);
                     let xm = 0.5 * (x0 + x1);
                     let ym = map_y(t, &f);
                     pts.push((xm, ym));
+                    obstacles.push_point(xm, ym, 1.0);
                     if s.x_err {
                         c.line(x0, ym, x1, ym, &ep);
                     }
@@ -1142,13 +1191,19 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                             let y_dn = map_y((t - el[i]).max(clamp_y_lo), &f);
                             let y_up = map_y((t + eh[i]).max(clamp_y_lo), &f);
                             c.line(xm, y_dn, xm, y_up, &ep);
+                            obstacles.push_segment((xm, y_dn), (xm, y_up), 0.7);
                         }
                     }
-                    marker::draw(&mut c, m_style, xm, ym, s.marker_size, s.color);
+                    if cm {
+                        draw_marker_with_edge(&mut c, m_style, xm, ym, s.marker_size, s.color, s.marker_edge_color);
+                    } else if in_frame_data(x_mid, t) {
+                        unclipped_markers.push((m_style, xm, ym, s.marker_size, s.color, s.marker_edge_color));
+                    }
                 }
                 if !s.style.is_none() && pts.len() >= 2 {
                     let pen = s.style.stroke(&c, s.color, s.line_width);
                     c.polyline(&pts, &pen);
+                    obstacles.push_polyline(pts, 1.0);
                 }
             }
             DrawMode::Bar => {}
@@ -1169,6 +1224,7 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
                     let y_dn = map_y((t - el[i]).max(clamp_y_lo), &f);
                     let y_up = map_y((t + eh[i]).max(clamp_y_lo), &f);
                     c.line(xm, y_dn, xm, y_up, &ep);
+                    obstacles.push_segment((xm, y_dn), (xm, y_up), 0.6);
                 }
             }
         }
@@ -1177,6 +1233,9 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
     draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
+    for (m, xm, ym, msz, col, edge) in unclipped_markers {
+        draw_marker_with_edge(&mut c, m, xm, ym, msz, col, edge);
+    }
     draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
@@ -1202,34 +1261,32 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
         });
         let line = (!s.style.is_none()).then_some((s.color, s.line_width, s.style));
         let marker = s.marker.map(|m| (m, s.marker_size.min(1.1), s.color));
-        leg_items.push(RichLegendItem { label: s.label.clone(), fill, band_lines: None, line, marker, marker_edge: None });
+        leg_items.push(RichLegendItem {
+            label: s.label.clone(),
+            fill,
+            band_lines: None,
+            line,
+            marker,
+            marker_edge: s.marker_edge_color,
+        });
     }
-    let mut top_right_used_bottom = f.top + 16.0;
-    if !leg_items.is_empty() && spec.legend_pos != LegendPos::None {
-        let leg_size = 0.031;
-        let leg_style = LegendBoxStyle::from_meta(&spec.meta);
-        let (_, lh) = rich_legend_box_size(&leg_items, &pad, leg_size, leg_style);
-        match spec.legend_pos {
-            LegendPos::TopRight | LegendPos::Auto => {
-                let ly = if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
-                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, ly, true, leg_size, leg_style);
-                top_right_used_bottom = ly + lh + 10.0;
-            }
-            LegendPos::TopLeft => {
-                let ly = if theme.label_loc.is_inside_left() { header_bot + 6.0 } else { f.top + 16.0 };
-                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, ly, false, leg_size, leg_style);
-            }
-            LegendPos::BottomRight => {
-                let ly = (f.bottom - 18.0 - lh).max(f.top + 16.0);
-                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, ly, true, leg_size, leg_style);
-            }
-            LegendPos::BottomLeft => {
-                let ly = (f.bottom - 18.0 - lh).max(f.top + 16.0);
-                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, ly, false, leg_size, leg_style);
-            }
-            LegendPos::None => {}
-        }
-    }
+    let placed = place_legend(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta,
+        header_bot,
+        spec.legend_pos,
+        &leg_items,
+        0.031,
+        18.0,
+        &obstacles,
+    );
+    let top_right_used_bottom = match placed {
+        Some((LegendPos::TopRight, rect)) => rect.3 + 10.0,
+        _ => if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 },
+    };
 
     if spec.stats_box {
         draw_stats_box(&mut c, &pad, spec.series[0].stats, f.x1 - 18.0, top_right_used_bottom, theme.font);
@@ -1310,5 +1367,40 @@ mod tests {
         let spec = HistSpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN") && svg.contains("Bkg 1") && svg.contains("Bkg 2"));
+    }
+
+    #[test]
+    fn auto_legend_dodges_right_peak_and_supports_unclipped_outlined_markers_and_annotations() {
+        let json = r##"{
+            "experiment": "none",
+            "edges": [0, 1, 2, 3, 4, 5],
+            "y_range": [0.0, 100.0],
+            "legend_pos": "auto",
+            "legend_alpha": 0.85,
+            "legend_bg": "#f8f9fa",
+            "clip_markers": false,
+            "annotations": [
+                {"text": "Peak region", "x": 4.2, "y": 95.0, "angle": -15.0, "color": "crimson"}
+            ],
+            "histograms": [
+                {"label": "Right-skewed", "values": [2, 3, 5, 85, 100], "draw": "stepfilled", "color": "steelblue", "fill_alpha": 0.45},
+                {"label": "Boundary pts", "values": [0, 5, 10, 90, 100], "draw": "points", "color": "crimson", "marker": "diamond", "marker_edge_color": "white"}
+            ]
+        }"##;
+        let spec = HistSpec::from_json(json).unwrap();
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN"));
+        assert!(svg.contains("Peak region"));
+        assert!(svg.contains("Right-skewed") && svg.contains("Boundary pts"));
+        // Verify auto-legend landed on the clean left side (x < 450) away from the tall right-side peak
+        let tag_pos = svg.find("Right-skewed").unwrap();
+        let snippet = &svg[tag_pos.saturating_sub(140)..tag_pos];
+        let x_val: f64 = snippet
+            .rsplit("x=\"")
+            .next()
+            .and_then(|s| s.split('"').next())
+            .and_then(|s| s.parse().ok())
+            .unwrap();
+        assert!(x_val < 450.0, "expected auto-legend on left away from right peak, got x={x_val}");
     }
 }

@@ -9,13 +9,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::render::marker;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Stroke};
 
 use super::{
-    draw_axes_with_grid, draw_legend_box, draw_meta_header, json_f64_vec, json_opt_f64_vec, redraw_frame_ticks,
-    LegendItem, LineStyle, Meta, H, PT, W,
+    draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines, json_f64_vec,
+    json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, LegendObstacles, LegendPos,
+    LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -30,21 +30,28 @@ pub const SCHEMA: &str = r##"{
       "syst": "number[] (optional) — symmetric systematic uncertainties (drawn as boxes)",
       "syst_lo": "number[] (optional)", "syst_hi": "number[] (optional)",
       "box_width": "number (optional) — systematic box width in x units (auto if omitted)",
-      "color": "#RRGGBB (optional)",
-      "marker": "integer ROOT marker style (default: 20, 21, 22, 24, ...)"
+      "color": "#RRGGBB, named colour, or C0..C9 (optional)",
+      "marker": "circle (o) | square (s) | triangle (^) | ... | ROOT code (default: 20, 21, 22, 24, ...)",
+      "marker_size": "number (default: 1.25)",
+      "marker_edge_color": "colour (optional contrasting outline around filled markers)",
+      "clip_markers": "bool (optional override of top-level clip_markers)"
     }],
     "theory": [{
       "label": "string — theory curve legend label",
       "x": "number[]", "y": "number[]",
       "err_lo": "number[] (optional)", "err_hi": "number[] (optional)",
-      "color": "#RRGGBB (optional)",
+      "color": "#RRGGBB, named colour, or C0..C9 (optional)",
       "style": "solid | dashed | dotted | dashdot (default: solid)",
       "fill_alpha": "number 0..1 (default: 0.22)"
     }],
     "ref_line": "number (optional) — horizontal guide line (e.g. 1.0 for R_{AA})",
     "norm_err": "number (optional) — global normalization uncertainty box pinned at ref_line",
     "norm_label": "string (optional) — legend entry for global normalization box",
-    "legend_pos": "top-right | bottom-right | top-left | bottom-left (default: bottom-right)",
+    "clip_markers": "bool (default: true) — set false to keep frame-boundary markers unclipped",
+    "vlines": "[number | {x, label, color, style, width}]", "hlines": "[number | {y, label, color, style, width}]",
+    "annotations": "[{text, x, y, coords, angle, angle_data, slope, color, size, align, clip, bg_color, bg_alpha}]",
+    "legend_pos": "bottom-right (default) | auto | top-right | top-left | bottom-left | top-center | none",
+    "legend_frame": "bool (optional)", "legend_alpha": "number 0..1", "legend_bg": "colour", "legend_size": "number",
     "experiment": "cms | atlas | lhcb | alice | dune | none",
     "status": "string (e.g. Preliminary, Performance, Simulation)",
     "label_loc": "0..5 or above | top-left | top-right | atlas",
@@ -68,6 +75,9 @@ pub struct SpectrumSeries {
     pub box_width: Option<f64>,
     pub color: Color,
     pub marker: i32,
+    pub marker_size: f64,
+    pub marker_edge_color: Option<Color>,
+    pub clip_markers: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,7 +100,7 @@ pub struct SpectrumSpec {
     pub ref_line: Option<f64>,
     pub norm_err: Option<f64>,
     pub norm_label: String,
-    pub legend_pos: String,
+    pub legend_pos: LegendPos,
 }
 
 impl SpectrumSpec {
@@ -123,8 +133,29 @@ impl SpectrumSpec {
             }
             let box_width = item.get("box_width").and_then(Value::as_f64).filter(|&w| w > 0.0);
             let color = theme.parse_color(item.get("color").and_then(Value::as_str), i);
-            let marker = item.get("marker").and_then(Value::as_i64).unwrap_or(MARKERS[i % MARKERS.len()] as i64) as i32;
-            series.push(SpectrumSeries { label, x, y, stat_lo, stat_hi, syst_lo, syst_hi, box_width, color, marker });
+            let marker = parse_marker(item.get("marker"), Some(MARKERS[i % MARKERS.len()]))
+                .unwrap_or(MARKERS[i % MARKERS.len()]);
+            let marker_size = item.get("marker_size").and_then(Value::as_f64).unwrap_or(1.25).clamp(0.2, 4.0);
+            let marker_edge_color = item
+                .get("marker_edge_color")
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)));
+            let clip_markers = item.get("clip_markers").and_then(Value::as_bool);
+            series.push(SpectrumSeries {
+                label,
+                x,
+                y,
+                stat_lo,
+                stat_hi,
+                syst_lo,
+                syst_hi,
+                box_width,
+                color,
+                marker,
+                marker_size,
+                marker_edge_color,
+                clip_markers,
+            });
         }
 
         let mut theory = Vec::new();
@@ -154,7 +185,7 @@ impl SpectrumSpec {
             .unwrap_or_else(|| {
                 norm_err.map(|e| format!("Global norm. (#pm {:.1}%)", e * 100.0)).unwrap_or_default()
             });
-        let legend_pos = v.get("legend_pos").and_then(Value::as_str).unwrap_or("bottom-right").to_ascii_lowercase();
+        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::BottomRight);
         Ok(SpectrumSpec { meta, series, theory, ref_line, norm_err, norm_label, legend_pos })
     }
 
@@ -166,9 +197,12 @@ impl SpectrumSpec {
 
 /// Render a spectrum / R_AA figure with stat bars, syst boxes, and optional theory/norm bands.
 pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
-    let mut c = Canvas::new(W, H, PT);
-    c.set_page((W * PT).ceil(), (H * PT).ceil());
-    let pad_rect = PadRect::canvas(W, H);
+    let w = spec.meta.width.unwrap_or(W);
+    let h = spec.meta.height.unwrap_or(H);
+    let pt = 566.929_133_858_267_7 / w;
+    let mut c = Canvas::new(w, h, pt);
+    c.set_page((w * pt).ceil(), (h * pt).ceil());
+    let pad_rect = PadRect::canvas(w, h);
     let pad = pad_rect.text();
     let theme = spec.meta.theme;
 
@@ -220,7 +254,18 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
     draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
 
     let clamp_lo = if f.logy { f.ymin * 0.5 } else { f.ymin };
+    let mut obstacles = LegendObstacles::with_prefer(&[
+        LegendPos::BottomRight,
+        LegendPos::TopRight,
+        LegendPos::TopLeft,
+        LegendPos::BottomLeft,
+    ]);
+    let mut unclipped_markers: Vec<(i32, f64, f64, f64, Color, Option<Color>)> = Vec::new();
+    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
+    let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
+
+    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
 
     // 1. Optional horizontal reference line + global normalization uncertainty box
     let norm_col = Color(0.65, 0.65, 0.65);
@@ -230,23 +275,12 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
         c.line(f.x0, ry, f.x1, ry, &rpen);
         if let Some(ne) = spec.norm_err {
             let bw = 18.0;
-            c.root_box(
-                f.x1 - bw - 6.0,
-                f.py(f.uy(rl + ne)),
-                f.x1 - 6.0,
-                f.py(f.uy((rl - ne).max(clamp_lo))),
-                norm_col,
-                0.55,
-            );
+            let yt = f.py(f.uy(rl + ne));
+            let yb = f.py(f.uy((rl - ne).max(clamp_lo)));
+            c.root_box(f.x1 - bw - 6.0, yt, f.x1 - 6.0, yb, norm_col, 0.55);
             let outline = Stroke::solid(Color(0.35, 0.35, 0.35), 1.0 * c.line_unit());
-            c.rect(
-                f.x1 - bw - 6.0,
-                f.py(f.uy(rl + ne)),
-                bw,
-                f.py(f.uy((rl - ne).max(clamp_lo))) - f.py(f.uy(rl + ne)),
-                None,
-                Some(&outline),
-            );
+            c.rect(f.x1 - bw - 6.0, yt, bw, (yb - yt).abs(), None, Some(&outline));
+            obstacles.push_rect(f.x1 - bw - 6.0, yt, f.x1 - 6.0, yb, 0.9);
         }
     }
 
@@ -261,11 +295,19 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
                 poly.push((f.px(f.ux(x)), f.py(f.uy((y - lo).max(clamp_lo)))));
             }
             c.fill_alpha(&poly, th.color, th.fill_alpha);
+            for i in 0..th.x.len().saturating_sub(1) {
+                let x0 = f.px(f.ux(th.x[i]));
+                let x1 = f.px(f.ux(th.x[i + 1]));
+                let yt = f.py(f.uy((th.y[i] + ehi[i]).max(clamp_lo))).min(f.py(f.uy((th.y[i + 1] + ehi[i + 1]).max(clamp_lo))));
+                let yb = f.py(f.uy((th.y[i] - elo[i]).max(clamp_lo))).max(f.py(f.uy((th.y[i + 1] - elo[i + 1]).max(clamp_lo))));
+                obstacles.push_rect(x0, yt, x1, yb, 0.5);
+            }
         }
         let pts: Vec<(f64, f64)> =
             th.x.iter().zip(&th.y).map(|(&x, &y)| (f.px(f.ux(x)), f.py(f.uy(y.max(clamp_lo))))).collect();
         let pen = th.style.stroke(&c, th.color, 2.3);
         c.polyline(&pts, &pen);
+        obstacles.push_polyline(pts, 0.9);
     }
 
     // 3. Systematic uncertainty boxes (behind stat bars & markers)
@@ -277,73 +319,85 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
             }
             let cx = f.px(f.ux(s.x[i]));
             let half_px = match s.box_width {
-                Some(w) if !f.logx => 0.5 * w / (f.xmax - f.xmin) * (f.x1 - f.x0),
+                Some(bw) if !f.logx => 0.5 * bw / (f.xmax - f.xmin) * (f.x1 - f.x0),
                 _ => 6.5,
             };
             let y_top = f.py(f.uy((s.y[i] + s.syst_hi[i]).max(clamp_lo)));
             let y_bot = f.py(f.uy((s.y[i] - s.syst_lo[i]).max(clamp_lo)));
             c.root_box(cx - half_px, y_top, cx + half_px, y_bot, s.color, 0.16);
             c.rect(cx - half_px, y_top, 2.0 * half_px, (y_bot - y_top).abs(), None, Some(&box_outline));
+            obstacles.push_rect(cx - half_px, y_top, cx + half_px, y_bot, 0.8);
         }
     }
 
     // 4. Statistical error bars + markers
     for s in &spec.series {
         let pen = Stroke::solid(s.color, 1.9 * c.line_unit());
+        let cm = s.clip_markers.unwrap_or(spec.meta.clip_markers);
         for i in 0..s.x.len() {
             let cx = f.px(f.ux(s.x[i]));
             let cy = f.py(f.uy(s.y[i].max(clamp_lo)));
             let y_top = f.py(f.uy((s.y[i] + s.stat_hi[i]).max(clamp_lo)));
             let y_bot = f.py(f.uy((s.y[i] - s.stat_lo[i]).max(clamp_lo)));
             c.line(cx, y_bot, cx, y_top, &pen);
-            marker::draw(&mut c, s.marker, cx, cy, 1.25, s.color);
+            obstacles.push_segment((cx, y_bot), (cx, y_top), 0.7);
+            obstacles.push_point(cx, cy, 1.0);
+            if cm {
+                draw_marker_with_edge(&mut c, s.marker, cx, cy, s.marker_size, s.color, s.marker_edge_color);
+            } else if s.x[i] >= xmin - eps_x && s.x[i] <= xmax + eps_x && s.y[i] >= ymin - eps_y && s.y[i] <= ymax + eps_y {
+                unclipped_markers.push((s.marker, cx, cy, s.marker_size, s.color, s.marker_edge_color));
+            }
         }
     }
 
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
+    for (m, cx, cy, msz, col, edge) in unclipped_markers {
+        draw_marker_with_edge(&mut c, m, cx, cy, msz, col, edge);
+    }
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
     // Legend
-    let mut items: Vec<LegendItem> = spec
+    let mut items: Vec<RichLegendItem> = spec
         .series
         .iter()
         .map(|s| {
             let has_syst = s.syst_lo.iter().chain(&s.syst_hi).any(|&v| v > 0.0);
-            LegendItem {
+            RichLegendItem {
                 label: s.label.clone(),
                 fill: has_syst.then_some((s.color, 0.22)),
+                band_lines: None,
                 line: Some((s.color, 1.8, LineStyle::Solid)),
-                marker: Some((s.marker, 1.2, s.color)),
+                marker: Some((s.marker, s.marker_size.min(1.2), s.color)),
+                marker_edge: s.marker_edge_color,
             }
         })
         .collect();
     for th in &spec.theory {
-        items.push(LegendItem {
+        items.push(RichLegendItem {
             label: th.label.clone(),
             fill: (th.err_lo.is_some() && th.err_hi.is_some()).then_some((th.color, th.fill_alpha)),
+            band_lines: None,
             line: Some((th.color, 2.3, th.style)),
             marker: None,
+            marker_edge: None,
         });
     }
     if spec.norm_err.is_some() && !spec.norm_label.is_empty() {
-        items.push(LegendItem {
+        items.push(RichLegendItem {
             label: spec.norm_label.clone(),
             fill: Some((norm_col, 0.55)),
+            band_lines: None,
             line: None,
             marker: None,
+            marker_edge: None,
         });
     }
 
-    let est_h = 16.0 + items.len() as f64 * (0.031 * pad.height * 1.48).max(24.0);
-    let (lx, ly, right) = match spec.legend_pos.as_str() {
-        "top-left" => (f.x0 + 20.0, if theme.label_loc.is_inside_left() { header_bot + 6.0 } else { f.top + 16.0 }, false),
-        "top-right" => (f.x1 - 20.0, if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 }, true),
-        "bottom-left" => (f.x0 + 20.0, f.bottom - 18.0 - est_h, false),
-        _ => (f.x1 - 20.0, f.bottom - 18.0 - est_h, true),
-    };
-    draw_legend_box(&mut c, &pad, &items, lx, ly, right, 0.031, theme);
+    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.031, 20.0, &obstacles);
     Ok(c)
 }
 
@@ -372,5 +426,31 @@ mod tests {
         let spec = SpectrumSpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN") && svg.contains("ALICE") && svg.contains("Global norm."));
+    }
+
+    #[test]
+    fn supports_auto_legend_unclipped_outlined_markers_and_annotations() {
+        let json = r##"{
+            "experiment": "alice",
+            "x_range": [2.0, 20.0],
+            "y_range": [0.0, 1.2],
+            "clip_markers": false,
+            "legend_pos": "auto",
+            "legend_alpha": 0.8,
+            "vlines": [{"x": 10.0, "label": "High p_{T}"}],
+            "annotations": [{"text": "Suppression dip", "x": 5.0, "y": 0.35, "angle": -10.0}],
+            "series": [{
+                "label": "Central",
+                "x": [2.0, 5.0, 10.0, 20.0],
+                "y": [0.42, 0.18, 0.26, 0.45],
+                "stat": [0.02, 0.015, 0.025, 0.04],
+                "syst": [0.04, 0.025, 0.035, 0.05],
+                "marker": "square",
+                "marker_edge_color": "white"
+            }]
+        }"##;
+        let spec = SpectrumSpec::from_json(json).unwrap();
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN") && svg.contains("Suppression dip"));
     }
 }

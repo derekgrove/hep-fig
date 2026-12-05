@@ -189,10 +189,45 @@ def test_fit_framework_wrappers(tmp_path: Path) -> None:
     assert imp_out.read_bytes().startswith(b"%PDF-")
 
     lim_dir = tmp_path / "limits"
-    lim_files = hep_fig.limits(INPUTS / "limits.json", xsec=INPUTS / "xsec.csv", format="png", dpi=100, out=lim_dir)
+    lim_files = hep_fig.limits(
+        INPUTS / "limits.json",
+        xsec=INPUTS / "xsec.csv",
+        palette="ylgnbu_r",
+        n_levels=12,
+        rasterize=True,
+        format="pdf",
+        out=lim_dir,
+    )
     assert len(lim_files) == 2
     for f in lim_files:
-        assert Path(f).read_bytes().startswith(b"\x89PNG")
+        pdf_bytes = Path(f).read_bytes()
+        assert pdf_bytes.startswith(b"%PDF-")
+        assert len(pdf_bytes) < 120_000
+
+    # Verify cross-plot auto-legend, annotations, unclipped outlined markers, and matrix palettes from Python
+    h1_auto = hep_fig.hist(
+        edges=[0, 1, 2, 3, 4, 5],
+        y_range=[0.0, 100.0],
+        legend_pos="auto",
+        legend_alpha=0.82,
+        clip_markers=False,
+        annotations=[{"text": "Peak", "x": 4.2, "y": 90.0, "angle": -15.0}],
+        histograms=[
+            {"label": "Right peak", "values": [2, 4, 6, 85, 100], "draw": "stepfilled"},
+            {"label": "Points", "values": [0, 5, 12, 88, 100], "draw": "points", "marker": "diamond", "marker_edge_color": "white"},
+        ],
+    )
+    assert h1_auto.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    mat_custom = hep_fig.matrix(
+        x_labels=["A", "B", "C"],
+        values=[[0.85, 0.12, 0.03], [0.10, 0.80, 0.10], [0.02, 0.14, 0.84]],
+        palette="ylgnbu_r",
+        n_levels=10,
+        log_z=True,
+        annotations=[{"text": "Diag", "x": 1.5, "y": 1.5, "angle": -45.0}],
+    )
+    assert mat_custom.to_png(dpi=90.0).startswith(b"\x89PNG")
 
     zs_out = tmp_path / "zscore.png"
     assert hep_fig.zscore(INPUTS / "zscore.root", hist="histz", out=zs_out, dpi=100) == [str(zs_out)]

@@ -5,6 +5,7 @@
 //! library code, future Python bindings, or LLM-generated JSON specs (see [`schema`]).
 
 pub mod brazil;
+pub mod cmap;
 pub mod eff;
 pub mod forest;
 pub mod gof;
@@ -25,6 +26,7 @@ use crate::render::marker;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
+pub use cmap::{NamedPalette, RasterMode};
 pub use theme::{Experiment, LabelLoc, Theme, TitleAlign};
 
 /// Standard single-pad canvas size (pixels) and points-per-pixel (20 cm wide PDF page).
@@ -87,7 +89,7 @@ impl GridConfig {
 }
 
 /// Optional vertical or horizontal reference line (`vlines` / `hlines`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RefLine {
     pub pos: f64,
     pub label: String,
@@ -99,59 +101,72 @@ pub struct RefLine {
 }
 
 impl RefLine {
+    fn parse_one(item: &Value, axis_key: &str, theme: Theme) -> Option<Self> {
+        if let Some(pos) = item.as_f64().filter(|x| x.is_finite()) {
+            return Some(Self {
+                pos,
+                label: String::new(),
+                color: Color(0.25, 0.25, 0.25),
+                style: LineStyle::Dashed,
+                width: 1.6,
+                label_right: None,
+            });
+        }
+        let pos = item
+            .get(axis_key)
+            .or_else(|| item.get("pos"))
+            .or_else(|| item.get("value"))
+            .and_then(Value::as_f64)
+            .filter(|x| x.is_finite())?;
+        let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+        let color = item
+            .get("color")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)))
+            .unwrap_or(Color(0.25, 0.25, 0.25));
+        let style = LineStyle::parse(
+            item.get("style").or_else(|| item.get("line_style")).and_then(Value::as_str),
+            LineStyle::Dashed,
+        );
+        let width = item
+            .get("width")
+            .or_else(|| item.get("line_width"))
+            .and_then(Value::as_f64)
+            .unwrap_or(1.6)
+            .clamp(0.4, 8.0);
+        let label_right = item.get("label_pos").and_then(Value::as_str).and_then(|s| {
+            match s.trim().to_ascii_lowercase().as_str() {
+                "right" => Some(true),
+                "left" => Some(false),
+                _ => None,
+            }
+        });
+        Some(Self { pos, label, color, style, width, label_right })
+    }
+
     pub fn parse_list(v: &Value, key: &str, axis_key: &str, theme: Theme) -> Result<Vec<Self>, String> {
         let Some(arr) = v.get(key).and_then(Value::as_array) else {
             return Ok(Vec::new());
         };
         let mut out = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            if let Some(pos) = item.as_f64() {
-                out.push(Self {
-                    pos,
-                    label: String::new(),
-                    color: Color(0.25, 0.25, 0.25),
-                    style: LineStyle::Dashed,
-                    width: 1.6,
-                    label_right: None,
-                });
-                continue;
-            }
-            let pos = item
-                .get(axis_key)
-                .or_else(|| item.get("pos"))
-                .or_else(|| item.get("value"))
-                .and_then(Value::as_f64)
+            let rl = Self::parse_one(item, axis_key, theme)
                 .ok_or_else(|| format!("{key}[{i}] missing numeric \"{axis_key}\""))?;
-            let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
-            let color = item
-                .get("color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)))
-                .unwrap_or(Color(0.25, 0.25, 0.25));
-            let style = LineStyle::parse(
-                item.get("style").or_else(|| item.get("line_style")).and_then(Value::as_str),
-                LineStyle::Dashed,
-            );
-            let width = item
-                .get("width")
-                .or_else(|| item.get("line_width"))
-                .and_then(Value::as_f64)
-                .unwrap_or(1.6)
-                .clamp(0.4, 8.0);
-            let label_right = item.get("label_pos").and_then(Value::as_str).and_then(|s| {
-                match s.trim().to_ascii_lowercase().as_str() {
-                    "right" => Some(true),
-                    "left" => Some(false),
-                    _ => None,
-                }
-            });
-            out.push(Self { pos, label, color, style, width, label_right });
+            out.push(rl);
         }
         Ok(out)
     }
+
+    /// Lenient parser used by [`Meta::from_json`] so every plot supports `vlines` / `hlines`.
+    pub fn parse_list_lenient(v: &Value, key: &str, axis_key: &str, theme: Theme) -> Vec<Self> {
+        let Some(arr) = v.get(key).and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        arr.iter().filter_map(|item| Self::parse_one(item, axis_key, theme)).collect()
+    }
 }
 
-/// Legend placement corner or automatic collision-avoiding selection.
+/// Legend placement corner, top-center, or automatic collision-avoiding selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegendPos {
     Auto,
@@ -159,6 +174,7 @@ pub enum LegendPos {
     TopLeft,
     BottomRight,
     BottomLeft,
+    TopCenter,
     None,
 }
 
@@ -170,6 +186,7 @@ impl LegendPos {
             Some("top-left" | "upper-left" | "left") => Self::TopLeft,
             Some("bottom-right" | "lower-right") => Self::BottomRight,
             Some("bottom-left" | "lower-left") => Self::BottomLeft,
+            Some("top-center" | "upper-center" | "center" | "top") => Self::TopCenter,
             Some("none" | "off" | "hide") => Self::None,
             _ => default,
         }
@@ -410,6 +427,11 @@ pub struct Meta {
     pub height: Option<f64>,
     pub legend_alpha: Option<f64>,
     pub legend_bg: Option<Color>,
+    pub legend_size: Option<f64>,
+    pub legend_entries: Option<Vec<RichLegendItem>>,
+    pub clip_markers: bool,
+    pub vlines: Vec<RefLine>,
+    pub hlines: Vec<RefLine>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -471,6 +493,11 @@ impl Meta {
             v.get("height").and_then(Value::as_f64).filter(|&x| x.is_finite() && (320.0..=2000.0).contains(&x));
         let legend_alpha = v.get("legend_alpha").and_then(Value::as_f64).map(|a| a.clamp(0.0, 1.0));
         let legend_bg = v.get("legend_bg").and_then(Value::as_str).and_then(|c| resolve_color(c, Some(theme)));
+        let legend_size = v.get("legend_size").and_then(Value::as_f64).map(|s| s.clamp(0.014, 0.070));
+        let legend_entries = parse_explicit_legend_entries(v, theme);
+        let clip_markers = v.get("clip_markers").and_then(Value::as_bool).unwrap_or(true);
+        let vlines = RefLine::parse_list_lenient(v, "vlines", "x", theme);
+        let hlines = RefLine::parse_list_lenient(v, "hlines", "y", theme);
         let annotations = Annotation::parse_list(v, theme);
         Meta {
             theme,
@@ -489,6 +516,11 @@ impl Meta {
             height,
             legend_alpha,
             legend_bg,
+            legend_size,
+            legend_entries,
+            clip_markers,
+            vlines,
+            hlines,
             annotations,
         }
     }
@@ -1041,7 +1073,7 @@ pub struct LegendItem {
 
 /// Extended legend entry supporting compound 3-line expected ±1σ swatches (`band_lines` + center `line`
 /// + optional `fill`) and contrasting marker outlines (`marker_edge`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RichLegendItem {
     pub label: String,
     pub fill: Option<(Color, f64)>,
@@ -1050,6 +1082,116 @@ pub struct RichLegendItem {
     pub line: Option<(Color, f64, LineStyle)>,
     pub marker: Option<(i32, f64, Color)>,
     pub marker_edge: Option<Color>,
+}
+
+/// Draw a marker with an optional contrasting outline (`marker_edge_color`) via [`marker::open_counterpart`].
+pub fn draw_marker_with_edge(
+    c: &mut Canvas,
+    style: i32,
+    px: f64,
+    py: f64,
+    size: f64,
+    color: Color,
+    edge: Option<Color>,
+) {
+    marker::draw(c, style, px, py, size, color);
+    if let Some(edge_col) = edge {
+        if let Some(open) = marker::open_counterpart(style) {
+            marker::draw(c, open, px, py, size, edge_col);
+        }
+    }
+}
+
+/// Parse `band_lines` / `legend_band_lines` (`bool` or `{color, style, width}`) for compound legend swatches.
+pub fn parse_legend_band_lines(
+    v: Option<&Value>,
+    fallback_col: Color,
+    theme: Theme,
+) -> Option<(Color, f64, LineStyle)> {
+    let val = v?;
+    if let Some(b) = val.as_bool() {
+        return b.then_some((fallback_col, 1.5, LineStyle::Dotted));
+    }
+    if let Some(obj) = val.as_object() {
+        let col = obj
+            .get("color")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)))
+            .unwrap_or(fallback_col);
+        let style = LineStyle::parse(
+            obj.get("style").or_else(|| obj.get("line_style")).and_then(Value::as_str),
+            LineStyle::Dotted,
+        );
+        let width = obj
+            .get("width")
+            .or_else(|| obj.get("line_width"))
+            .and_then(Value::as_f64)
+            .unwrap_or(1.5)
+            .clamp(0.4, 8.0);
+        return (!style.is_none()).then_some((col, width, style));
+    }
+    None
+}
+
+/// Parse explicit `"legend_entries": [...]` overrides shared across all plots.
+pub fn parse_explicit_legend_entries(v: &Value, theme: Theme) -> Option<Vec<RichLegendItem>> {
+    let arr = v.get("legend_entries").and_then(Value::as_array)?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+        if label.is_empty() {
+            continue;
+        }
+        let base_col = item
+            .get("color")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)))
+            .unwrap_or(Color::BLACK);
+        let fill = item
+            .get("fill")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)))
+            .map(|c| {
+                let a = item.get("fill_alpha").and_then(Value::as_f64).unwrap_or(0.30).clamp(0.0, 1.0);
+                (c, a)
+            });
+        let line_style = item
+            .get("style")
+            .or_else(|| item.get("line_style"))
+            .and_then(Value::as_str)
+            .map(|s| LineStyle::parse(Some(s), LineStyle::Solid));
+        let line = if let Some(ls) = line_style {
+            let lcol = item
+                .get("line")
+                .or_else(|| item.get("line_color"))
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)))
+                .unwrap_or(base_col);
+            let lw = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
+            (!ls.is_none()).then_some((lcol, lw, ls))
+        } else if let Some(lcol) = item.get("line").and_then(Value::as_str).and_then(|s| resolve_color(s, Some(theme))) {
+            let lw = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
+            Some((lcol, lw, LineStyle::Solid))
+        } else {
+            None
+        };
+        let band_lines = parse_legend_band_lines(item.get("band_lines"), base_col, theme);
+        let marker = parse_marker(item.get("marker"), None).map(|m| {
+            let ms = item.get("marker_size").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0);
+            let mc = item
+                .get("marker_color")
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)))
+                .unwrap_or(base_col);
+            (m, ms, mc)
+        });
+        let marker_edge = item
+            .get("marker_edge_color")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)));
+        out.push(RichLegendItem { label, fill, band_lines, line, marker, marker_edge });
+    }
+    Some(out)
 }
 
 impl From<&LegendItem> for RichLegendItem {
@@ -1202,6 +1344,294 @@ pub fn draw_legend_box(
 ) {
     let rich: Vec<RichLegendItem> = items.iter().map(RichLegendItem::from).collect();
     draw_rich_legend_box(c, pad, &rich, x_anchor, y_top, right_align, text_size, LegendBoxStyle::from_theme(theme));
+}
+
+/// Geometric obstacles (in canvas pixel coordinates) used by [`place_legend`] to pick the cleanest
+/// corner when `legend_pos: "auto"`.
+#[derive(Debug, Clone)]
+pub struct LegendObstacles {
+    /// Polylines in pixel coordinates `(points, weight)` (curves, step outlines, error bars, band edges).
+    pub polylines: Vec<(Vec<(f64, f64)>, f64)>,
+    /// Occupied rectangles in pixel coordinates `(x0, y0, x1, y1, weight)` (bars, filled bins, bands, boxes).
+    pub rects: Vec<(f64, f64, f64, f64, f64)>,
+    /// Standalone points in pixel coordinates `(px, py, weight)` (markers, working points).
+    pub points: Vec<(f64, f64, f64)>,
+    /// Candidate placement order evaluated on ties when `legend_pos == LegendPos::Auto`.
+    pub prefer: Vec<LegendPos>,
+}
+
+impl Default for LegendObstacles {
+    fn default() -> Self {
+        Self {
+            polylines: Vec::new(),
+            rects: Vec::new(),
+            points: Vec::new(),
+            prefer: vec![LegendPos::TopRight, LegendPos::TopLeft, LegendPos::BottomRight, LegendPos::BottomLeft],
+        }
+    }
+}
+
+impl LegendObstacles {
+    pub fn with_prefer(prefer: &[LegendPos]) -> Self {
+        Self { prefer: prefer.to_vec(), ..Self::default() }
+    }
+
+    pub fn push_polyline(&mut self, pts: Vec<(f64, f64)>, weight: f64) {
+        if pts.len() >= 2 && weight > 0.0 {
+            self.polylines.push((pts, weight));
+        }
+    }
+
+    pub fn push_segment(&mut self, a: (f64, f64), b: (f64, f64), weight: f64) {
+        if weight > 0.0 {
+            self.polylines.push((vec![a, b], weight));
+        }
+    }
+
+    pub fn push_rect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, weight: f64) {
+        let (lx, rx) = (x0.min(x1), x0.max(x1));
+        let (ty, by) = (y0.min(y1), y0.max(y1));
+        if rx > lx && by > ty && weight > 0.0 {
+            self.rects.push((lx, ty, rx, by, weight));
+        }
+    }
+
+    pub fn push_point(&mut self, px: f64, py: f64, weight: f64) {
+        if px.is_finite() && py.is_finite() && weight > 0.0 {
+            self.points.push((px, py, weight));
+        }
+    }
+}
+
+fn rects_overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
+    a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1
+}
+
+fn rect_overlap_area(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> f64 {
+    let w = (a.2.min(b.2) - a.0.max(b.0)).max(0.0);
+    let h = (a.3.min(b.3) - a.1.max(b.1)).max(0.0);
+    w * h
+}
+
+/// Estimate the inside-frame experiment header bounding box `(x0, y0, x1, y1)` for auto-legend avoidance.
+pub fn compute_header_box(f: &Frame, meta: &Meta, header_bot: f64) -> Option<(f64, f64, f64, f64)> {
+    let theme = meta.theme;
+    let has_inside_header = theme.label_loc.is_inside()
+        && (!meta.cms_label.is_empty() || !meta.lumi_label.is_empty() || !meta.extra_lines.is_empty())
+        || (!theme.label_loc.is_inside() && !meta.extra_lines.is_empty());
+    if !has_inside_header {
+        return None;
+    }
+    if theme.label_loc.is_inside_right() {
+        Some((f.x1 - 280.0, f.top + 8.0, f.x1 - 12.0, header_bot + 4.0))
+    } else {
+        Some((f.x0 + 12.0, f.top + 8.0, f.x0 + 280.0, header_bot + 4.0))
+    }
+}
+
+/// Score a candidate legend rectangle `(bx0, by0, bx1, by1)` against inside-frame headers,
+/// rotated annotations, curves/polylines, filled regions/bars, and markers (lower = cleaner).
+#[allow(clippy::too_many_arguments)]
+pub fn score_legend_rect(
+    bx: (f64, f64, f64, f64),
+    f: &Frame,
+    pad_rect: &PadRect,
+    pad: &Pad,
+    meta: &Meta,
+    header_box: Option<(f64, f64, f64, f64)>,
+    obstacles: &LegendObstacles,
+) -> f64 {
+    let mut score = 0.0;
+    // 0. Frame overflow guard (e.g. shifted below a tall header into the bottom axis)
+    if bx.0 < f.x0 + 2.0 || bx.2 > f.x1 - 2.0 || bx.1 < f.top + 2.0 || bx.3 > f.bottom - 4.0 {
+        score += 400.0;
+    }
+    // 1. Inside-frame experiment header / extra_lines collision
+    if let Some(hb) = header_box {
+        if rects_overlap(bx, hb) {
+            score += 500.0;
+        }
+    }
+    let pad_box = (bx.0 - 6.0, bx.1 - 6.0, bx.2 + 6.0, bx.3 + 6.0);
+    let box_area = ((pad_box.2 - pad_box.0) * (pad_box.3 - pad_box.1)).max(1.0);
+    let in_box = |px: f64, py: f64| px >= pad_box.0 && px <= pad_box.2 && py >= pad_box.1 && py <= pad_box.3;
+
+    // 2. Rotated annotations (exact centerline segment clipping)
+    for ann in &meta.annotations {
+        let Some((px, py)) = ann.pixel_pos(f, pad_rect) else {
+            continue;
+        };
+        let sz = Latex::new(&ann.text, 0.0, 0.0, ann.size, meta.theme.font, ann.align).size(pad);
+        let rad = ann.resolved_angle(f).to_radians();
+        let (dx, dy) = (rad.cos(), -rad.sin());
+        let h_align = ann.align / 10;
+        let (t0, t1) = match h_align {
+            1 => (0.0, sz.width),
+            3 => (-sz.width, 0.0),
+            _ => (-0.5 * sz.width, 0.5 * sz.width),
+        };
+        let a = (px + t0 * dx, py + t0 * dy);
+        let b = (px + t1 * dx, py + t1 * dy);
+        if crate::render::pad::clip(a, b, pad_box).is_some() {
+            score += 120.0;
+        }
+    }
+
+    // 3. Polylines (exact Liang-Barsky segment-box intersection)
+    for (pts, weight) in &obstacles.polylines {
+        let mut s = 0.0;
+        let mut prev: Option<(f64, f64)> = None;
+        for &(px, py) in pts {
+            if !px.is_finite() || !py.is_finite() {
+                prev = None;
+                continue;
+            }
+            if in_box(px, py) {
+                s += 22.0;
+            }
+            if let Some(p) = prev {
+                if let Some((c0, c1)) = crate::render::pad::clip(p, (px, py), pad_box) {
+                    let seg_len = (c1.0 - c0.0).hypot(c1.1 - c0.1);
+                    s += 30.0 + 0.5 * seg_len;
+                }
+            }
+            prev = Some((px, py));
+        }
+        score += s * weight;
+    }
+
+    // 4. Standalone points (markers, working points)
+    for &(px, py, weight) in &obstacles.points {
+        if in_box(px, py) {
+            score += 28.0 * weight;
+        }
+    }
+
+    // 5. Occupied rectangles (bars, filled bins, bands, systematic boxes)
+    for &(x0, y0, x1, y1, weight) in &obstacles.rects {
+        let ov = rect_overlap_area(pad_box, (x0, y0, x1, y1));
+        if ov > 0.0 {
+            score += (6.0 + 140.0 * (ov / box_area)) * weight;
+        }
+    }
+
+    score
+}
+
+/// Place and draw a legend box according to `requested` (`Auto`, corner, `TopCenter`, or `None`),
+/// honouring `meta.legend_entries`, `meta.legend_size`, `meta.legend_alpha`, `meta.legend_bg`,
+/// and `meta.theme.legend_frame`. Returns `Some((chosen_pos, placed_rect))` when drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn place_legend_with_scorer<F>(
+    c: &mut Canvas,
+    pad: &Pad,
+    pad_rect: &PadRect,
+    f: &Frame,
+    meta: &Meta,
+    header_bot: f64,
+    requested: LegendPos,
+    default_items: &[RichLegendItem],
+    default_text_size: f64,
+    inset: f64,
+    obstacles: &LegendObstacles,
+    extra_score: F,
+) -> Option<(LegendPos, (f64, f64, f64, f64))>
+where
+    F: Fn((f64, f64, f64, f64)) -> f64,
+{
+    if requested == LegendPos::None {
+        return None;
+    }
+    let items: &[RichLegendItem] = meta.legend_entries.as_deref().unwrap_or(default_items);
+    if items.is_empty() {
+        return None;
+    }
+    let text_size = meta.legend_size.unwrap_or(default_text_size);
+    let style = LegendBoxStyle::from_meta(meta);
+    let (lw, lh) = rich_legend_box_size(items, pad, text_size, style);
+    let header_box = compute_header_box(f, meta, header_bot);
+    let has_inside_left = header_box.is_some() && !meta.theme.label_loc.is_inside_right();
+    let has_inside_right = meta.theme.label_loc.is_inside_right() && header_box.is_some();
+
+    let top_left_y = if has_inside_left { header_bot + 6.0 } else { f.top + 16.0 };
+    let top_right_y = if has_inside_right { header_bot + 6.0 } else { f.top + 16.0 };
+    let bot_y = (f.bottom - inset - lh).max(f.top + 16.0);
+    let top_center_x = 0.5 * (f.x0 + f.x1) - 0.5 * lw;
+
+    let rect_for = |pos: LegendPos| -> (f64, f64, f64, f64) {
+        match pos {
+            LegendPos::TopRight | LegendPos::Auto | LegendPos::None => {
+                (f.x1 - inset - lw, top_right_y, f.x1 - inset, top_right_y + lh)
+            }
+            LegendPos::TopLeft => (f.x0 + inset, top_left_y, f.x0 + inset + lw, top_left_y + lh),
+            LegendPos::BottomRight => (f.x1 - inset - lw, bot_y, f.x1 - inset, bot_y + lh),
+            LegendPos::BottomLeft => (f.x0 + inset, bot_y, f.x0 + inset + lw, bot_y + lh),
+            LegendPos::TopCenter => (top_center_x, f.top + 16.0, top_center_x + lw, f.top + 16.0 + lh),
+        }
+    };
+
+    let chosen = match requested {
+        LegendPos::Auto => {
+            let candidates: &[LegendPos] = if obstacles.prefer.is_empty() {
+                &[LegendPos::TopRight, LegendPos::TopLeft, LegendPos::BottomRight, LegendPos::BottomLeft]
+            } else {
+                &obstacles.prefer
+            };
+            let mut best = candidates[0];
+            let mut best_score = f64::INFINITY;
+            for &pos in candidates {
+                let rect = rect_for(pos);
+                let sc = score_legend_rect(rect, f, pad_rect, pad, meta, header_box, obstacles) + extra_score(rect);
+                if sc < best_score - 1e-6 {
+                    best_score = sc;
+                    best = pos;
+                }
+            }
+            best
+        }
+        other => other,
+    };
+
+    let rect = rect_for(chosen);
+    let (x_anchor, right_align) = match chosen {
+        LegendPos::TopRight | LegendPos::BottomRight => (f.x1 - inset, true),
+        LegendPos::TopLeft | LegendPos::BottomLeft => (f.x0 + inset, false),
+        LegendPos::TopCenter => (top_center_x, false),
+        LegendPos::Auto | LegendPos::None => return None,
+    };
+    draw_rich_legend_box(c, pad, items, x_anchor, rect.1, right_align, text_size, style);
+    Some((chosen, rect))
+}
+
+/// Convenience wrapper around [`place_legend_with_scorer`] without an extra 2D cell scorer.
+#[allow(clippy::too_many_arguments)]
+pub fn place_legend(
+    c: &mut Canvas,
+    pad: &Pad,
+    pad_rect: &PadRect,
+    f: &Frame,
+    meta: &Meta,
+    header_bot: f64,
+    requested: LegendPos,
+    default_items: &[RichLegendItem],
+    default_text_size: f64,
+    inset: f64,
+    obstacles: &LegendObstacles,
+) -> Option<(LegendPos, (f64, f64, f64, f64))> {
+    place_legend_with_scorer(
+        c,
+        pad,
+        pad_rect,
+        f,
+        meta,
+        header_bot,
+        requested,
+        default_items,
+        default_text_size,
+        inset,
+        obstacles,
+        |_| 0.0,
+    )
 }
 
 /// Extract a numeric array from JSON field `key`.
@@ -1361,7 +1791,7 @@ pub fn schema(name: &str) -> Option<&'static str> {
         ),
         "limits" => Some(
             r#"{
-  "command": "hep-fig limits <limits.json> [--xsec xsec.csv] [--x-title TEXT] [--y-title TEXT] [--dm-title TEXT] [--z-title TEXT] [--lumi-label TEXT] [--out DIR]",
+  "command": "hep-fig limits <limits.json> [--xsec xsec.csv] [--palette viridis|ylgnbu_r|...] [--n-levels 20] [--rasterize auto|true|false] [--x-title TEXT] [--y-title TEXT] [--dm-title TEXT] [--z-title TEXT] [--lumi-label TEXT] [--out DIR]",
   "input_json_example": {
     "sig_200_180": {"exp-1": 0.42, "exp0": 0.58, "exp+1": 0.81, "obs": 0.55},
     "sig_400_260": {"exp-1": 0.56, "exp0": 0.78, "exp+1": 1.09, "obs": 0.73}

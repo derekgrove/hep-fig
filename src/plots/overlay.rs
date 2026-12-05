@@ -12,8 +12,9 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    dotted_grid, draw_axes_with_grid, draw_legend_box, draw_meta_header, json_f64_vec, json_opt_f64_vec, parse_color,
-    redraw_frame_ticks, LegendItem, LineStyle, Meta, TitleAlign, PT, W,
+    dotted_grid, draw_annotations, draw_axes_with_grid, draw_meta_header, draw_ref_lines, json_f64_vec,
+    json_opt_f64_vec, place_legend, redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem,
+    TitleAlign, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -24,7 +25,7 @@ pub const SCHEMA: &str = r##"{
       "label": "string — legend label (ROOT TLatex supported)",
       "values": "number[] — bin contents (length N)",
       "errors": "number[] (optional) — per-bin symmetric uncertainties",
-      "color": "#RRGGBB (optional; defaults to Petroff palette)",
+      "color": "#RRGGBB, named colour, or C0..C9 (optional; defaults to theme palette)",
       "style": "solid | dashed | dotted | dashdot (default: solid)",
       "fill_alpha": "number 0..1 (optional; translucent band or fill opacity)"
     }],
@@ -33,7 +34,10 @@ pub const SCHEMA: &str = r##"{
     "ratio_ref": "integer (default: 0) — index of reference series in ratio denominator",
     "ratio_title": "string (default: Ratio)",
     "ratio_range": "[min, max] (optional)",
-    "legend_pos": "top-right (default) | top-left",
+    "vlines": "[number | {x, label, color, style, width}]", "hlines": "[number | {y, label, color, style, width}]",
+    "annotations": "[{text, x, y, coords, angle, angle_data, slope, color, size, align, clip, bg_color, bg_alpha}]",
+    "legend_pos": "top-right (default) | auto | top-left | bottom-right | bottom-left | top-center | none",
+    "legend_frame": "bool (optional)", "legend_alpha": "number 0..1", "legend_bg": "colour", "legend_size": "number",
     "x_title": "string", "y_title": "string", "log_x": "bool", "log_y": "bool",
     "x_range": "[min, max]", "y_range": "[min, max]",
     "cms_label": "string", "lumi_label": "string"
@@ -60,12 +64,16 @@ pub struct OverlaySpec {
     pub ratio_ref: usize,
     pub ratio_title: String,
     pub ratio_range: Option<(f64, f64)>,
-    pub legend_left: bool,
+    pub legend_pos: LegendPos,
 }
 
 impl OverlaySpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let normalize = v.get("normalize").and_then(Value::as_bool).unwrap_or(false);
+        let default_y = if normalize { "Normalized events" } else { "Events" };
+        let meta = Meta::from_json(&v, "Observable", default_y, false);
+        let theme = meta.theme;
         let edges = json_f64_vec(&v, "edges")?;
         if edges.len() < 2 {
             return Err("\"edges\" must have at least 2 entries".into());
@@ -91,12 +99,11 @@ impl OverlaySpec {
                     return Err(format!("series[{i}].errors has length {}, expected {n}", e.len()));
                 }
             }
-            let color = parse_color(item.get("color").and_then(Value::as_str), i);
+            let color = theme.parse_color(item.get("color").and_then(Value::as_str), i);
             let style = LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
             let fill_alpha = item.get("fill_alpha").and_then(Value::as_f64).map(|a| a.clamp(0.0, 1.0));
             series.push(OverlaySeries { label, values, errors, color, style, fill_alpha });
         }
-        let normalize = v.get("normalize").and_then(Value::as_bool).unwrap_or(false);
         let ratio = v.get("ratio").and_then(Value::as_bool).unwrap_or(series.len() >= 2) && series.len() >= 2;
         let ratio_ref = v.get("ratio_ref").and_then(Value::as_u64).unwrap_or(0) as usize;
         if ratio && ratio_ref >= series.len() {
@@ -107,13 +114,8 @@ impl OverlaySpec {
             let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
             (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
         });
-        let legend_left = matches!(
-            v.get("legend_pos").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref(),
-            Some("top-left" | "left")
-        );
-        let default_y = if normalize { "Normalized events" } else { "Events" };
-        let meta = Meta::from_json(&v, "Observable", default_y, false);
-        Ok(OverlaySpec { meta, edges, series, normalize, ratio, ratio_ref, ratio_title, ratio_range, legend_left })
+        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopRight);
+        Ok(OverlaySpec { meta, edges, series, normalize, ratio, ratio_ref, ratio_title, ratio_range, legend_pos })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -136,10 +138,12 @@ fn step_points(edges: &[f64], vals: &[f64], f: &crate::render::pad::Frame, clamp
 
 /// Render a 1D histogram overlay with optional lower ratio pad.
 pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
-    let h = if spec.ratio { 780.0 } else { 700.0 };
-    let mut c = Canvas::new(W, h, PT);
-    c.set_page((W * PT).ceil(), (h * PT).ceil());
-    let pad_rect = PadRect::canvas(W, h);
+    let w = spec.meta.width.unwrap_or(W);
+    let h = spec.meta.height.unwrap_or(if spec.ratio { 780.0 } else { 700.0 });
+    let pt = 566.929_133_858_267_7 / w;
+    let mut c = Canvas::new(w, h, pt);
+    c.set_page((w * pt).ceil(), (h * pt).ceil());
+    let pad_rect = PadRect::canvas(w, h);
     let pad = pad_rect.text();
 
     // Optionally normalize every series to unit sum
@@ -205,7 +209,10 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
     );
 
     let clamp_lo = if f.logy { f.ymin * 0.5 } else { f.ymin };
+    let mut obstacles = LegendObstacles::default();
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
+
+    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
 
     // 1. Optional fills or translucent uncertainty bands
     for (s, (vals, errs)) in spec.series.iter().zip(&scaled) {
@@ -216,14 +223,10 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
                     let lo = (vals[i] - errs[i]).max(clamp_lo);
                     let hi = (vals[i] + errs[i]).max(clamp_lo);
                     if hi > lo {
-                        c.root_box(
-                            f.px(f.ux(spec.edges[i])),
-                            f.py(f.uy(hi)),
-                            f.px(f.ux(spec.edges[i + 1])),
-                            f.py(f.uy(lo)),
-                            s.color,
-                            alpha,
-                        );
+                        let (x0, x1) = (f.px(f.ux(spec.edges[i])), f.px(f.ux(spec.edges[i + 1])));
+                        let (py0, py1) = (f.py(f.uy(hi)), f.py(f.uy(lo)));
+                        c.root_box(x0, py0, x1, py1, s.color, alpha);
+                        obstacles.push_rect(x0, py0, x1, py1, 0.7);
                     }
                 }
             }
@@ -232,14 +235,10 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
                 for (i, &v) in vals.iter().enumerate() {
                     let y = v.max(clamp_lo);
                     if y > clamp_lo {
-                        c.root_box(
-                            f.px(f.ux(spec.edges[i])),
-                            f.py(f.uy(y)),
-                            f.px(f.ux(spec.edges[i + 1])),
-                            f.bottom,
-                            s.color,
-                            alpha,
-                        );
+                        let (x0, x1) = (f.px(f.ux(spec.edges[i])), f.px(f.ux(spec.edges[i + 1])));
+                        let py = f.py(f.uy(y));
+                        c.root_box(x0, py, x1, f.bottom, s.color, alpha);
+                        obstacles.push_rect(x0, py, x1, f.bottom, 0.65);
                     }
                 }
             }
@@ -251,14 +250,23 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         let pts = step_points(&spec.edges, vals, &f, clamp_lo);
         let pen = s.style.stroke(&c, s.color, 2.4);
         c.polyline(&pts, &pen);
+        obstacles.push_polyline(pts, 1.0);
+        for (i, &v) in vals.iter().enumerate() {
+            let y = v.max(clamp_lo);
+            if y > clamp_lo {
+                obstacles.push_rect(f.px(f.ux(spec.edges[i])), f.py(f.uy(y)), f.px(f.ux(spec.edges[i + 1])), f.bottom, 0.15);
+            }
+        }
     }
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
     // Legend box
-    let items: Vec<LegendItem> = spec
+    let items: Vec<RichLegendItem> = spec
         .series
         .iter()
         .map(|s| {
@@ -267,16 +275,17 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
             } else {
                 s.fill_alpha.filter(|&a| a > 0.0).map(|a| (s.color, a))
             };
-            LegendItem { label: s.label.clone(), fill, line: Some((s.color, 2.4, s.style)), marker: None }
+            RichLegendItem {
+                label: s.label.clone(),
+                fill,
+                band_lines: None,
+                line: Some((s.color, 2.4, s.style)),
+                marker: None,
+                marker_edge: None,
+            }
         })
         .collect();
-    if spec.legend_left {
-        let ly = if theme.label_loc.is_inside_left() { header_bot + 6.0 } else { f.top + 16.0 };
-        draw_legend_box(&mut c, &pad, &items, f.x0 + 18.0, ly, false, 0.032, theme);
-    } else {
-        let ly = if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
-        draw_legend_box(&mut c, &pad, &items, f.x1 - 18.0, ly, true, 0.032, theme);
-    }
+    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.032, 18.0, &obstacles);
 
     // Lower ratio pad
     if spec.ratio {
@@ -359,6 +368,19 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         .draw(&mut c, &pad, &black, &grid);
 
         c.begin_clip(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top);
+
+        // Continue any vertical cut lines into the ratio pad (without repeating labels)
+        for rl in &spec.meta.vlines {
+            if rf.logx && rl.pos <= 0.0 {
+                continue;
+            }
+            let u = rf.ux(rl.pos);
+            if u >= rf.ux_min() && u <= rf.ux_max() && !rl.style.is_none() {
+                let x = rf.px(u);
+                let pen = rl.style.stroke(&c, rl.color, rl.width);
+                c.line(x, rf.top, x, rf.bottom, &pen);
+            }
+        }
 
         // Reference relative uncertainty band around 1.0
         if let Some(re) = ref_errs {
@@ -472,5 +494,34 @@ mod tests {
         let spec = OverlaySpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN") && svg.contains("Nominal") && svg.contains("JES up"));
+    }
+
+    #[test]
+    fn auto_legend_dodges_right_peak_with_vlines_and_annotations() {
+        let json = r#"{
+            "experiment": "none",
+            "edges": [0, 50, 100, 150, 200],
+            "y_range": [0.0, 260.0],
+            "legend_pos": "auto",
+            "legend_alpha": 0.82,
+            "vlines": [{"x": 100, "label": "Cut", "color": "crimson"}],
+            "annotations": [{"text": "High pT tail", "x": 160, "y": 180, "color": "navy"}],
+            "series": [
+                {"label": "Nominal", "values": [10, 20, 190, 240], "errors": [3, 4, 14, 15]},
+                {"label": "Alt", "values": [12, 18, 175, 225], "style": "dashed"}
+            ]
+        }"#;
+        let spec = OverlaySpec::from_json(json).unwrap();
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN") && svg.contains("Cut") && svg.contains("High pT tail"));
+        let tag_pos = svg.find("Nominal").unwrap();
+        let snippet = &svg[tag_pos.saturating_sub(140)..tag_pos];
+        let x_val: f64 = snippet
+            .rsplit("x=\"")
+            .next()
+            .and_then(|s| s.split('"').next())
+            .and_then(|s| s.parse().ok())
+            .unwrap();
+        assert!(x_val < 450.0, "expected auto-legend on left away from right peak, got x={x_val}");
     }
 }

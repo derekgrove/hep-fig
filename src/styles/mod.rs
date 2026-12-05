@@ -231,6 +231,12 @@ pub struct LimitsOptions {
     pub cms_label: Option<String>,
     /// Optional top-right luminosity/energy label (e.g. `138 fb^{-1} (13 TeV)`).
     pub lumi_label: Option<String>,
+    /// Colourmap name (any of the 19 built-in palettes, append `_r` to reverse; default: `"viridis"`).
+    pub palette: Option<String>,
+    /// Number of discrete colour levels (default: `20`).
+    pub n_levels: Option<usize>,
+    /// Rasterize dense Delaunay heatmap cells inside SVG/PDF (`auto` when > 2500 cells, `always`, or `never`).
+    pub rasterize: crate::plots::RasterMode,
 }
 
 impl Default for ImpactsOptions {

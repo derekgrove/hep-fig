@@ -11,13 +11,14 @@
 use super::xsec::XsecTable;
 use super::Ku;
 use crate::limits::{Limits, Point};
+use crate::plots::{NamedPalette, RasterMode};
 use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
 use crate::render::colors;
 use crate::render::curve::smooth_curve;
 use crate::render::delaunay::Interpolator;
 use crate::render::hist;
 use crate::render::pad::{Frame, PadRect};
-use crate::render::zaxis::{self, viridis, PaletteAxis};
+use crate::render::zaxis::{self, PaletteAxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 use crate::styles::{Figure, LimitsOptions};
 
@@ -268,13 +269,16 @@ struct View<'a> {
     xtitle: &'a str,
     ytitle: &'a str,
     ztitle: &'a str,
+    palette: &'a [Color],
+    ndivz: i32,
+    rasterize: RasterMode,
     grid: bool,
     /// MC: the frame is outlined twice and the axes come before the palette.
     mc: bool,
 }
 
 /// The canvas up to the texts: frame, cells, axes, palette (in the order ROOT paints `COLZ` for each canvas).
-fn paint_hist(v: &View) -> (Canvas, Frame) {
+fn paint_hist(v: &View) -> Result<(Canvas, Frame), String> {
     let mut c = Canvas::new(W, H, PT);
     c.set_page((W * PT).ceil(), (H * PT).ceil());
     let canvas = PadRect::canvas(W, H);
@@ -289,8 +293,7 @@ fn paint_hist(v: &View) -> (Canvas, Frame) {
         c.root_box(f.x0, f.top, f.x1, f.bottom, Color::WHITE, 1.0);
         c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
     }
-    let palette = viridis();
-    let z_range = paint_cells(&mut c, &f, h, v.xr, v.yr, &palette);
+    let z_range = paint_cells(&mut c, &f, h, v.xr, v.yr, v.palette, v.ndivz, v.rasterize)?;
     let pal = |c: &mut Canvas| {
         if let Some((hmin, hmax)) = z_range {
             PaletteAxis {
@@ -299,8 +302,8 @@ fn paint_hist(v: &View) -> (Canvas, Frame) {
                 bottom: f.bottom,
                 top: f.top,
                 canvas: (W, H),
-                colors: &palette,
-                ndivz: NDIVZ,
+                colors: v.palette,
+                ndivz: v.ndivz,
                 hmin,
                 hmax,
                 log: true,
@@ -361,12 +364,14 @@ fn paint_hist(v: &View) -> (Canvas, Frame) {
     if v.mc {
         pal(&mut c);
     }
-    (c, f)
+    Ok((c, f))
 }
 
 /// The cells of the bins `xr` x `yr` (1-based, inclusive; bins 0 and n + 1 are empty) on a log colour scale in
-/// 20 levels of `palette`, each clipped to the frame; returns the scale's (minimum, maximum), or none when nothing
-/// is positive and no cell is drawn.
+/// `ndivz` levels of `palette`, each clipped to the frame; returns the scale's (minimum, maximum), or none when
+/// nothing is positive and no cell is drawn. Dense grids are optionally embedded as a lossless compressed PNG
+/// layer while axes, contours, and labels remain pure vector.
+#[allow(clippy::too_many_arguments)]
 fn paint_cells(
     c: &mut Canvas,
     f: &Frame,
@@ -374,7 +379,9 @@ fn paint_cells(
     xr: (usize, usize),
     yr: (usize, usize),
     palette: &[Color],
-) -> Option<(f64, f64)> {
+    ndivz: i32,
+    rasterize: RasterMode,
+) -> Result<Option<(f64, f64)>, String> {
     let content = |ix: usize, iy: usize| {
         let inside = (1..=h.x.n).contains(&ix) && (1..=h.y.n).contains(&iy);
         if inside { h.c[ix - 1][iy - 1] } else { 0.0 }
@@ -382,29 +389,76 @@ fn paint_cells(
     let shown = || (xr.0..=xr.1).flat_map(move |ix| (yr.0..=yr.1).map(move |iy| (ix, iy, content(ix, iy))));
     let (mut lo, hi) = shown().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, _, v)| (lo.min(v), hi.max(v)));
     if hi.is_nan() || hi <= 0.0 {
-        return None;
+        return Ok(None);
     }
     if lo <= 0.0 || lo >= hi {
         lo = (0.001 * hi).min(1.0);
     }
-    let clamp_x = |x: f64| f.px(f.ux(x).clamp(f.ux_min(), f.ux_max()));
-    let clamp_y = |y: f64| f.py(f.uy(y).clamp(f.uy_min(), f.uy_max()));
-    for (ix, iy, v) in shown() {
-        let level = if v == 0.0 || (v > 0.0 && v < lo) {
-            continue;
+    let level_opt = |v: f64| -> Option<i32> {
+        if v == 0.0 || (v > 0.0 && v < lo) {
+            None
         } else if v < 0.0 {
-            0
+            Some(0)
         } else {
-            zaxis::level_of(v, lo, hi, true, NDIVZ)
-        };
-        let colour = palette[zaxis::level_index(level, NDIVZ, palette.len())];
-        let (x1, x2) = (clamp_x(h.x.low(ix)), clamp_x(h.x.low(ix + 1)));
-        let (y1, y2) = (clamp_y(h.y.low(iy)), clamp_y(h.y.low(iy + 1)));
-        if x1 != x2 && y1 != y2 {
-            c.root_box(x1, y2, x2, y1, colour, 1.0);
+            Some(zaxis::level_of(v, lo, hi, true, ndivz))
+        }
+    };
+
+    let nx_shown = xr.1.saturating_sub(xr.0) + 1;
+    let ny_shown = yr.1.saturating_sub(yr.0) + 1;
+    let use_raster = match rasterize {
+        RasterMode::Always => true,
+        RasterMode::Never => false,
+        RasterMode::Auto => nx_shown.saturating_mul(ny_shown) > 2500,
+    };
+
+    if use_raster {
+        let mut rgba = vec![0u8; nx_shown * ny_shown * 4];
+        for iy in yr.0..=yr.1 {
+            let py = yr.1 - iy; // PNG row 0 is the top of the frame
+            let row_off = py * nx_shown * 4;
+            for ix in xr.0..=xr.1 {
+                let Some(level) = level_opt(content(ix, iy)) else {
+                    continue;
+                };
+                let col = palette[zaxis::level_index(level, ndivz, palette.len())];
+                let off = row_off + (ix - xr.0) * 4;
+                rgba[off] = (col.0.clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba[off + 1] = (col.1.clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba[off + 2] = (col.2.clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba[off + 3] = 255;
+            }
+        }
+        c.raster_rgba(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, nx_shown as u32, ny_shown as u32, &rgba)?;
+    } else {
+        let clamp_x = |x: f64| f.px(f.ux(x).clamp(f.ux_min(), f.ux_max()));
+        let clamp_y = |y: f64| f.py(f.uy(y).clamp(f.uy_min(), f.uy_max()));
+        // Horizontal run-length merge of adjacent identical-colour cells for compact vector PDFs
+        for iy in yr.0..=yr.1 {
+            let (y1, y2) = (clamp_y(h.y.low(iy)), clamp_y(h.y.low(iy + 1)));
+            if y1 == y2 {
+                continue;
+            }
+            let mut ix = xr.0;
+            while ix <= xr.1 {
+                let Some(level) = level_opt(content(ix, iy)) else {
+                    ix += 1;
+                    continue;
+                };
+                let start = ix;
+                ix += 1;
+                while ix <= xr.1 && level_opt(content(ix, iy)) == Some(level) {
+                    ix += 1;
+                }
+                let colour = palette[zaxis::level_index(level, ndivz, palette.len())];
+                let (x1, x2) = (clamp_x(h.x.low(start)), clamp_x(h.x.low(ix)));
+                if x1 != x2 {
+                    c.root_box(x1, y2, x2, y1, colour, 1.0);
+                }
+            }
         }
     }
-    Some((lo, hi))
+    Ok(Some((lo, hi)))
 }
 
 /// The contours (`TGraph::Draw("same C")`) and the legend's lines.
@@ -472,6 +526,15 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
     let cms = options.cms_label.as_deref().unwrap_or("#bf{CMS} #it{Preliminary}");
     let lumi = options.lumi_label.as_deref();
 
+    let (pal_kind, pal_rev) = match &options.palette {
+        Some(name) => NamedPalette::parse_strict(name).ok_or_else(|| {
+            format!("unknown --palette '{name}' (available: {}, optionally with _r suffix)", NamedPalette::ALL_NAMES.join(", "))
+        })?,
+        None => (NamedPalette::Viridis, false),
+    };
+    let palette = pal_kind.colors(pal_rev);
+    let ndivz = options.n_levels.unwrap_or(NDIVZ as usize).clamp(2, 255) as i32;
+
     // ---- m2 vs m1 (can_MC)
     let mut h = plane.hist(Kind::Exp, false);
     if let Some(table) = &xsec {
@@ -484,10 +547,13 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
         xtitle,
         ytitle,
         ztitle,
+        palette: &palette,
+        ndivz,
+        rasterize: options.rasterize,
         grid: true,
         mc: true,
     };
-    let (mut c, f) = paint_hist(&view);
+    let (mut c, f) = paint_hist(&view)?;
     ndc_latex(&mut c, &text, cms, 0.15, 0.95, 0.04, 11);
     if let Some(l) = lumi {
         ndc_latex(&mut c, &text, l, 0.80, 0.95, 0.04, 31);
@@ -514,10 +580,13 @@ pub(super) fn draw(_ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result
         xtitle,
         ytitle: dmtitle,
         ztitle,
+        palette: &palette,
+        ndivz,
+        rasterize: options.rasterize,
         grid: true,
         mc: false,
     };
-    let (mut c, f) = paint_hist(&view);
+    let (mut c, f) = paint_hist(&view)?;
     ndc_latex(&mut c, &text, cms, 0.15, 0.95, 0.04, 11);
     if let Some(l) = lumi {
         ndc_latex(&mut c, &text, l, 0.80, 0.95, 0.04, 31);
@@ -670,5 +739,53 @@ mod tests {
         assert!(h.c.iter().flatten().all(|v| *v == 0.0) && plane.contour(Kind::Exp, true).is_empty());
         let none = Plane::new(&[]);
         assert_eq!([none.max_mp, none.min_mc, none.max_mc, none.min_dm, none.max_dm], [-1; 5]);
+    }
+
+    #[test]
+    fn rasterized_limits_pdf_embeds_image_and_png_renders_colored_pixels_with_custom_palette() {
+        // Dense grid: m1 in 100..260, m2 in 20..240 => >2500 Delaunay cells (triggers auto-rasterization!)
+        let mut pts = Vec::new();
+        for m1 in (100..=260).step_by(20) {
+            for dm in [20, 40, 80, 120] {
+                let m2 = m1 - dm;
+                if m2 >= 20 {
+                    let r = 0.25 + ((m1 - 100) as f64 / 160.0) * 1.4;
+                    pts.push(point(m1, m2, [r, 1.3 * r, 0.75 * r, 1.05 * r]));
+                }
+            }
+        }
+        let limits = Limits { name: "test_plane".into(), points: pts };
+        let opts = LimitsOptions {
+            palette: Some("ylgnbu_r".into()),
+            n_levels: Some(12),
+            rasterize: RasterMode::Auto,
+            ..LimitsOptions::default()
+        };
+        let figs = draw(&Ku::new(), &limits, &opts).unwrap();
+        assert_eq!(figs.len(), 2);
+        let mc_canvas = &figs[0].pages[0];
+        let svg = mc_canvas.svg();
+        assert!(svg.contains("data:image/png;base64,"), "expected auto-rasterized heatmap in dense limits plane");
+        let pdf = mc_canvas.to_pdf().unwrap();
+        assert!(pdf.windows(15).any(|w| w == b"/Subtype /Image"), "PDF should embed ImageXObject for dense limits plane");
+        assert!(pdf.len() < 120_000, "rasterized dense limits PDF should stay compact, got {} bytes", pdf.len());
+
+        // Verify resvg actually renders coloured heatmap pixels in the PNG output
+        let png = mc_canvas.to_png(100.0).unwrap();
+        let img = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+        let non_gray_pixels = img
+            .pixels()
+            .iter()
+            .filter(|p| {
+                let (r, g, b) = (p.red() as i32, p.green() as i32, p.blue() as i32);
+                p.alpha() == 255 && ((r - g).abs() > 15 || (g - b).abs() > 15 || (r - b).abs() > 15)
+            })
+            .count();
+        assert!(non_gray_pixels > 4000, "expected coloured raster heatmap pixels in limits PNG, got {non_gray_pixels}");
+
+        // Also verify vector mode works cleanly with horizontal RLE
+        let vec_opts = LimitsOptions { rasterize: RasterMode::Never, ..opts };
+        let vec_figs = draw(&Ku::new(), &limits, &vec_opts).unwrap();
+        assert!(!vec_figs[0].pages[0].svg().contains("data:image/png;base64,"));
     }
 }

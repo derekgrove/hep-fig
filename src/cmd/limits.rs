@@ -27,6 +27,9 @@ options:
   --z-title TEXT      colour-axis title (default: \"95% CL upper limit on r\", or cross-section UL with --xsec)
   --cms-label TEXT    top-left experiment label (default: \"#bf{CMS} #it{Preliminary}\")
   --lumi-label TEXT   optional top-right luminosity/energy label (e.g. \"138 fb^{-1} (13 TeV)\")
+  --palette NAME      colourmap (viridis, bird, plasma, inferno, magma, cividis, turbo, ylgnbu, ...; append _r to reverse)
+  --n-levels N        discrete colour levels (default: 20)
+  --rasterize MODE    auto (default: rasterize when > 2500 cells) | true | false
   --out PATH          a directory (default: plots), written as <name>_can_MC.<ext> and <name>_can_dM.<ext>
   --format EXT        pdf (default), png or svg inside an --out directory
   --dpi N             PNG resolution (default 200)
@@ -58,6 +61,15 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
             }
             "--status" => status = Some(v),
             "--lumi-label" => opts.lumi_label = Some(v),
+            "--palette" => opts.palette = Some(v),
+            "--n-levels" => {
+                let n = v.parse::<usize>().map_err(|_| format!("--n-levels expects an integer, got '{v}'"))?;
+                opts.n_levels = Some(n.clamp(2, 255));
+            }
+            "--rasterize" => {
+                opts.rasterize = crate::plots::RasterMode::parse_str(&v)
+                    .ok_or_else(|| format!("unknown --rasterize '{v}' (use auto, true, or false)"))?;
+            }
             other => return Err(format!("unknown option {other} (see hep-fig limits --help)")),
         }
     }

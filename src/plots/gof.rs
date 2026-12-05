@@ -13,8 +13,8 @@ use crate::render::{Canvas, Color, Stroke};
 use crate::stats::ln_gamma;
 
 use super::{
-    draw_axes_with_grid, draw_legend_box, draw_meta_header, json_f64_vec, json_opt_f64_vec, redraw_frame_ticks,
-    LegendItem, LineStyle, Meta, H, PT, W,
+    draw_annotations, draw_axes_with_grid, draw_meta_header, draw_ref_lines, json_f64_vec, json_opt_f64_vec,
+    place_legend, redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r#"{
@@ -28,6 +28,10 @@ pub const SCHEMA: &str = r#"{
     "p_value": "number (optional) — explicit p-value (auto-computed if omitted)",
     "ndof": "number (optional) — degrees of freedom for an overlaid scaled #chi^{2} PDF",
     "stat_label": "string (default: t_{obs}) — label for the observed arrow",
+    "vlines": "[number | {x, label, color, style, width}]", "hlines": "[number | {y, label, color, style, width}]",
+    "annotations": "[{text, x, y, coords, angle, angle_data, slope, color, size, align, clip, bg_color, bg_alpha}]",
+    "legend_pos": "top-right (default) | auto | top-left | bottom-right | bottom-left | top-center | none",
+    "legend_frame": "bool (optional)", "legend_alpha": "number 0..1", "legend_bg": "colour", "legend_size": "number",
     "x_title": "string", "y_title": "string",
     "x_range": "[min, max]", "y_range": "[min, max]",
     "cms_label": "string", "lumi_label": "string"
@@ -44,6 +48,7 @@ pub struct GofSpec {
     pub ndof: Option<f64>,
     pub stat_label: String,
     pub n_toys: usize,
+    pub legend_pos: LegendPos,
 }
 
 impl GofSpec {
@@ -99,7 +104,8 @@ impl GofSpec {
         };
 
         let p_value = explicit_p.unwrap_or(computed_p).clamp(0.0, 1.0);
-        Ok(GofSpec { meta, edges, counts, observed, p_value, ndof, stat_label, n_toys })
+        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopRight);
+        Ok(GofSpec { meta, edges, counts, observed, p_value, ndof, stat_label, n_toys, legend_pos })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -119,9 +125,12 @@ fn chi2_pdf(x: f64, k: f64) -> f64 {
 
 /// Render a goodness-of-fit test-statistic distribution with shaded tail and observed arrow.
 pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
-    let mut c = Canvas::new(W, H, PT);
-    c.set_page((W * PT).ceil(), (H * PT).ceil());
-    let pad_rect = PadRect::canvas(W, H);
+    let w = spec.meta.width.unwrap_or(W);
+    let h = spec.meta.height.unwrap_or(H);
+    let pt = 566.929_133_858_267_7 / w;
+    let mut c = Canvas::new(w, h, pt);
+    c.set_page((w * pt).ceil(), (h * pt).ceil());
+    let pad_rect = PadRect::canvas(w, h);
     let pad = pad_rect.text();
 
     let (xmin, xmax) = spec.meta.x_range.unwrap_or_else(|| {
@@ -157,7 +166,10 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
     let obs_col = Color::hex("#BD1F01").unwrap();
     let chi2_col = Color::hex("#333333").unwrap();
 
+    let mut obstacles = LegendObstacles::default();
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
+
+    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
 
     // 1. Toy histogram fill (light blue) and tail shading (crimson) for t >= observed
     for (i, &cnt) in spec.counts.iter().enumerate() {
@@ -166,10 +178,12 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
         }
         let (e0, e1) = (spec.edges[i], spec.edges[i + 1]);
         let yt = f.py(f.uy(cnt));
-        c.root_box(f.px(e0), yt, f.px(e1), f.bottom, blue_fill, 0.30);
+        let (x0, x1) = (f.px(e0), f.px(e1));
+        c.root_box(x0, yt, x1, f.bottom, blue_fill, 0.30);
+        obstacles.push_rect(x0, yt, x1, f.bottom, 0.75);
         if e1 > spec.observed {
             let x_start = e0.max(spec.observed);
-            c.root_box(f.px(x_start), yt, f.px(e1), f.bottom, tail_col, 0.42);
+            c.root_box(f.px(x_start), yt, x1, f.bottom, tail_col, 0.42);
         }
     }
 
@@ -184,6 +198,7 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
     step.push((f.px(*spec.edges.last().unwrap()), f.bottom));
     let outline = Stroke::solid(blue_line, 2.0 * c.line_unit());
     c.polyline(&step, &outline);
+    obstacles.push_polyline(step, 1.0);
 
     // 3. Optional scaled χ² PDF overlay
     if let Some(k) = spec.ndof {
@@ -197,6 +212,7 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
             .collect();
         let pen = LineStyle::Dashed.stroke(&c, chi2_col, 2.2);
         c.polyline(&pts, &pen);
+        obstacles.push_polyline(pts, 1.0);
     }
 
     // 4. Observed vertical arrow pointing down onto (observed, 0)
@@ -209,38 +225,46 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
         &[(ox, arrow_tip), (ox - 8.0, arrow_tip - 15.0), (ox + 8.0, arrow_tip - 15.0)],
         obs_col,
     );
+    obstacles.push_segment((ox, arrow_top), (ox, arrow_tip), 1.0);
 
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
     // Legend + p-value callout
     let mut items = vec![
-        LegendItem {
+        RichLegendItem {
             label: format!("Toys (N = {})", spec.n_toys),
             fill: Some((blue_fill, 0.30)),
+            band_lines: None,
             line: Some((blue_line, 2.0, LineStyle::Solid)),
             marker: None,
+            marker_edge: None,
         },
-        LegendItem {
+        RichLegendItem {
             label: format!("{} = {:.2}  (p = {:.3})", spec.stat_label, spec.observed, spec.p_value),
             fill: Some((tail_col, 0.42)),
+            band_lines: None,
             line: Some((obs_col, 2.8, LineStyle::Solid)),
             marker: None,
+            marker_edge: None,
         },
     ];
     if let Some(k) = spec.ndof {
         let k_str = if (k - k.round()).abs() < 1e-6 { format!("{:.0}", k) } else { format!("{k:.1}") };
-        items.push(LegendItem {
+        items.push(RichLegendItem {
             label: format!("#chi^{{2}} (n_{{dof}} = {k_str})"),
             fill: None,
+            band_lines: None,
             line: Some((chi2_col, 2.2, LineStyle::Dashed)),
             marker: None,
+            marker_edge: None,
         });
     }
-    let ly = if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
-    draw_legend_box(&mut c, &pad, &items, f.x1 - 18.0, ly, true, 0.032, theme);
+    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.032, 18.0, &obstacles);
     Ok(c)
 }
 
@@ -259,5 +283,21 @@ mod tests {
         assert!((spec.p_value - 0.3).abs() < 1e-12);
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN") && svg.contains("0.300"));
+    }
+
+    #[test]
+    fn supports_auto_legend_annotations_and_vlines() {
+        let json = r#"{
+            "observed": 14.5,
+            "ndof": 12,
+            "legend_pos": "auto",
+            "legend_alpha": 0.85,
+            "vlines": [{"x": 12.0, "label": "n_{dof}", "color": "gray"}],
+            "annotations": [{"text": "Good fit", "x": 0.15, "y": 0.8, "coords": "axes"}],
+            "toys": [8.2, 9.5, 10.1, 11.4, 12.0, 12.8, 13.5, 14.9, 16.2, 18.4]
+        }"#;
+        let spec = GofSpec::from_json(json).unwrap();
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN") && svg.contains("Good fit"));
     }
 }

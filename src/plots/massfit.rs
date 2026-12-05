@@ -10,13 +10,13 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
-use crate::render::marker;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    dotted_grid, draw_axes_with_grid, draw_legend_box, draw_meta_header, json_f64_vec, json_opt_f64_vec,
-    redraw_frame_ticks, Experiment, LegendItem, LineStyle, Meta, TitleAlign, PT, W,
+    dotted_grid, draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
+    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, Experiment,
+    LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, TitleAlign, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -27,15 +27,19 @@ pub const SCHEMA: &str = r##"{
     "counts": "number[] — binned data counts (N)",
     "errors": "number[] (optional) — per-bin uncertainties (defaults to sqrt(max(counts, 1)))",
     "data_label": "string (default: Data)",
+    "data_marker": "circle (o) | square (s) | ... | ROOT code (default: 20)",
+    "data_marker_size": "number (default: 0.95)",
+    "data_marker_edge_color": "colour (optional contrasting outline around data markers)",
+    "clip_markers": "bool (default: true) — set false to keep frame-boundary markers unclipped",
     "fit_x": "number[] — x points for the smooth total fit curve",
     "fit_y": "number[] — total fit PDF evaluated at fit_x (in counts/bin units)",
     "fit_label": "string (default: Total fit)",
-    "fit_color": "#RRGGBB (optional)",
+    "fit_color": "#RRGGBB, named colour, or C0..C9 (optional)",
     "components": [{
       "label": "string — component legend label",
       "x": "number[] (optional; defaults to fit_x)",
       "y": "number[] — component PDF values",
-      "color": "#RRGGBB (optional)",
+      "color": "#RRGGBB, named colour, or C0..C9 (optional)",
       "style": "solid | dashed | dotted | dashdot (default: dashed)",
       "fill_alpha": "number 0..1 (optional; translucent fill under the component)"
     }],
@@ -44,7 +48,10 @@ pub const SCHEMA: &str = r##"{
     "pull_style": "bars | points (default: bars for lhcb, points otherwise)",
     "pull_range": "[min, max] (default: [-4.5, 4.5])",
     "pull_title": "string (default: Pull)",
-    "legend_pos": "top-right (default) | top-left",
+    "vlines": "[number | {x, label, color, style, width}]", "hlines": "[number | {y, label, color, style, width}]",
+    "annotations": "[{text, x, y, coords, angle, angle_data, slope, color, size, align, clip, bg_color, bg_alpha}]",
+    "legend_pos": "top-right (default) | auto | top-left | bottom-right | bottom-left | top-center | none",
+    "legend_frame": "bool (optional)", "legend_alpha": "number 0..1", "legend_bg": "colour", "legend_size": "number",
     "experiment": "cms | atlas | lhcb | alice | dune | none",
     "status": "string (e.g. Preliminary, Simulation, Internal)",
     "label_loc": "0..5 or above | top-left | top-right | atlas",
@@ -72,6 +79,9 @@ pub struct MassFitSpec {
     pub counts: Vec<f64>,
     pub errors: Vec<f64>,
     pub data_label: String,
+    pub data_marker: i32,
+    pub data_marker_size: f64,
+    pub data_marker_edge_color: Option<Color>,
     pub fit_x: Vec<f64>,
     pub fit_y: Vec<f64>,
     pub fit_label: String,
@@ -82,7 +92,7 @@ pub struct MassFitSpec {
     pub pull_bars: bool,
     pub pull_range: (f64, f64),
     pub pull_title: String,
-    pub legend_left: bool,
+    pub legend_pos: LegendPos,
 }
 
 fn interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
@@ -147,6 +157,18 @@ impl MassFitSpec {
             None => counts.iter().map(|&c| c.max(1.0).sqrt()).collect(),
         };
         let data_label = v.get("data_label").and_then(Value::as_str).unwrap_or("Data").to_string();
+        let data_marker = parse_marker(v.get("data_marker").or_else(|| v.get("marker")), Some(20)).unwrap_or(20);
+        let data_marker_size = v
+            .get("data_marker_size")
+            .or_else(|| v.get("marker_size"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.95)
+            .clamp(0.2, 4.0);
+        let data_marker_edge_color = v
+            .get("data_marker_edge_color")
+            .or_else(|| v.get("marker_edge_color"))
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)));
 
         let fit_x = json_f64_vec(&v, "fit_x")?;
         let fit_y = json_f64_vec(&v, "fit_y")?;
@@ -203,10 +225,7 @@ impl MassFitSpec {
             })
             .unwrap_or((-4.5, 4.5));
         let pull_title = v.get("pull_title").and_then(Value::as_str).unwrap_or("Pull").to_string();
-        let legend_left = matches!(
-            v.get("legend_pos").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref(),
-            Some("top-left" | "left")
-        );
+        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopRight);
         Ok(MassFitSpec {
             meta,
             x,
@@ -214,6 +233,9 @@ impl MassFitSpec {
             counts,
             errors,
             data_label,
+            data_marker,
+            data_marker_size,
+            data_marker_edge_color,
             fit_x,
             fit_y,
             fit_label,
@@ -224,7 +246,7 @@ impl MassFitSpec {
             pull_bars,
             pull_range,
             pull_title,
-            legend_left,
+            legend_pos,
         })
     }
 
@@ -236,10 +258,12 @@ impl MassFitSpec {
 
 /// Render an invariant-mass fit plot with optional lower pull pad.
 pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
-    let h = if spec.show_pulls { 780.0 } else { 700.0 };
-    let mut c = Canvas::new(W, h, PT);
-    c.set_page((W * PT).ceil(), (h * PT).ceil());
-    let pad_rect = PadRect::canvas(W, h);
+    let w = spec.meta.width.unwrap_or(W);
+    let h = spec.meta.height.unwrap_or(if spec.show_pulls { 780.0 } else { 700.0 });
+    let pt = 566.929_133_858_267_7 / w;
+    let mut c = Canvas::new(w, h, pt);
+    c.set_page((w * pt).ceil(), (h * pt).ceil());
+    let pad_rect = PadRect::canvas(w, h);
     let pad = pad_rect.text();
     let theme = spec.meta.theme;
 
@@ -282,7 +306,13 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     );
 
     let clamp_lo = if f.logy { f.ymin * 0.5 } else { f.ymin };
+    let mut obstacles = LegendObstacles::default();
+    let mut unclipped_data: Vec<(f64, f64)> = Vec::new();
+    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
+    let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
+
+    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
 
     // 1. Shaded component fills
     for comp in &spec.components {
@@ -305,6 +335,7 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
             comp.x.iter().zip(&comp.y).map(|(&x, &y)| (f.px(x), f.py(f.uy(y.max(clamp_lo))))).collect();
         let pen = comp.style.stroke(&c, comp.color, 2.2);
         c.polyline(&pts, &pen);
+        obstacles.push_polyline(pts, 0.7);
     }
 
     // 3. Smooth total fit curve
@@ -312,6 +343,7 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
         spec.fit_x.iter().zip(&spec.fit_y).map(|(&x, &y)| (f.px(x), f.py(f.uy(y.max(clamp_lo))))).collect();
     let fit_pen = LineStyle::Solid.stroke(&c, spec.fit_color, 2.8);
     c.polyline(&fit_pts, &fit_pen);
+    obstacles.push_polyline(fit_pts, 1.0);
 
     // 4. Binned data points with Poisson error bars
     let data_pen = Stroke::solid(Color::BLACK, 1.8 * c.line_unit());
@@ -325,44 +357,55 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
         let ylo = f.py(f.uy((y - spec.errors[i]).max(clamp_lo)));
         let yhi = f.py(f.uy((y + spec.errors[i]).max(clamp_lo)));
         c.line(cx, ylo, cx, yhi, &data_pen);
-        marker::draw(&mut c, 20, cx, cy, 0.95, Color::BLACK);
+        obstacles.push_segment((cx, ylo), (cx, yhi), 0.7);
+        obstacles.push_point(cx, cy, 1.0);
+        if spec.meta.clip_markers {
+            draw_marker_with_edge(&mut c, spec.data_marker, cx, cy, spec.data_marker_size, Color::BLACK, spec.data_marker_edge_color);
+        } else if spec.x[i] >= xmin - eps_x && spec.x[i] <= xmax + eps_x && y >= ymin - eps_y && y <= ymax + eps_y {
+            unclipped_data.push((cx, cy));
+        }
     }
 
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
+    for (cx, cy) in unclipped_data {
+        draw_marker_with_edge(&mut c, spec.data_marker, cx, cy, spec.data_marker_size, Color::BLACK, spec.data_marker_edge_color);
+    }
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
     // Legend
     let mut items = vec![
-        LegendItem {
+        RichLegendItem {
             label: spec.data_label.clone(),
             fill: None,
+            band_lines: None,
             line: Some((Color::BLACK, 1.8, LineStyle::Solid)),
-            marker: Some((20, 0.95, Color::BLACK)),
+            marker: Some((spec.data_marker, spec.data_marker_size.min(1.1), Color::BLACK)),
+            marker_edge: spec.data_marker_edge_color,
         },
-        LegendItem {
+        RichLegendItem {
             label: spec.fit_label.clone(),
             fill: None,
+            band_lines: None,
             line: Some((spec.fit_color, 2.8, LineStyle::Solid)),
             marker: None,
+            marker_edge: None,
         },
     ];
     for comp in &spec.components {
-        items.push(LegendItem {
+        items.push(RichLegendItem {
             label: comp.label.clone(),
             fill: comp.fill_alpha.filter(|&a| a > 0.0).map(|a| (comp.color, a)),
+            band_lines: None,
             line: Some((comp.color, 2.2, comp.style)),
             marker: None,
+            marker_edge: None,
         });
     }
-    if spec.legend_left {
-        let ly = if theme.label_loc.is_inside_left() { header_bot + 6.0 } else { f.top + 16.0 };
-        draw_legend_box(&mut c, &pad, &items, f.x0 + 20.0, ly, false, 0.032, theme);
-    } else {
-        let ly = if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
-        draw_legend_box(&mut c, &pad, &items, f.x1 - 20.0, ly, true, 0.032, theme);
-    }
+    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.032, 20.0, &obstacles);
 
     // Lower pull panel
     if spec.show_pulls {
@@ -408,6 +451,9 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
         }
         .draw(&mut c, &pad, &black, &grid);
 
+        let mut unclipped_pulls: Vec<(f64, f64)> = Vec::new();
+        let eps_py = (phi - plo).abs() * 1e-6 + 1e-9;
+
         c.begin_clip(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top);
         // ±2σ and ±1σ reference bands + zero line + ±3σ guides
         if phi >= 2.0 && plo <= -2.0 {
@@ -415,6 +461,14 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
         }
         if phi >= 1.0 && plo <= -1.0 {
             c.root_box(rf.x0, rf.py(1.0), rf.x1, rf.py(-1.0), Color(0.84, 0.86, 0.90), 1.0);
+        }
+        for rl in &spec.meta.vlines {
+            let u = rf.ux(rl.pos);
+            if u >= rf.ux_min() && u <= rf.ux_max() && !rl.style.is_none() {
+                let x = rf.px(u);
+                let pen = rl.style.stroke(&c, rl.color, rl.width);
+                c.line(x, rf.top, x, rf.bottom, &pen);
+            }
         }
         let guide = LineStyle::Dashed.stroke(&c, Color(0.55, 0.55, 0.55), 1.1);
         for level in [-3.0, 3.0] {
@@ -429,6 +483,7 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
 
         let bar_col = Color(0.45, 0.48, 0.54);
         let ppen = Stroke::solid(Color::BLACK, 1.5 * c.line_unit());
+        let pull_msz = (spec.data_marker_size * 0.9).clamp(0.2, 4.0);
         for i in 0..spec.x.len() {
             let p = spec.pulls[i];
             if !p.is_finite() {
@@ -443,7 +498,11 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
                 let cx = rf.px(spec.x[i]);
                 let yp = rf.py(p);
                 c.line(cx, rf.py(p - 1.0), cx, rf.py(p + 1.0), &ppen);
-                marker::draw(&mut c, 20, cx, yp, 0.85, Color::BLACK);
+                if spec.meta.clip_markers {
+                    draw_marker_with_edge(&mut c, spec.data_marker, cx, yp, pull_msz, Color::BLACK, spec.data_marker_edge_color);
+                } else if spec.x[i] >= xmin - eps_x && spec.x[i] <= xmax + eps_x && p >= plo - eps_py && p <= phi + eps_py {
+                    unclipped_pulls.push((cx, yp));
+                }
             }
         }
         c.end_clip();
@@ -463,6 +522,9 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
             c.line(rf.x1 - len, y, rf.x1, y, &black);
         }
         c.rect(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top, None, Some(&black));
+        for (cx, yp) in unclipped_pulls {
+            draw_marker_with_edge(&mut c, spec.data_marker, cx, yp, pull_msz, Color::BLACK, spec.data_marker_edge_color);
+        }
 
         if !spec.meta.x_title.is_empty() {
             let (tx, align) = match theme.title_align {
@@ -505,5 +567,26 @@ mod tests {
         let spec = MassFitSpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN") && svg.contains("TeX Gyre Termes") && svg.contains("LHCb Preliminary"));
+    }
+
+    #[test]
+    fn supports_auto_legend_unclipped_markers_vlines_and_annotations() {
+        let json = r##"{
+            "experiment": "cms",
+            "edges": [5200, 5240, 5280, 5320, 5360],
+            "counts": [42, 185, 310, 48],
+            "fit_x": [5200, 5240, 5280, 5320, 5360],
+            "fit_y": [40, 175, 315, 50, 38],
+            "data_marker": "circle",
+            "data_marker_edge_color": "white",
+            "clip_markers": false,
+            "pull_style": "points",
+            "legend_pos": "auto",
+            "vlines": [{"x": 5279, "label": "m_{B}", "color": "crimson"}],
+            "annotations": [{"text": "Signal window", "x": 5280, "y": 330, "color": "navy"}]
+        }"##;
+        let spec = MassFitSpec::from_json(json).unwrap();
+        let svg = draw(&spec).unwrap().svg();
+        assert!(!svg.contains("NaN") && svg.contains("Signal window"));
     }
 }
