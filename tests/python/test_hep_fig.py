@@ -135,6 +135,14 @@ def test_kwargs_and_array_like_duck_typing(tmp_path: Path) -> None:
     )
     assert h2.to_png(dpi=90.0).startswith(b"\x89PNG")
 
+    # Dense 2D mass-plane with auto-rasterization, custom palette stops, discrete n_levels,
+    # shaded band + compound 3-line legend, auto-corner legend, rotated annotation, unclipped markers
+    h2_dense = hep_fig.hist2d(INPUTS / "hist2d_bands.json")
+    pdf_bytes = h2_dense.to_pdf()
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) < 120_000  # compact rasterized PDF for 100x100 = 10k cells!
+    assert h2_dense.to_png(dpi=100.0).startswith(b"\x89PNG")
+
 
 def test_fit_framework_wrappers(tmp_path: Path) -> None:
     stack_out = tmp_path / "stack.png"

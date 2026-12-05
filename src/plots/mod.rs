@@ -151,6 +151,246 @@ impl RefLine {
     }
 }
 
+/// Legend placement corner or automatic collision-avoiding selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegendPos {
+    Auto,
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+    None,
+}
+
+impl LegendPos {
+    pub fn parse(s: Option<&str>, default: Self) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase().replace(['_', ' '], "-")).as_deref() {
+            Some("auto" | "best") => Self::Auto,
+            Some("top-right" | "upper-right" | "right") => Self::TopRight,
+            Some("top-left" | "upper-left" | "left") => Self::TopLeft,
+            Some("bottom-right" | "lower-right") => Self::BottomRight,
+            Some("bottom-left" | "lower-left") => Self::BottomLeft,
+            Some("none" | "off" | "hide") => Self::None,
+            _ => default,
+        }
+    }
+}
+
+/// Coordinate system for a free-form [`Annotation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotationCoords {
+    /// User data coordinates `(x, y)` mapped through the plot [`Frame`] (including log scales).
+    Data,
+    /// Fraction of the frame rectangle `(0..1, 0..1)` where `(0, 0)` is bottom-left and `(1, 1)` is top-right.
+    Axes,
+    /// Fraction of the full canvas `(0..1, 0..1)` where `(0, 0)` is bottom-left and `(1, 1)` is top-right.
+    Ndc,
+}
+
+/// An arbitrary text annotation with optional rotation (explicit degrees or dynamic data-slope angle).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Annotation {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub coords: AnnotationCoords,
+    /// Explicit counter-clockwise rotation in degrees.
+    pub angle: Option<f64>,
+    /// Data-space direction `(dx, dy)` transformed through the frame to compute the exact screen angle
+    /// (keeps diagonal text parallel to kinematic lines across any aspect ratio or log scale).
+    pub angle_data: Option<(f64, f64)>,
+    pub color: Color,
+    pub size: f64,
+    /// ROOT TLatex alignment code (`11..33`, e.g. `12` left-center, `22` center-center, `32` right-center).
+    pub align: u8,
+    pub clip: bool,
+    pub bg: Option<(Color, f64)>,
+}
+
+fn parse_align(v: Option<&Value>, default: u8) -> u8 {
+    let Some(v) = v else {
+        return default;
+    };
+    if let Some(n) = v.as_u64() {
+        if (11..=33).contains(&n) {
+            return n as u8;
+        }
+    }
+    match v.as_str().map(|s| s.trim().to_ascii_lowercase().replace(['_', ' '], "-")).as_deref() {
+        Some("left" | "center-left" | "middle-left") => 12,
+        Some("center" | "centre" | "middle") => 22,
+        Some("right" | "center-right" | "middle-right") => 32,
+        Some("bottom-left" | "lower-left") => 11,
+        Some("bottom-center" | "bottom") => 21,
+        Some("bottom-right" | "lower-right") => 31,
+        Some("top-left" | "upper-left") => 13,
+        Some("top-center" | "top") => 23,
+        Some("top-right" | "upper-right") => 33,
+        _ => default,
+    }
+}
+
+impl Annotation {
+    pub fn parse_list(v: &Value, theme: Theme) -> Vec<Self> {
+        let Some(arr) = v.get("annotations").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(text) = item.get("text").and_then(Value::as_str) else {
+                continue;
+            };
+            let (Some(x), Some(y)) = (item.get("x").and_then(Value::as_f64), item.get("y").and_then(Value::as_f64)) else {
+                continue;
+            };
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let coords = match item.get("coords").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+                Some("axes" | "frame" | "rel" | "relative") => AnnotationCoords::Axes,
+                Some("ndc" | "canvas" | "figure") => AnnotationCoords::Ndc,
+                _ => AnnotationCoords::Data,
+            };
+            let angle = item.get("angle").and_then(Value::as_f64).filter(|a| a.is_finite());
+            let angle_data = item
+                .get("angle_data")
+                .and_then(Value::as_array)
+                .and_then(|a| {
+                    let (dx, dy) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
+                    (dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0)).then_some((dx, dy))
+                })
+                .or_else(|| {
+                    item.get("slope")
+                        .and_then(Value::as_f64)
+                        .filter(|s| s.is_finite())
+                        .map(|s| (1.0, s))
+                });
+            let color = item
+                .get("color")
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)))
+                .unwrap_or(Color::BLACK);
+            let size = item.get("size").and_then(Value::as_f64).unwrap_or(0.032).clamp(0.010, 0.12);
+            let align = parse_align(item.get("align"), 22);
+            let default_clip = coords == AnnotationCoords::Data;
+            let clip = item.get("clip").and_then(Value::as_bool).unwrap_or(default_clip);
+            let bg = item.get("bg_color").and_then(Value::as_str).and_then(|s| resolve_color(s, Some(theme))).map(|c| {
+                let a = item.get("bg_alpha").and_then(Value::as_f64).unwrap_or(0.82).clamp(0.0, 1.0);
+                (c, a)
+            });
+            out.push(Self { text: text.to_string(), x, y, coords, angle, angle_data, color, size, align, clip, bg });
+        }
+        out
+    }
+
+    /// Resolve anchor `(px, py)` in canvas pixels (`None` if non-positive on a log data axis).
+    pub fn pixel_pos(&self, f: &Frame, pad_rect: &PadRect) -> Option<(f64, f64)> {
+        match self.coords {
+            AnnotationCoords::Data => {
+                if (f.logx && self.x <= 0.0) || (f.logy && self.y <= 0.0) {
+                    return None;
+                }
+                Some((f.px(f.ux(self.x)), f.py(f.uy(self.y))))
+            }
+            AnnotationCoords::Axes => Some((
+                f.x0 + self.x * (f.x1 - f.x0),
+                f.bottom - self.y * (f.bottom - f.top),
+            )),
+            AnnotationCoords::Ndc => Some((pad_rect.x(self.x), pad_rect.y(self.y))),
+        }
+    }
+
+    /// Resolve the screen counter-clockwise angle in degrees (honouring `angle_data` / `slope`).
+    pub fn resolved_angle(&self, f: &Frame) -> f64 {
+        if let Some((dx, dy)) = self.angle_data {
+            let (x0, y0) = match self.coords {
+                AnnotationCoords::Data => (self.x, self.y),
+                _ => (0.5 * (f.xmin + f.xmax), 0.5 * (f.ymin + f.ymax)),
+            };
+            // Compute local pixel tangent for `(dx, dy)` in data space (works on linear & log axes)
+            let span_x = (f.xmax - f.xmin).abs().max(1e-9);
+            let span_y = (f.ymax - f.ymin).abs().max(1e-9);
+            let eps = 1e-3;
+            let step_x = if f.logx { x0.abs().max(f.xmin.max(1e-9)) * eps } else { span_x * eps };
+            let step_y = if f.logy { y0.abs().max(f.ymin.max(1e-9)) * eps } else { span_y * eps };
+            let scale = (step_x / dx.abs().max(1e-12)).min(step_y / dy.abs().max(1e-12)).min(1.0);
+            let (x1, y1) = (x0 + dx * scale, y0 + dy * scale);
+            if (!f.logx || (x0 > 0.0 && x1 > 0.0)) && (!f.logy || (y0 > 0.0 && y1 > 0.0)) {
+                let dpx = f.px(f.ux(x1)) - f.px(f.ux(x0));
+                let dpy = f.py(f.uy(y1)) - f.py(f.uy(y0)); // y points down on canvas
+                if dpx.hypot(dpy) > 1e-9 {
+                    return (-dpy).atan2(dpx).to_degrees();
+                }
+            }
+        }
+        self.angle.unwrap_or(0.0)
+    }
+
+    /// Approximate axis-aligned pixel bounding box `(x0, y0, x1, y1)` for auto-legend collision scoring.
+    pub fn bbox(&self, f: &Frame, pad_rect: &PadRect, pad: &Pad, font: u16) -> Option<(f64, f64, f64, f64)> {
+        let (px, py) = self.pixel_pos(f, pad_rect)?;
+        let sz = Latex::new(&self.text, 0.0, 0.0, self.size, font, self.align).size(pad);
+        let rad = self.resolved_angle(f).to_radians();
+        let (ca, sa) = (rad.cos().abs(), rad.sin().abs());
+        let w = sz.width * ca + sz.height() * sa;
+        let h = sz.width * sa + sz.height() * ca;
+        let h_align = self.align / 10;
+        let v_align = self.align % 10;
+        let x0 = match h_align {
+            1 => px,
+            3 => px - w,
+            _ => px - 0.5 * w,
+        };
+        let y0 = match v_align {
+            1 => py - h,
+            3 => py,
+            _ => py - 0.5 * h,
+        };
+        Some((x0, y0, x0 + w, y0 + h))
+    }
+}
+
+/// Draw either the frame-clipped (`clipped = true`) or unclipped (`clipped = false`) annotations.
+pub fn draw_annotations(
+    c: &mut Canvas,
+    pad: &Pad,
+    pad_rect: &PadRect,
+    f: &Frame,
+    annotations: &[Annotation],
+    font: u16,
+    clipped: bool,
+) {
+    for ann in annotations {
+        if ann.clip != clipped || ann.text.trim().is_empty() {
+            continue;
+        }
+        let Some((px, py)) = ann.pixel_pos(f, pad_rect) else {
+            continue;
+        };
+        let ang = ann.resolved_angle(f);
+        if let Some((bg_col, bg_alpha)) = ann.bg {
+            if ang.abs() < 1e-3 {
+                if let Some((bx0, by0, bx1, by1)) = ann.bbox(f, pad_rect, pad, font) {
+                    let pad_px = 5.0;
+                    c.rect_alpha(
+                        bx0 - pad_px,
+                        by0 - pad_px,
+                        (bx1 - bx0) + 2.0 * pad_px,
+                        (by1 - by0) + 2.0 * pad_px,
+                        Some((bg_col, bg_alpha)),
+                        None,
+                    );
+                }
+            }
+        }
+        let mut ltx = Latex::new(&ann.text, pix(px), pix(py), ann.size, font, ann.align).color(ann.color);
+        if ang.abs() > 1e-6 {
+            ltx = ltx.angle(ang);
+        }
+        ltx.draw(c, pad);
+    }
+}
+
 /// Common experiment / luminosity / axis metadata shared across standard plots.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meta {
@@ -168,6 +408,9 @@ pub struct Meta {
     pub y_range: Option<(f64, f64)>,
     pub width: Option<f64>,
     pub height: Option<f64>,
+    pub legend_alpha: Option<f64>,
+    pub legend_bg: Option<Color>,
+    pub annotations: Vec<Annotation>,
 }
 
 impl Meta {
@@ -226,6 +469,9 @@ impl Meta {
         let width = v.get("width").and_then(Value::as_f64).filter(|&x| x.is_finite() && (400.0..=2400.0).contains(&x));
         let height =
             v.get("height").and_then(Value::as_f64).filter(|&x| x.is_finite() && (320.0..=2000.0).contains(&x));
+        let legend_alpha = v.get("legend_alpha").and_then(Value::as_f64).map(|a| a.clamp(0.0, 1.0));
+        let legend_bg = v.get("legend_bg").and_then(Value::as_str).and_then(|c| resolve_color(c, Some(theme)));
+        let annotations = Annotation::parse_list(v, theme);
         Meta {
             theme,
             grid,
@@ -241,6 +487,9 @@ impl Meta {
             y_range: range("y_range"),
             width,
             height,
+            legend_alpha,
+            legend_bg,
+            annotations,
         }
     }
 }
@@ -790,6 +1039,80 @@ pub struct LegendItem {
     pub marker: Option<(i32, f64, Color)>,
 }
 
+/// Extended legend entry supporting compound 3-line expected ±1σ swatches (`band_lines` + center `line`
+/// + optional `fill`) and contrasting marker outlines (`marker_edge`).
+#[derive(Debug, Clone)]
+pub struct RichLegendItem {
+    pub label: String,
+    pub fill: Option<(Color, f64)>,
+    /// Flanking top & bottom horizontal lines (for 3-line expected ±1σ or outlined band swatches).
+    pub band_lines: Option<(Color, f64, LineStyle)>,
+    pub line: Option<(Color, f64, LineStyle)>,
+    pub marker: Option<(i32, f64, Color)>,
+    pub marker_edge: Option<Color>,
+}
+
+impl From<&LegendItem> for RichLegendItem {
+    fn from(it: &LegendItem) -> Self {
+        Self {
+            label: it.label.clone(),
+            fill: it.fill,
+            band_lines: None,
+            line: it.line,
+            marker: it.marker,
+            marker_edge: None,
+        }
+    }
+}
+
+/// Styling for a legend box (frameless transparent, frosted translucent, or classic bordered white).
+#[derive(Debug, Clone, Copy)]
+pub struct LegendBoxStyle {
+    pub frame: bool,
+    pub bg: Color,
+    pub alpha: f64,
+    pub border: Option<Color>,
+    pub font: u16,
+}
+
+impl LegendBoxStyle {
+    pub fn from_meta(meta: &Meta) -> Self {
+        let frame = meta.theme.legend_frame;
+        let alpha = meta.legend_alpha.unwrap_or(if frame { 1.0 } else { 0.0 });
+        let bg = meta.legend_bg.unwrap_or(Color::WHITE);
+        let border = frame.then_some(Color(0.78, 0.78, 0.78));
+        Self { frame, bg, alpha, border, font: meta.theme.font }
+    }
+
+    pub fn from_theme(theme: Theme) -> Self {
+        Self {
+            frame: theme.legend_frame,
+            bg: Color::WHITE,
+            alpha: if theme.legend_frame { 1.0 } else { 0.0 },
+            border: theme.legend_frame.then_some(Color(0.78, 0.78, 0.78)),
+            font: theme.font,
+        }
+    }
+}
+
+/// Compute `(width, height)` in pixels of a legend box for `items`.
+pub fn rich_legend_box_size(items: &[RichLegendItem], pad: &Pad, text_size: f64, style: LegendBoxStyle) -> (f64, f64) {
+    if items.is_empty() {
+        return (0.0, 0.0);
+    }
+    let has_box = style.frame || style.alpha > 0.0;
+    let pad_x = if has_box { 12.0 } else { 6.0 };
+    let pad_y = if has_box { 9.0 } else { 4.0 };
+    let sym_w = 34.0;
+    let gap = 10.0;
+    let row_h = (text_size * pad.height * 1.48).max(24.0);
+    let max_tw = items
+        .iter()
+        .map(|it| Latex::new(&it.label, 0.0, 0.0, text_size, style.font, 12).size(pad).width)
+        .fold(0.0f64, f64::max);
+    (pad_x + sym_w + gap + max_tw + pad_x, 2.0 * pad_y + items.len() as f64 * row_h)
+}
+
 /// Compute the height (pixels) of a legend box rendered by [`draw_legend_box`].
 pub fn legend_box_height(n_items: usize, pad: &Pad, text_size: f64, theme: Theme) -> f64 {
     if n_items == 0 {
@@ -798,6 +1121,70 @@ pub fn legend_box_height(n_items: usize, pad: &Pad, text_size: f64, theme: Theme
     let pad_y = if theme.legend_frame { 9.0 } else { 4.0 };
     let row_h = (text_size * pad.height * 1.48).max(24.0);
     2.0 * pad_y + n_items as f64 * row_h
+}
+
+/// Draw a styled legend supporting compound swatches (`fill` + flanking `band_lines` + center `line`
+/// + `marker`/`marker_edge`), transparent frameless layout, or translucent frosted backgrounds.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_rich_legend_box(
+    c: &mut Canvas,
+    pad: &Pad,
+    items: &[RichLegendItem],
+    x_anchor: f64,
+    y_top: f64,
+    right_align: bool,
+    text_size: f64,
+    style: LegendBoxStyle,
+) {
+    if items.is_empty() {
+        return;
+    }
+    let has_box = style.frame || style.alpha > 0.0;
+    let pad_x = if has_box { 12.0 } else { 6.0 };
+    let pad_y = if has_box { 9.0 } else { 4.0 };
+    let sym_w = 34.0;
+    let gap = 10.0;
+    let row_h = (text_size * pad.height * 1.48).max(24.0);
+    let (box_w, box_h) = rich_legend_box_size(items, pad, text_size, style);
+    let bx = if right_align { x_anchor - box_w } else { x_anchor };
+    if has_box {
+        let fill = (style.alpha > 0.0).then_some((style.bg, style.alpha));
+        let border = style.border.map(|col| Stroke::solid(col, c.line_unit()));
+        c.rect_alpha(bx, y_top, box_w, box_h, fill, border.as_ref());
+    }
+
+    for (i, it) in items.iter().enumerate() {
+        let cy = y_top + pad_y + (i as f64 + 0.5) * row_h;
+        let sx0 = bx + pad_x;
+        let sx1 = sx0 + sym_w;
+        let sxm = 0.5 * (sx0 + sx1);
+        let hh = 0.34 * row_h;
+        if let Some((col, alpha)) = it.fill {
+            c.root_box(sx0, cy - hh, sx1, cy + hh, col, alpha);
+        }
+        if let Some((col, w, ls)) = it.band_lines {
+            if !ls.is_none() {
+                let s = ls.stroke(c, col, w);
+                c.line(sx0, cy - hh, sx1, cy - hh, &s);
+                c.line(sx0, cy + hh, sx1, cy + hh, &s);
+            }
+        }
+        if let Some((col, w, ls)) = it.line {
+            if !ls.is_none() {
+                let s = ls.stroke(c, col, w);
+                c.line(sx0, cy, sx1, cy, &s);
+            }
+        }
+        if let Some((m_style, m_size, col)) = it.marker {
+            marker::draw(c, m_style, sxm, cy, m_size, col);
+            if let Some(edge_col) = it.marker_edge {
+                if let Some(open) = marker::open_counterpart(m_style) {
+                    marker::draw(c, open, sxm, cy, m_size, edge_col);
+                }
+            }
+        }
+        Latex::new(&it.label, pix(sx1 + gap), pix(cy), text_size, style.font, 12).draw(c, pad);
+    }
 }
 
 /// Draw an auto-sized legend anchored at `(x_anchor, y_top)` in pixels, styled according to `theme`
@@ -813,46 +1200,8 @@ pub fn draw_legend_box(
     text_size: f64,
     theme: Theme,
 ) {
-    if items.is_empty() {
-        return;
-    }
-    let pad_x = if theme.legend_frame { 12.0 } else { 6.0 };
-    let pad_y = if theme.legend_frame { 9.0 } else { 4.0 };
-    let sym_w = 34.0;
-    let gap = 10.0;
-    let row_h = (text_size * pad.height * 1.48).max(24.0);
-    let max_tw = items
-        .iter()
-        .map(|it| Latex::new(&it.label, 0.0, 0.0, text_size, theme.font, 12).size(pad).width)
-        .fold(0.0f64, f64::max);
-    let box_w = pad_x + sym_w + gap + max_tw + pad_x;
-    let box_h = 2.0 * pad_y + items.len() as f64 * row_h;
-    let bx = if right_align { x_anchor - box_w } else { x_anchor };
-    if theme.legend_frame {
-        let border = Stroke::solid(Color(0.78, 0.78, 0.78), c.line_unit());
-        c.rect(bx, y_top, box_w, box_h, Some(Color::WHITE), Some(&border));
-    }
-
-    for (i, it) in items.iter().enumerate() {
-        let cy = y_top + pad_y + (i as f64 + 0.5) * row_h;
-        let sx0 = bx + pad_x;
-        let sx1 = sx0 + sym_w;
-        let sxm = 0.5 * (sx0 + sx1);
-        if let Some((col, alpha)) = it.fill {
-            let hh = 0.34 * row_h;
-            c.root_box(sx0, cy - hh, sx1, cy + hh, col, alpha);
-        }
-        if let Some((col, w, style)) = it.line {
-            if !style.is_none() {
-                let s = style.stroke(c, col, w);
-                c.line(sx0, cy, sx1, cy, &s);
-            }
-        }
-        if let Some((m_style, m_size, col)) = it.marker {
-            marker::draw(c, m_style, sxm, cy, m_size, col);
-        }
-        Latex::new(&it.label, pix(sx1 + gap), pix(cy), text_size, theme.font, 12).draw(c, pad);
-    }
+    let rich: Vec<RichLegendItem> = items.iter().map(RichLegendItem::from).collect();
+    draw_rich_legend_box(c, pad, &rich, x_anchor, y_top, right_align, text_size, LegendBoxStyle::from_theme(theme));
 }
 
 /// Extract a numeric array from JSON field `key`.

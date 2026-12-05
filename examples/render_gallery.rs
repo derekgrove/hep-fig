@@ -497,6 +497,141 @@ fn main() {
         );
     }
 
+    // 25. Dense 2D mass-plane exclusion figure with auto-rasterized 20-level YlGnBu_r heatmap,
+    // shaded ±1σ band, compound 3-line legend swatch, auto-corner frameless legend, rotated diagonal
+    // kinematic annotation (`slope: 1.0`), and unclipped frame-border markers (`clip_markers: false`).
+    {
+        let n = 100usize;
+        let (x0, x1) = (100.0, 900.0);
+        let (y0, y1) = (0.0, 650.0);
+        let mut rows = Vec::with_capacity(n);
+        for iy in 0..n {
+            let y = y0 + (iy as f64 + 0.5) * (y1 - y0) / n as f64;
+            let mut row = Vec::with_capacity(n);
+            for ix in 0..n {
+                let x = x0 + (ix as f64 + 0.5) * (x1 - x0) / n as f64;
+                if y > x - 80.0 {
+                    row.push(0.0);
+                } else {
+                    let dm = (x - y).max(20.0);
+                    let z = 0.08 * ((x - 100.0) / 145.0).exp() * (1.0 + 45.0 / dm);
+                    row.push((z * 1000.0).round() / 1000.0);
+                }
+            }
+            rows.push(row);
+        }
+        // Smooth analytic 2D exclusion contours + ±1σ ribbon in the lower-left mass plane
+        let t_vals: Vec<f64> = (0..=40).map(|k| k as f64 / 40.0 * std::f64::consts::FRAC_PI_2).collect();
+        let contour = |rx: f64, ry: f64| -> (Vec<f64>, Vec<f64>) {
+            let mut xs = Vec::new();
+            let mut ys = Vec::new();
+            for &t in &t_vals {
+                let cx = 100.0 + rx * t.cos();
+                let cy = ry * t.sin();
+                if cy <= cx - 82.0 {
+                    xs.push((cx * 10.0).round() / 10.0);
+                    ys.push((cy * 10.0).round() / 10.0);
+                }
+            }
+            (xs, ys)
+        };
+        let (ex_lo_x, ex_lo_y) = contour(510.0, 310.0);
+        let (ex_mid_x, ex_mid_y) = contour(565.0, 355.0);
+        let (ex_hi_x, ex_hi_y) = contour(620.0, 400.0);
+        let (obs_x, obs_y) = contour(545.0, 340.0);
+        let spec = serde_json::json!({
+            "experiment": "cms",
+            "status": "Preliminary",
+            "lumi_label": "138 fb^{-1} (13 TeV)",
+            "extra_lines": ["pp #rightarrow X_{1} X_{2} (simplified plane)"],
+            "x_title": "m_{1} [GeV]",
+            "y_title": "m_{2} [GeV]",
+            "z_title": "95% CL upper limit on #sigma [pb]",
+            "x_range": [x0, x1],
+            "y_range": [y0, y1],
+            "values": rows,
+            "palette": "ylgnbu_r",
+            "n_levels": 20,
+            "log_z": true,
+            "z_range": [0.05, 50.0],
+            "rasterize": "auto",
+            "legend_pos": "auto",
+            "legend_frame": false,
+            "clip_markers": false,
+            "bands": [{
+                "label": "Expected #pm 1#sigma_{exp}",
+                "x_lo": ex_lo_x, "y_lo": ex_lo_y,
+                "x_hi": ex_hi_x, "y_hi": ex_hi_y,
+                "color": "#C0392B",
+                "alpha": 0.22,
+                "edge_color": "#C0392B",
+                "edge_style": "dotted",
+                "edge_width": 1.6,
+                "center_x": ex_mid_x, "center_y": ex_mid_y,
+                "center_color": "#C0392B",
+                "center_style": "dashed",
+                "center_width": 2.4
+            }],
+            "overlays": [
+                {
+                    "label": "Observed",
+                    "x": obs_x, "y": obs_y,
+                    "color": "black",
+                    "style": "solid",
+                    "line_width": 2.6
+                },
+                {
+                    "label": "Benchmark grid",
+                    "x": [100.0, 200.0, 350.0, 500.0, 650.0, 800.0, 900.0],
+                    "y": [0.0, 0.0, 120.0, 220.0, 320.0, 420.0, 0.0],
+                    "color": "#111111",
+                    "style": "none",
+                    "marker": "diamond",
+                    "marker_size": 1.15,
+                    "marker_edge_color": "white"
+                },
+                {
+                    "x": [100.0, 730.0],
+                    "y": [20.0, 650.0],
+                    "color": "#666666",
+                    "style": "dashed",
+                    "line_width": 1.3
+                }
+            ],
+            "annotations": [
+                {
+                    "text": "m_{1} #minus m_{2} < 80 GeV (forbidden)",
+                    "x": 385.0, "y": 355.0,
+                    "slope": 1.0,
+                    "color": "#555555",
+                    "size": 0.032
+                },
+                {
+                    "text": "95% CL excluded",
+                    "x": 285.0, "y": 52.0,
+                    "color": "white",
+                    "size": 0.030
+                }
+            ]
+        });
+        fs::write(
+            inputs.join("hist2d_bands.json"),
+            serde_json::to_string_pretty(&spec).expect("serialize hist2d_bands.json"),
+        )
+        .expect("write hist2d_bands.json");
+        run_cli(
+            &bin,
+            &[
+                "hist2d",
+                &inp("hist2d_bands.json"),
+                "--dpi",
+                "180",
+                "--out",
+                &fig("hist2d_bands.png"),
+            ],
+        );
+    }
+
     // Cross-experiment theme showcase: the exact same brazil.json rendered in CMS, ATLAS, LHCb, and ALICE themes
     for (exp, status) in [
         ("cms", "Preliminary"),

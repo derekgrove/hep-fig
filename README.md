@@ -26,7 +26,7 @@ Analysis-agnostic publication figures for HEP statistical fits, without a ROOT i
 | `hep-fig massfit` | Invariant-mass / observable fit with component PDFs and lower pull panel | JSON specification (`massfit.json`) |
 | `hep-fig spectrum` | Data spectrum / $R_{AA}$ with stat bars, syst boxes, theory bands, and global norm box | JSON specification (`spectrum.json`) |
 | `hep-fig hist` (`hist1d`) | Generic 1D histogram (pre-binned or raw samples; step, filled, hatched, bar, points, stacked; log-x/y; grids) | JSON specification (`hist.json`) |
-| `hep-fig hist2d` | Generic 2D histogram / Dalitz heatmap (pre-binned or raw x/y; log-x/y/z; 13 palettes; grids; contours; box) | JSON specification (`hist2d.json`) |
+| `hep-fig hist2d` | Generic 2D histogram / Dalitz / exclusion plane (pre-binned or raw x/y; log-x/y/z; 19+ custom palettes & `n_levels`; auto-rasterized dense PDFs; shaded bands; auto-corner legend; rotated annotations; unclipped border markers) | JSON specification (`hist2d.json`) |
 | `hep-fig schema` | Machine-readable JSON input schema and CLI syntax for any figure (for scripts & LLMs) | `[figure]` or `--all` |
 
 ROOT files are read natively via [hep-root](https://crates.io/crates/hep-root); no ROOT install is required. All outputs can be written as vector `.pdf`, `.svg`, or raster `.png` (`--format`, `--dpi`).

@@ -100,6 +100,21 @@ pub fn draw(c: &mut Canvas, style: i32, x: f64, y: f64, size: f64, color: Color)
     }
 }
 
+/// Matching open-outline marker style for a filled marker (`20->24`, `21->25`, `22->26`, `23->32`,
+/// `33->27`, `29->30`, `34->28`), used to draw a contrasting edge around filled markers.
+pub fn open_counterpart(style: i32) -> Option<i32> {
+    match style {
+        20 => Some(24),
+        21 => Some(25),
+        22 => Some(26),
+        23 => Some(32),
+        33 => Some(27),
+        29 => Some(30),
+        34 => Some(28),
+        _ => None,
+    }
+}
+
 /// Half the gap (x, y), in pixels, that error bars leave around a marker of `style` and `size`: the marker's half
 /// size in whole pixels, less across the narrow shapes, none for dots and line shapes. The per-style fractions are
 /// ROOT's (see NOTICE), so that error bars meet the markers where they do in ROOT's figures.

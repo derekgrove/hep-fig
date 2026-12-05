@@ -1,13 +1,18 @@
-//! Generic continuous 2D histogram / density / Dalitz / phase-space plot (`hep-fig hist2d`).
+//! Generic continuous 2D histogram / density / Dalitz / mass-plane exclusion plot (`hep-fig hist2d`).
 //!
 //! Accepts either pre-binned 2D arrays (`x_edges`, `y_edges`, `values[iy][ix]`, with optional
 //! auto-generated edges) or raw unbinned `(x, y)` scatter samples (+ optional `weights` and
 //! `bins`/`x_bins`/`y_bins`), with linear or logarithmic scales on all three axes (`log_x`,
-//! `log_y`, `log_z`), 13 colour palettes (each reversible via `_r`), `colz` heatmap and `box`
-//! proportional-box draw modes, optional bin value text labels, marching-squares iso-contours,
-//! configurable over-cell major/minor grid lines, overlaid curves and reference lines, and full
-//! cross-experiment styling (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
+//! `log_y`, `log_z`), 19 built-in palettes (all reversible via `_r`) plus custom `palette` /
+//! `palette_stops`, discrete `n_levels` / `z_levels` (`BoundaryNorm`) quantization, automatic
+//! rasterized PNG heatmap embedding for dense grids (`rasterize: "auto"|true|false`), shaded
+//! 2D bands / multi-ring polygons (`bands`), overlays with unclipped frame-border markers
+//! (`clip_markers: false`), compound 3-line / band-line legend swatches, auto-corner legend
+//! placement (`legend_pos: "auto"`), arbitrary rotated annotations (`annotations`, including
+//! dynamic `angle_data` / `slope`), over-cell major/minor grid lines, marching-squares
+//! iso-contours, and full cross-experiment styling (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::Value;
@@ -20,9 +25,9 @@ use crate::render::zaxis::{gradient, viridis, PaletteAxis};
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    draw_axes_with_grid, draw_grid_lines, draw_legend_box, draw_meta_header, draw_ref_lines, json_f64_vec,
-    json_opt_f64_vec, parse_marker, redraw_frame_ticks, resolve_color, GridConfig, LegendItem, LineStyle, Meta,
-    RefLine, H, W,
+    draw_annotations, draw_axes_with_grid, draw_grid_lines, draw_meta_header, draw_ref_lines, draw_rich_legend_box,
+    json_f64_vec, json_opt_f64_vec, parse_marker, redraw_frame_ticks, resolve_color, rich_legend_box_size, GridConfig,
+    LegendBoxStyle, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -35,47 +40,77 @@ pub const SCHEMA: &str = r##"{
     "y": "number[] (unbinned scatter mode) — raw y samples matching `x`",
     "weights": "number[] (optional) — per-point weights matching `x` and `y`",
     "bins": "integer (default: 20) or [nx, ny] — bin counts when binning raw `x`/`y` samples",
-    "x_bins": "integer or number[] (optional) — x bin count or explicit x edges",
-    "y_bins": "integer or number[] (optional) — y bin count or explicit y edges",
-    "x_bin_scale": "auto (log if log_x else linear) | linear | log",
-    "y_bin_scale": "auto (log if log_y else linear) | linear | log",
-    "flow": "ignore (default) | clamp — fold out-of-range samples into edge bins",
-    "draw": "colz (default) | box — filled colour heatmap or ROOT-style proportional boxes",
+    "x_bins": "integer or number[] (optional)", "y_bins": "integer or number[] (optional)",
+    "x_bin_scale": "auto | linear | log", "y_bin_scale": "auto | linear | log",
+    "flow": "ignore (default) | clamp",
+    "draw": "colz (default) | box",
     "box_color": "colour (optional; used when draw='box')",
-    "palette": "viridis (default) | bird | plasma | inferno | magma | cividis | turbo | coolwarm | rdbu | blues | reds | greens | greys (append `_r` to reverse any palette)",
-    "log_z": "bool (default: false; or z_scale: 'linear'|'log') — logarithmic colour scale",
-    "z_range": "[min, max] (optional)",
-    "z_title": "string (default: Events)",
+    "palette": "viridis (default) | bird | plasma | inferno | magma | cividis | turbo | coolwarm | rdbu | ylgnbu | ylorrd | pubu | pubugn | bupu | spectral | blues | reds | greens | greys (append `_r` to reverse) OR string[] of hex/named colours",
+    "palette_stops": "[[stop_0_to_1, colour], ...] (optional) — arbitrary custom colourmap stops",
+    "n_levels": "integer (optional, e.g. 20) — quantize colour map and colour bar into N discrete levels",
+    "z_levels": "number[] (optional) — explicit BoundaryNorm interval boundaries (strictly increasing)",
+    "rasterize": "auto (default: rasterize when nx*ny > 2500) | true | false — embed dense heatmap layer as compressed PNG inside SVG/PDF while keeping axes/contours/text pure vector",
+    "log_z": "bool (default: false; or z_scale: 'linear'|'log')",
+    "z_range": "[min, max] (optional)", "z_title": "string (default: Events)",
     "show_colorbar": "bool (default: true for colz, false for box)",
-    "mask_zeros": "bool (default: true) — render <= 0 bins white (ideal for Dalitz / kinematic boundaries)",
+    "mask_zeros": "bool (default: true) — render <= 0 bins white",
     "normalize": "false (default) | true / unit | density | row | col",
-    "show_values": "bool (default: false) — print bin values inside cells with automatic text contrast",
+    "show_values": "bool (default: false) — print bin values inside cells with automatic contrast",
     "value_format": "g (default) | .0f | .1f | .2f | .2e",
     "contours": "integer N (auto levels) or number[] (explicit z-levels) — marching-squares iso-contours",
-    "contour_color": "colour (default: #FFFFFF on dark palettes, #1A1A1A on light palettes)",
-    "contour_style": "solid (default) | dashed | dotted | dashdot | longdash",
-    "contour_width": "number (default: 1.8)",
+    "contour_color": "colour", "contour_style": "solid | dashed | dotted | dashdot", "contour_width": "number",
+    "bands": [{
+      "label": "string (optional) — legend label",
+      "polygons": "[[[x, y], ...], ...] (multi-ring even-odd polygons, supports holes/annuli)",
+      "polygon": "[[x, y], ...] (or x + y arrays for a single closed polygon)",
+      "x_lo": "number[]", "y_lo": "number[]", "x_hi": "number[]", "y_hi": "number[] (paired ribbon band)",
+      "color": "colour (fill colour)", "alpha": "number 0..1 (default: 0.25; 0 for lines-only)",
+      "edge_color": "colour (optional)", "edge_style": "none (default) | solid | dashed | dotted | dashdot",
+      "edge_width": "number (default: 1.5)",
+      "center_x": "number[] (optional median curve)", "center_y": "number[]",
+      "center_color": "colour (optional)", "center_style": "dashed (default) | solid | dotted | ...",
+      "center_width": "number (default: 2.4)",
+      "zorder": "below (default) | above"
+    }],
     "overlays": [{
       "label": "string (optional)",
       "x": "number[]", "y": "number[]",
-      "color": "#RRGGBB, named colour, or C0..C9 (default: black)",
+      "color": "#RRGGBB, named colour, or C0..C9",
       "style": "solid | dashed (default) | dotted | dashdot | longdash | none",
       "line_width": "number (default: 2.2)",
-      "marker": "circle | square | triangle | diamond | ... | none",
-      "marker_size": "number (default: 1.0)"
+      "marker": "circle (o) | square (s) | triangle (^) | diamond (d) | star (*) | ... | none",
+      "marker_size": "number (default: 1.0)",
+      "marker_edge_color": "colour (optional contrasting outline around filled markers)",
+      "clip": "bool (default: true) — clip overlay curve to frame",
+      "clip_markers": "bool (optional override of top-level clip_markers)",
+      "legend_band_lines": "bool or {color, style, width} — add flanking top/bottom lines to this overlay's legend swatch (e.g. 3-line expected ±1σ)",
+      "legend_fill": "{color, alpha} — add shaded band fill to this overlay's legend swatch"
     }],
-    "vlines": "[number | {x, label, color, style, width}] — vertical reference lines",
-    "hlines": "[number | {y, label, color, style, width}] — horizontal reference lines",
-    "grid": "bool (default: false on hist2d) — draw grid lines over heatmap cells",
-    "grid_x": "bool", "grid_y": "bool", "minor_grid": "bool",
-    "grid_style": "dotted (default) | dashed | solid | dashdot",
-    "grid_color": "colour (auto contrast if omitted)", "grid_width": "number", "grid_alpha": "number 0..1",
+    "clip_markers": "bool (default: true) — set false to keep frame-boundary markers unclipped (like clip_on=False)",
+    "legend_pos": "top-right (default) | auto | top-left | bottom-right | bottom-left | none",
+    "legend_frame": "bool (optional theme override; false for transparent frameless legend)",
+    "legend_alpha": "number 0..1 (optional legend background opacity)",
+    "legend_bg": "colour (optional legend background colour; default white)",
+    "legend_size": "number (optional legend text size; default 0.031)",
+    "legend_entries": "[{label, fill, fill_alpha, band_lines, line, style, line_width, marker, marker_size, marker_edge_color}] (optional explicit legend rows)",
+    "annotations": [{
+      "text": "string (ROOT TLatex markup)",
+      "x": "number", "y": "number",
+      "coords": "data (default) | axes (0..1 in frame) | ndc (0..1 on canvas)",
+      "angle": "number (CCW degrees, optional)",
+      "angle_data": "[dx, dy] (or slope: number) — compute exact visual screen angle along data slope",
+      "color": "colour (default: black)", "size": "number (default: 0.032)",
+      "align": "left | center (default) | right | top-left | bottom-right | 11..33",
+      "clip": "bool (default: true for data, false for axes/ndc)",
+      "bg_color": "colour (optional)", "bg_alpha": "number 0..1 (default: 0.82)"
+    }],
+    "vlines": "[number | {x, label, color, style, width}]", "hlines": "[number | {y, label, color, style, width}]",
+    "grid": "bool (default: false)", "grid_x": "bool", "grid_y": "bool", "minor_grid": "bool",
+    "grid_style": "dotted | dashed | solid | dashdot", "grid_color": "colour", "grid_width": "number", "grid_alpha": "number",
     "experiment": "cms | atlas | lhcb | alice | dune | none",
-    "status": "string (e.g. Preliminary, Simulation, '')",
-    "label_loc": "0..5 or above | top-left | top-right | atlas",
-    "extra_lines": "string[] (optional annotations)",
-    "x_title": "string", "y_title": "string", "title": "string",
-    "log_x": "bool (or x_scale: 'linear'|'log')", "log_y": "bool (or y_scale: 'linear'|'log')",
+    "status": "string", "label_loc": "0..5 or above | top-left | top-right | atlas",
+    "extra_lines": "string[]", "x_title": "string", "y_title": "string", "title": "string",
+    "log_x": "bool (or x_scale)", "log_y": "bool (or y_scale)",
     "x_range": "[min, max]", "y_range": "[min, max]", "lumi_label": "string",
     "width": "number 400..2400", "height": "number 320..2000"
   }
@@ -92,6 +127,12 @@ pub enum Hist2dPalette {
     Turbo,
     Coolwarm,
     RdBu,
+    YlGnBu,
+    YlOrRd,
+    PuBu,
+    PuBuGn,
+    BuPu,
+    Spectral,
     Blues,
     Reds,
     Greens,
@@ -117,6 +158,12 @@ impl Hist2dPalette {
             "turbo" => Self::Turbo,
             "coolwarm" => Self::Coolwarm,
             "rdbu" => Self::RdBu,
+            "ylgnbu" => Self::YlGnBu,
+            "ylorrd" => Self::YlOrRd,
+            "pubu" => Self::PuBu,
+            "pubugn" => Self::PuBuGn,
+            "bupu" => Self::BuPu,
+            "spectral" => Self::Spectral,
             "blues" | "blue" => Self::Blues,
             "reds" | "red" => Self::Reds,
             "greens" | "green" => Self::Greens,
@@ -127,11 +174,29 @@ impl Hist2dPalette {
     }
 
     fn is_diverging(self) -> bool {
-        matches!(self, Self::RdBu | Self::Coolwarm)
+        matches!(self, Self::RdBu | Self::Coolwarm | Self::Spectral)
     }
 
-    fn is_light_background(self) -> bool {
-        matches!(self, Self::Blues | Self::Reds | Self::Greens | Self::Greys | Self::Coolwarm | Self::RdBu)
+    fn is_light_background(self, reversed: bool) -> bool {
+        if reversed {
+            matches!(self, Self::Viridis | Self::Bird | Self::Plasma | Self::Inferno | Self::Magma | Self::Cividis)
+        } else {
+            matches!(
+                self,
+                Self::Blues
+                    | Self::Reds
+                    | Self::Greens
+                    | Self::Greys
+                    | Self::Coolwarm
+                    | Self::RdBu
+                    | Self::YlGnBu
+                    | Self::YlOrRd
+                    | Self::PuBu
+                    | Self::PuBuGn
+                    | Self::BuPu
+                    | Self::Spectral
+            )
+        }
     }
 
     fn colors(self, reversed: bool) -> Vec<Color> {
@@ -187,6 +252,48 @@ impl Hist2dPalette {
                 &[0.675, 0.812, 0.985, 0.384, 0.169],
                 255,
             ),
+            Self::YlGnBu => gradient(
+                &[0.0, 0.125, 0.25, 0.375, 0.50, 0.625, 0.75, 0.875, 1.0],
+                &[1.000, 0.929, 0.780, 0.498, 0.255, 0.114, 0.133, 0.145, 0.031],
+                &[1.000, 0.973, 0.914, 0.804, 0.714, 0.569, 0.369, 0.204, 0.114],
+                &[0.851, 0.694, 0.706, 0.733, 0.769, 0.753, 0.659, 0.580, 0.345],
+                255,
+            ),
+            Self::YlOrRd => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[1.000, 0.996, 0.992, 0.890, 0.502],
+                &[1.000, 0.851, 0.553, 0.102, 0.000],
+                &[0.800, 0.463, 0.235, 0.110, 0.149],
+                255,
+            ),
+            Self::PuBu => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[1.000, 0.816, 0.455, 0.020, 0.008],
+                &[0.969, 0.820, 0.663, 0.439, 0.220],
+                &[0.984, 0.902, 0.812, 0.690, 0.345],
+                255,
+            ),
+            Self::PuBuGn => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[1.000, 0.816, 0.404, 0.008, 0.004],
+                &[0.969, 0.820, 0.663, 0.506, 0.275],
+                &[0.984, 0.902, 0.812, 0.541, 0.212],
+                255,
+            ),
+            Self::BuPu => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[0.969, 0.749, 0.549, 0.533, 0.302],
+                &[0.988, 0.827, 0.588, 0.255, 0.000],
+                &[0.992, 0.902, 0.776, 0.616, 0.294],
+                255,
+            ),
+            Self::Spectral => gradient(
+                &[0.0, 0.25, 0.50, 0.75, 1.0],
+                &[0.620, 0.957, 1.000, 0.400, 0.369],
+                &[0.004, 0.427, 1.000, 0.761, 0.310],
+                &[0.259, 0.263, 0.749, 0.647, 0.635],
+                255,
+            ),
             Self::Blues => gradient(
                 &[0.0, 0.35, 0.70, 1.0],
                 &[0.969, 0.620, 0.192, 0.031],
@@ -230,6 +337,13 @@ pub enum Hist2dDraw {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RasterMode {
+    Auto,
+    Always,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Norm2d {
     None,
     Unit,
@@ -256,6 +370,26 @@ impl Norm2d {
     }
 }
 
+/// A 2D shaded uncertainty band / multi-ring polygon (with optional outlines and median curve).
+#[derive(Debug, Clone)]
+pub struct Hist2dBand {
+    pub label: String,
+    /// One or more closed polygon rings (filled using even-odd rule so holes/annuli work cleanly).
+    pub rings: Vec<Vec<(f64, f64)>>,
+    /// Separate open boundary curves stroked when `edge_style != None` (for paired `x_lo`/`x_hi` ribbons).
+    pub open_edges: Vec<Vec<(f64, f64)>>,
+    pub color: Color,
+    pub alpha: f64,
+    pub edge_color: Color,
+    pub edge_style: LineStyle,
+    pub edge_width: f64,
+    pub center: Option<Vec<(f64, f64)>>,
+    pub center_color: Color,
+    pub center_style: LineStyle,
+    pub center_width: f64,
+    pub above_overlays: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Hist2dOverlay {
     pub label: String,
@@ -266,6 +400,13 @@ pub struct Hist2dOverlay {
     pub line_width: f64,
     pub marker: Option<i32>,
     pub marker_size: f64,
+    pub marker_edge_color: Option<Color>,
+    pub clip: bool,
+    pub clip_markers: Option<bool>,
+    /// Optional flanking top/bottom lines in this overlay's legend swatch (e.g. 3-line expected ±1σ).
+    pub legend_band_lines: Option<(Color, f64, LineStyle)>,
+    /// Optional translucent band fill in this overlay's legend swatch.
+    pub legend_fill: Option<(Color, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -285,6 +426,13 @@ pub struct Hist2dSpec {
     pub box_color: Color,
     pub palette: Hist2dPalette,
     pub palette_reversed: bool,
+    /// Optional custom colourmap stops `(t in 0..1, Color)`. Overrides built-in `palette` when non-empty.
+    pub custom_palette: Vec<(f64, Color)>,
+    /// Optional discrete level count (`BoundaryNorm` / ROOT `SetNumberContours`).
+    pub n_levels: Option<usize>,
+    /// Optional explicit strictly increasing `BoundaryNorm` z-level edges.
+    pub z_levels: Option<Vec<f64>>,
+    pub rasterize: RasterMode,
     pub log_z: bool,
     pub z_range: Option<(f64, f64)>,
     pub z_title: String,
@@ -297,7 +445,12 @@ pub struct Hist2dSpec {
     pub contour_color: Option<Color>,
     pub contour_style: LineStyle,
     pub contour_width: f64,
+    pub bands: Vec<Hist2dBand>,
     pub overlays: Vec<Hist2dOverlay>,
+    pub clip_markers: bool,
+    pub legend_pos: LegendPos,
+    pub legend_size: f64,
+    pub legend_entries: Option<Vec<RichLegendItem>>,
     pub vlines: Vec<RefLine>,
     pub hlines: Vec<RefLine>,
 }
@@ -398,6 +551,143 @@ fn find_bin(edges: &[f64], val: f64, clamp_flow: bool) -> Option<usize> {
         let pos = edges.partition_point(|&e| e <= val);
         Some(pos.saturating_sub(1).min(n - 1))
     }
+}
+
+fn parse_point_ring(val: &Value, label: &str) -> Result<Vec<(f64, f64)>, String> {
+    let arr = val.as_array().ok_or_else(|| format!("{label} must be an array of [x, y] pairs"))?;
+    let mut pts = Vec::with_capacity(arr.len());
+    for (k, pt) in arr.iter().enumerate() {
+        let pair = pt.as_array().ok_or_else(|| format!("{label}[{k}] must be [x, y]"))?;
+        let x = pair.first().and_then(Value::as_f64).ok_or_else(|| format!("{label}[{k}][0] is not a number"))?;
+        let y = pair.get(1).and_then(Value::as_f64).ok_or_else(|| format!("{label}[{k}][1] is not a number"))?;
+        if x.is_finite() && y.is_finite() {
+            pts.push((x, y));
+        }
+    }
+    Ok(pts)
+}
+
+fn parse_custom_palette(v: &Value, theme: super::Theme) -> Result<Vec<(f64, Color)>, String> {
+    if let Some(arr) = v.get("palette_stops").and_then(Value::as_array) {
+        if arr.len() < 2 {
+            return Err("\"palette_stops\" requires at least 2 [stop, color] entries".into());
+        }
+        let mut out = Vec::with_capacity(arr.len());
+        for (i, item) in arr.iter().enumerate() {
+            let pair = item.as_array().ok_or_else(|| format!("palette_stops[{i}] must be [stop, color]"))?;
+            let t = pair.first().and_then(Value::as_f64).ok_or_else(|| format!("palette_stops[{i}][0] is not a number"))?;
+            let cstr = pair.get(1).and_then(Value::as_str).ok_or_else(|| format!("palette_stops[{i}][1] is not a string"))?;
+            let col = resolve_color(cstr, Some(theme))
+                .ok_or_else(|| format!("palette_stops[{i}]: unknown colour '{cstr}'"))?;
+            out.push((t.clamp(0.0, 1.0), col));
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return Ok(out);
+    }
+    if let Some(arr) = v.get("palette").and_then(Value::as_array) {
+        if arr.len() < 2 {
+            return Err("custom \"palette\" array requires at least 2 colours".into());
+        }
+        let n = arr.len();
+        let mut out = Vec::with_capacity(n);
+        for (i, item) in arr.iter().enumerate() {
+            let cstr = item.as_str().ok_or_else(|| format!("palette[{i}] must be a colour string"))?;
+            let col = resolve_color(cstr, Some(theme)).ok_or_else(|| format!("palette[{i}]: unknown colour '{cstr}'"))?;
+            out.push((i as f64 / (n - 1) as f64, col));
+        }
+        return Ok(out);
+    }
+    Ok(Vec::new())
+}
+
+fn parse_legend_band_lines(
+    v: Option<&Value>,
+    fallback_col: Color,
+    theme: super::Theme,
+) -> Option<(Color, f64, LineStyle)> {
+    let val = v?;
+    if let Some(b) = val.as_bool() {
+        return b.then_some((fallback_col, 1.5, LineStyle::Dotted));
+    }
+    if let Some(obj) = val.as_object() {
+        let col = obj
+            .get("color")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)))
+            .unwrap_or(fallback_col);
+        let style = LineStyle::parse(
+            obj.get("style").or_else(|| obj.get("line_style")).and_then(Value::as_str),
+            LineStyle::Dotted,
+        );
+        let width = obj
+            .get("width")
+            .or_else(|| obj.get("line_width"))
+            .and_then(Value::as_f64)
+            .unwrap_or(1.5)
+            .clamp(0.4, 8.0);
+        return (!style.is_none()).then_some((col, width, style));
+    }
+    None
+}
+
+fn parse_explicit_legend_entries(v: &Value, theme: super::Theme) -> Option<Vec<RichLegendItem>> {
+    let arr = v.get("legend_entries").and_then(Value::as_array)?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+        if label.is_empty() {
+            continue;
+        }
+        let base_col = item
+            .get("color")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)))
+            .unwrap_or(Color::BLACK);
+        let fill = item
+            .get("fill")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)))
+            .map(|c| {
+                let a = item.get("fill_alpha").and_then(Value::as_f64).unwrap_or(0.30).clamp(0.0, 1.0);
+                (c, a)
+            });
+        let line_style = item
+            .get("style")
+            .or_else(|| item.get("line_style"))
+            .and_then(Value::as_str)
+            .map(|s| LineStyle::parse(Some(s), LineStyle::Solid));
+        let line = if let Some(ls) = line_style {
+            let lcol = item
+                .get("line")
+                .or_else(|| item.get("line_color"))
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)))
+                .unwrap_or(base_col);
+            let lw = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
+            (!ls.is_none()).then_some((lcol, lw, ls))
+        } else if let Some(lcol) = item.get("line").and_then(Value::as_str).and_then(|s| resolve_color(s, Some(theme))) {
+            let lw = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
+            Some((lcol, lw, LineStyle::Solid))
+        } else {
+            None
+        };
+        let band_lines = parse_legend_band_lines(item.get("band_lines"), base_col, theme);
+        let marker = parse_marker(item.get("marker"), None).map(|m| {
+            let ms = item.get("marker_size").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0);
+            let mc = item
+                .get("marker_color")
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)))
+                .unwrap_or(base_col);
+            (m, ms, mc)
+        });
+        let marker_edge = item
+            .get("marker_edge_color")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)));
+        out.push(RichLegendItem { label, fill, band_lines, line, marker, marker_edge });
+    }
+    Some(out)
 }
 
 impl Hist2dSpec {
@@ -562,7 +852,27 @@ impl Hist2dSpec {
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)))
             .unwrap_or_else(|| theme.color(0));
+        let custom_palette = parse_custom_palette(&v, theme)?;
         let (pal, palette_reversed) = Hist2dPalette::parse(v.get("palette").and_then(Value::as_str));
+        let n_levels = v.get("n_levels").and_then(Value::as_u64).map(|n| (n as usize).clamp(2, 255));
+        let z_levels = match json_opt_f64_vec(&v, "z_levels")? {
+            Some(lv) => {
+                validate_edges(&lv, "z_levels")?;
+                Some(lv)
+            }
+            None => None,
+        };
+        let rasterize = match v.get("rasterize") {
+            Some(Value::Bool(true)) => RasterMode::Always,
+            Some(Value::Bool(false)) => RasterMode::Never,
+            Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "always" | "on" => RasterMode::Always,
+                "false" | "never" | "off" | "vector" => RasterMode::Never,
+                _ => RasterMode::Auto,
+            },
+            _ => RasterMode::Auto,
+        };
+
         let z_scale_log = v.get("z_scale").and_then(Value::as_str).and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
             "log" | "log10" | "logarithmic" => Some(true),
             "lin" | "linear" => Some(false),
@@ -593,6 +903,96 @@ impl Hist2dSpec {
         let contour_style = LineStyle::parse(v.get("contour_style").and_then(Value::as_str), LineStyle::Solid);
         let contour_width = v.get("contour_width").and_then(Value::as_f64).unwrap_or(1.8).clamp(0.4, 8.0);
 
+        // Parse 2D shaded uncertainty bands / polygons
+        let mut bands = Vec::new();
+        if let Some(arr) = v.get("bands").and_then(Value::as_array) {
+            for (i, item) in arr.iter().enumerate() {
+                let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+                let mut rings = Vec::new();
+                let mut open_edges = Vec::new();
+                if let Some(polys) = item.get("polygons").and_then(Value::as_array) {
+                    for (p, rval) in polys.iter().enumerate() {
+                        let ring = parse_point_ring(rval, &format!("bands[{i}].polygons[{p}]"))?;
+                        if ring.len() >= 3 {
+                            rings.push(ring);
+                        }
+                    }
+                } else if let Some(pval) = item.get("polygon") {
+                    let ring = parse_point_ring(pval, &format!("bands[{i}].polygon"))?;
+                    if ring.len() >= 3 {
+                        rings.push(ring);
+                    }
+                } else if let (Some(xlo), Some(ylo), Some(xhi), Some(yhi)) = (
+                    json_opt_f64_vec(item, "x_lo")?,
+                    json_opt_f64_vec(item, "y_lo")?,
+                    json_opt_f64_vec(item, "x_hi")?,
+                    json_opt_f64_vec(item, "y_hi")?,
+                ) {
+                    if xlo.len() < 2 || xlo.len() != ylo.len() || xhi.len() < 2 || xhi.len() != yhi.len() {
+                        return Err(format!("bands[{i}] x_lo/y_lo/x_hi/y_hi length mismatch"));
+                    }
+                    let lo_pts: Vec<(f64, f64)> = xlo.into_iter().zip(ylo).collect();
+                    let hi_pts: Vec<(f64, f64)> = xhi.into_iter().zip(yhi).collect();
+                    let mut poly = lo_pts.clone();
+                    poly.extend(hi_pts.iter().rev().copied());
+                    rings.push(poly);
+                    open_edges.push(lo_pts);
+                    open_edges.push(hi_pts);
+                } else if let (Some(xs), Some(ys)) = (json_opt_f64_vec(item, "x")?, json_opt_f64_vec(item, "y")?) {
+                    if xs.len() < 3 || xs.len() != ys.len() {
+                        return Err(format!("bands[{i}] x/y polygon needs >= 3 matching points"));
+                    }
+                    rings.push(xs.into_iter().zip(ys).collect());
+                } else {
+                    return Err(format!("bands[{i}] needs polygon/polygons, x+y, or x_lo/y_lo/x_hi/y_hi"));
+                }
+                let color = item
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .and_then(|s| resolve_color(s, Some(theme)))
+                    .unwrap_or_else(|| theme.color(i));
+                let alpha = item.get("alpha").or_else(|| item.get("fill_alpha")).and_then(Value::as_f64).unwrap_or(0.25).clamp(0.0, 1.0);
+                let edge_color = item
+                    .get("edge_color")
+                    .and_then(Value::as_str)
+                    .and_then(|s| resolve_color(s, Some(theme)))
+                    .unwrap_or(color);
+                let edge_style = LineStyle::parse(item.get("edge_style").and_then(Value::as_str), LineStyle::None);
+                let edge_width = item.get("edge_width").and_then(Value::as_f64).unwrap_or(1.5).clamp(0.4, 8.0);
+                let center = match (json_opt_f64_vec(item, "center_x")?, json_opt_f64_vec(item, "center_y")?) {
+                    (Some(cx), Some(cy)) if cx.len() >= 2 && cx.len() == cy.len() => Some(cx.into_iter().zip(cy).collect()),
+                    _ => None,
+                };
+                let center_color = item
+                    .get("center_color")
+                    .and_then(Value::as_str)
+                    .and_then(|s| resolve_color(s, Some(theme)))
+                    .unwrap_or(edge_color);
+                let center_style = LineStyle::parse(item.get("center_style").and_then(Value::as_str), LineStyle::Dashed);
+                let center_width = item.get("center_width").and_then(Value::as_f64).unwrap_or(2.4).clamp(0.4, 10.0);
+                let above_overlays = matches!(
+                    item.get("zorder").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref(),
+                    Some("above" | "top")
+                );
+                bands.push(Hist2dBand {
+                    label,
+                    rings,
+                    open_edges,
+                    color,
+                    alpha,
+                    edge_color,
+                    edge_style,
+                    edge_width,
+                    center,
+                    center_color,
+                    center_style,
+                    center_width,
+                    above_overlays,
+                });
+            }
+        }
+
+        let clip_markers = v.get("clip_markers").and_then(Value::as_bool).unwrap_or(true);
         let mut overlays = Vec::new();
         if let Some(arr) = v.get("overlays").and_then(Value::as_array) {
             for (i, item) in arr.iter().enumerate() {
@@ -614,9 +1014,43 @@ impl Hist2dSpec {
                 let line_width = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
                 let marker = parse_marker(item.get("marker"), None);
                 let marker_size = item.get("marker_size").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0);
-                overlays.push(Hist2dOverlay { label, x, y, color, style, line_width, marker, marker_size });
+                let marker_edge_color = item
+                    .get("marker_edge_color")
+                    .and_then(Value::as_str)
+                    .and_then(|s| resolve_color(s, Some(theme)));
+                let clip = item.get("clip").and_then(Value::as_bool).unwrap_or(true);
+                let ov_clip_markers = item.get("clip_markers").and_then(Value::as_bool);
+                let legend_band_lines = parse_legend_band_lines(item.get("legend_band_lines"), color, theme);
+                let legend_fill = item.get("legend_fill").and_then(Value::as_object).map(|obj| {
+                    let fc = obj
+                        .get("color")
+                        .and_then(Value::as_str)
+                        .and_then(|s| resolve_color(s, Some(theme)))
+                        .unwrap_or(color);
+                    let fa = obj.get("alpha").and_then(Value::as_f64).unwrap_or(0.25).clamp(0.0, 1.0);
+                    (fc, fa)
+                });
+                overlays.push(Hist2dOverlay {
+                    label,
+                    x,
+                    y,
+                    color,
+                    style,
+                    line_width,
+                    marker,
+                    marker_size,
+                    marker_edge_color,
+                    clip,
+                    clip_markers: ov_clip_markers,
+                    legend_band_lines,
+                    legend_fill,
+                });
             }
         }
+
+        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopRight);
+        let legend_size = v.get("legend_size").and_then(Value::as_f64).unwrap_or(0.031).clamp(0.014, 0.07);
+        let legend_entries = parse_explicit_legend_entries(&v, theme);
         let vlines = RefLine::parse_list(&v, "vlines", "x", theme)?;
         let hlines = RefLine::parse_list(&v, "hlines", "y", theme)?;
 
@@ -629,6 +1063,10 @@ impl Hist2dSpec {
             box_color,
             palette: pal,
             palette_reversed,
+            custom_palette,
+            n_levels,
+            z_levels,
+            rasterize,
             log_z,
             z_range,
             z_title,
@@ -641,7 +1079,12 @@ impl Hist2dSpec {
             contour_color,
             contour_style,
             contour_width,
+            bands,
             overlays,
+            clip_markers,
+            legend_pos,
+            legend_size,
+            legend_entries,
             vlines,
             hlines,
         })
@@ -663,6 +1106,253 @@ fn format_cell_value(v: f64, fmt: &str) -> String {
         ".2e" => format!("{v:.2e}"),
         _ => format_g(v, 3),
     }
+}
+
+/// Build the 255-entry colour lookup table (from `custom_palette` if supplied, else built-in `palette`).
+fn resolve_palette_colors(spec: &Hist2dSpec) -> Vec<Color> {
+    if !spec.custom_palette.is_empty() {
+        let mut pts = spec.custom_palette.clone();
+        if pts[0].0 > 0.0 {
+            pts.insert(0, (0.0, pts[0].1));
+        }
+        if pts.last().unwrap().0 < 1.0 {
+            pts.push((1.0, pts.last().unwrap().1));
+        }
+        let n = 255usize;
+        return (0..n)
+            .map(|i| {
+                let t = i as f64 / (n - 1) as f64;
+                let mut k = 0usize;
+                while k + 1 < pts.len() - 1 && pts[k + 1].0 <= t {
+                    k += 1;
+                }
+                let (t0, c0) = pts[k];
+                let (t1, c1) = pts[k + 1];
+                let u = if (t1 - t0).abs() > 1e-12 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
+                Color(c0.0 + u * (c1.0 - c0.0), c0.1 + u * (c1.1 - c0.1), c0.2 + u * (c1.2 - c0.2))
+            })
+            .collect();
+    }
+    spec.palette.colors(spec.palette_reversed)
+}
+
+/// Quantize a continuous 255-entry colour table into `n` discrete evenly sampled bands (matching
+/// ROOT's `SetNumberContours(n)` and Matplotlib's `BoundaryNorm`).
+fn quantize_colors(colors: &[Color], n: usize) -> Vec<Color> {
+    let n = n.max(2);
+    let last = (colors.len() - 1) as f64;
+    (0..n)
+        .map(|k| {
+            let idx = ((k as f64 / (n - 1) as f64) * last).round() as usize;
+            colors[idx.min(colors.len() - 1)]
+        })
+        .collect()
+}
+
+/// Map a cell value `z` to a discrete colour index in `0..colors.len()`.
+#[allow(clippy::too_many_arguments)]
+fn color_index_for(
+    z: f64,
+    zmin: f64,
+    zmax: f64,
+    log_z: bool,
+    log_lo: f64,
+    log_hi: f64,
+    z_levels: Option<&[f64]>,
+    colors_len: usize,
+) -> usize {
+    if let Some(lv) = z_levels {
+        // BoundaryNorm: N intervals between lv[0]..lv[N]
+        let n_int = lv.len().saturating_sub(1).max(1);
+        let bin = if z <= lv[0] {
+            0
+        } else if z >= lv[n_int] {
+            n_int - 1
+        } else {
+            lv.partition_point(|&e| e <= z).saturating_sub(1).min(n_int - 1)
+        };
+        let frac = if n_int > 1 { bin as f64 / (n_int - 1) as f64 } else { 0.0 };
+        return ((frac * (colors_len - 1) as f64).round() as usize).min(colors_len - 1);
+    }
+    let t = if log_z {
+        ((z.clamp(zmin, zmax).log10() - log_lo) / (log_hi - log_lo)).clamp(0.0, 1.0)
+    } else {
+        ((z.clamp(zmin, zmax) - zmin) / (zmax - zmin)).clamp(0.0, 1.0)
+    };
+    ((t * (colors_len - 1) as f64).round() as usize).min(colors_len - 1)
+}
+
+/// Draw shaded 2D bands / multi-ring polygons matching `above_overlays`.
+fn draw_bands(c: &mut Canvas, f: &Frame, bands: &[Hist2dBand], above_overlays: bool) {
+    let map_pt = |x: f64, y: f64| -> Option<(f64, f64)> {
+        if (f.logx && x <= 0.0) || (f.logy && y <= 0.0) {
+            return None;
+        }
+        Some((f.px(f.ux(x)), f.py(f.uy(y))))
+    };
+    for band in bands {
+        if band.above_overlays != above_overlays {
+            continue;
+        }
+        // Build a single multi-ring SVG path so even-odd fill cuts out holes/annuli cleanly
+        if band.alpha > 0.0 && !band.rings.is_empty() {
+            let mut d = String::new();
+            for ring in &band.rings {
+                let pts: Vec<(f64, f64)> = ring.iter().filter_map(|&(x, y)| map_pt(x, y)).collect();
+                if pts.len() >= 3 {
+                    let _ = write!(d, "M{:.3} {:.3}", pts[0].0, pts[0].1);
+                    for &(px, py) in &pts[1..] {
+                        let _ = write!(d, " L{:.3} {:.3}", px, py);
+                    }
+                    d.push_str(" Z ");
+                }
+            }
+            if !d.is_empty() {
+                c.path_alpha(&d, Some((band.color, band.alpha)), None, true);
+            }
+        }
+        // Optional boundary edges
+        if !band.edge_style.is_none() {
+            let pen = band.edge_style.stroke(c, band.edge_color, band.edge_width);
+            if !band.open_edges.is_empty() {
+                for edge in &band.open_edges {
+                    let pts: Vec<(f64, f64)> = edge.iter().filter_map(|&(x, y)| map_pt(x, y)).collect();
+                    if pts.len() >= 2 {
+                        c.polyline(&pts, &pen);
+                    }
+                }
+            } else {
+                for ring in &band.rings {
+                    let pts: Vec<(f64, f64)> = ring.iter().filter_map(|&(x, y)| map_pt(x, y)).collect();
+                    if pts.len() >= 2 {
+                        c.polygon(&pts, &pen);
+                    }
+                }
+            }
+        }
+        // Optional center curve (e.g. median expected line)
+        if let Some(ref ctr) = band.center {
+            if !band.center_style.is_none() {
+                let pts: Vec<(f64, f64)> = ctr.iter().filter_map(|&(x, y)| map_pt(x, y)).collect();
+                if pts.len() >= 2 {
+                    let pen = band.center_style.stroke(c, band.center_color, band.center_width);
+                    c.polyline(&pts, &pen);
+                }
+            }
+        }
+    }
+}
+
+/// Check if a 1D edge sequence is uniform in pad coordinates (within 1e-3 relative tolerance).
+fn edges_uniform_in_pad(edges: &[f64], is_log: bool) -> bool {
+    if edges.len() < 3 {
+        return true;
+    }
+    let map = |v: f64| if is_log { v.log10() } else { v };
+    if is_log && edges[0] <= 0.0 {
+        return false;
+    }
+    let u0 = map(edges[0]);
+    let u_last = map(*edges.last().unwrap());
+    let step = (u_last - u0) / (edges.len() - 1) as f64;
+    if step <= 0.0 {
+        return false;
+    }
+    edges.windows(2).all(|w| ((map(w[1]) - map(w[0])) - step).abs() <= 1e-3 * step)
+}
+
+/// Render the `Colz` heatmap cell layer as a single lossless zlib-compressed PNG `<image>`.
+#[allow(clippy::too_many_arguments)]
+fn draw_colz_rasterized(
+    c: &mut Canvas,
+    f: &Frame,
+    spec: &Hist2dSpec,
+    colors: &[Color],
+    zmin: f64,
+    zmax: f64,
+    log_lo: f64,
+    log_hi: f64,
+) -> Result<(), String> {
+    let (nx, ny) = (spec.x_edges.len() - 1, spec.y_edges.len() - 1);
+    let to_rgb = |col: Color| -> [u8; 4] {
+        [
+            (col.0.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (col.1.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (col.2.clamp(0.0, 1.0) * 255.0).round() as u8,
+            255,
+        ]
+    };
+
+    let exact_bounds = (spec.x_edges[0] - f.xmin).abs() <= 1e-9 * (1.0 + f.xmin.abs())
+        && (spec.x_edges[nx] - f.xmax).abs() <= 1e-9 * (1.0 + f.xmax.abs())
+        && (spec.y_edges[0] - f.ymin).abs() <= 1e-9 * (1.0 + f.ymin.abs())
+        && (spec.y_edges[ny] - f.ymax).abs() <= 1e-9 * (1.0 + f.ymax.abs());
+
+    // Fast 1:1 exact grid path when bin edges are uniform in pad space and match the frame exactly
+    if exact_bounds && edges_uniform_in_pad(&spec.x_edges, f.logx) && edges_uniform_in_pad(&spec.y_edges, f.logy) {
+        let (pw, ph) = (nx as u32, ny as u32);
+        let mut rgba = vec![0u8; nx * ny * 4];
+        for (iy, row) in spec.values.iter().enumerate() {
+            // PNG row 0 is the TOP of the frame (`iy = ny - 1`)
+            let py = ny - 1 - iy;
+            for (ix, &z) in row.iter().enumerate() {
+                if !z.is_finite() || (spec.mask_zeros && z <= 0.0) || (spec.log_z && z <= 0.0) {
+                    continue;
+                }
+                let idx = color_index_for(z, zmin, zmax, spec.log_z, log_lo, log_hi, spec.z_levels.as_deref(), colors.len());
+                let off = (py * nx + ix) * 4;
+                rgba[off..off + 4].copy_from_slice(&to_rgb(colors[idx]));
+            }
+        }
+        return c.raster_rgba(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, pw, ph, &rgba);
+    }
+
+    // General high-resolution path for zoomed ranges, variable bin widths, or linear edges on log axes
+    let fw = (f.x1 - f.x0).max(1.0);
+    let fh = (f.bottom - f.top).max(1.0);
+    let pw = ((fw * 1.5).round() as usize).clamp(nx.min(1200), 1200);
+    let ph = ((fh * 1.5).round() as usize).clamp(ny.min(1000), 1000);
+    let mut rgba = vec![0u8; pw * ph * 4];
+    let clamp_x_lo = if f.logx { f.xmin * 0.5 } else { f.xmin };
+    let clamp_y_lo = if f.logy { f.ymin * 0.5 } else { f.ymin };
+
+    for (iy, row) in spec.values.iter().enumerate() {
+        if f.logy && spec.y_edges[iy + 1] <= 0.0 {
+            continue;
+        }
+        let y_bot = f.py(f.uy(if f.logy { spec.y_edges[iy].max(clamp_y_lo) } else { spec.y_edges[iy] }));
+        let y_top = f.py(f.uy(spec.y_edges[iy + 1]));
+        let r0 = (((y_top - f.top) / fh) * ph as f64).floor().clamp(0.0, ph as f64) as usize;
+        let r1 = (((y_bot - f.top) / fh) * ph as f64).ceil().clamp(0.0, ph as f64) as usize;
+        if r0 >= r1 {
+            continue;
+        }
+        for (ix, &z) in row.iter().enumerate() {
+            if f.logx && spec.x_edges[ix + 1] <= 0.0 {
+                continue;
+            }
+            if !z.is_finite() || (spec.mask_zeros && z <= 0.0) || (spec.log_z && z <= 0.0) {
+                continue;
+            }
+            let x_l = f.px(f.ux(if f.logx { spec.x_edges[ix].max(clamp_x_lo) } else { spec.x_edges[ix] }));
+            let x_r = f.px(f.ux(spec.x_edges[ix + 1]));
+            let c0 = (((x_l - f.x0) / fw) * pw as f64).floor().clamp(0.0, pw as f64) as usize;
+            let c1 = (((x_r - f.x0) / fw) * pw as f64).ceil().clamp(0.0, pw as f64) as usize;
+            if c0 >= c1 {
+                continue;
+            }
+            let idx = color_index_for(z, zmin, zmax, spec.log_z, log_lo, log_hi, spec.z_levels.as_deref(), colors.len());
+            let px = to_rgb(colors[idx]);
+            for r in r0..r1 {
+                let row_off = r * pw * 4;
+                for col_i in c0..c1 {
+                    let off = row_off + col_i * 4;
+                    rgba[off..off + 4].copy_from_slice(&px);
+                }
+            }
+        }
+    }
+    c.raster_rgba(f.x0, f.top, fw, fh, pw as u32, ph as u32, &rgba)
 }
 
 /// Marching-squares iso-contour segments for a 2D grid at scalar level `level` (in pixel coordinates).
@@ -712,7 +1402,6 @@ fn draw_contour_level(
                 continue;
             }
             let (px0, px1) = (px_of(xc[i]), px_of(xc[i + 1]));
-            // Corners: v0 = bottom-left, v1 = bottom-right, v2 = top-right, v3 = top-left
             let (v0, v1, v2, v3) = (values[j][i], values[j][i + 1], values[j + 1][i + 1], values[j + 1][i]);
             if !(v0.is_finite() && v1.is_finite() && v2.is_finite() && v3.is_finite()) {
                 continue;
@@ -749,8 +1438,125 @@ fn draw_contour_level(
     }
 }
 
+fn rects_overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
+    a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1
+}
+
+/// Score a candidate legend box rectangle `(bx0, by0, bx1, by1)` against overlays, bands,
+/// annotations, inside-frame headers, and occupied heatmap cells (lower = cleaner corner).
+#[allow(clippy::too_many_arguments)]
+fn score_legend_corner(
+    bx: (f64, f64, f64, f64),
+    f: &Frame,
+    pad_rect: &PadRect,
+    pad: &crate::render::Pad,
+    spec: &Hist2dSpec,
+    header_box: Option<(f64, f64, f64, f64)>,
+) -> f64 {
+    let mut score = 0.0;
+    // 1. Inside-frame experiment header / extra_lines collision
+    if let Some(hb) = header_box {
+        if rects_overlap(bx, hb) {
+            score += 500.0;
+        }
+    }
+    // 2. Annotation text collision (sample along rotated centerline so 45° labels don't over-penalize corners)
+    let pad_box = (bx.0 - 6.0, bx.1 - 6.0, bx.2 + 6.0, bx.3 + 6.0);
+    for ann in &spec.meta.annotations {
+        let Some((px, py)) = ann.pixel_pos(f, pad_rect) else {
+            continue;
+        };
+        let sz = Latex::new(&ann.text, 0.0, 0.0, ann.size, spec.meta.theme.font, ann.align).size(pad);
+        let rad = ann.resolved_angle(f).to_radians();
+        let (dx, dy) = (rad.cos(), -rad.sin()); // CCW angle in canvas y-down coords
+        let h_align = ann.align / 10;
+        let (t0, t1) = match h_align {
+            1 => (0.0, sz.width),
+            3 => (-sz.width, 0.0),
+            _ => (-0.5 * sz.width, 0.5 * sz.width),
+        };
+        let a = (px + t0 * dx, py + t0 * dy);
+        let b = (px + t1 * dx, py + t1 * dy);
+        if crate::render::pad::clip(a, b, pad_box).is_some() {
+            score += 120.0;
+        }
+    }
+    // 3. Overlay curves & points (exact Liang-Barsky segment-box intersection!)
+    let in_box = |px: f64, py: f64| px >= pad_box.0 && px <= pad_box.2 && py >= pad_box.1 && py <= pad_box.3;
+    let score_polyline = |pts: &[(f64, f64)]| -> f64 {
+        let mut s = 0.0;
+        let mut prev: Option<(f64, f64)> = None;
+        for &(x, y) in pts {
+            if (f.logx && x <= 0.0) || (f.logy && y <= 0.0) {
+                prev = None;
+                continue;
+            }
+            let cur = (f.px(f.ux(x)), f.py(f.uy(y)));
+            if in_box(cur.0, cur.1) {
+                s += 22.0;
+            }
+            if let Some(p) = prev {
+                if let Some((c0, c1)) = crate::render::pad::clip(p, cur, pad_box) {
+                    let seg_len = (c1.0 - c0.0).hypot(c1.1 - c0.1);
+                    s += 30.0 + 0.5 * seg_len;
+                }
+            }
+            prev = Some(cur);
+        }
+        s
+    };
+    for ov in &spec.overlays {
+        let pts: Vec<(f64, f64)> = ov.x.iter().copied().zip(ov.y.iter().copied()).collect();
+        score += score_polyline(&pts);
+    }
+    for band in &spec.bands {
+        for ring in &band.rings {
+            score += 0.5 * score_polyline(ring);
+        }
+        if let Some(ref ctr) = band.center {
+            score += score_polyline(ctr);
+        }
+    }
+    // 4. Occupied heatmap cells (prefer white/masked corners when available)
+    let (nx, ny) = (spec.x_edges.len() - 1, spec.y_edges.len() - 1);
+    let step_x = (nx / 40).max(1);
+    let step_y = (ny / 40).max(1);
+    let mut tested = 0usize;
+    let mut occupied = 0usize;
+    for iy in (0..ny).step_by(step_y) {
+        if f.logy && spec.y_edges[iy + 1] <= 0.0 {
+            continue;
+        }
+        let yc = 0.5 * (spec.y_edges[iy].max(if f.logy { f.ymin * 0.5 } else { f.ymin }) + spec.y_edges[iy + 1]);
+        let py = f.py(f.uy(yc));
+        if py < bx.1 || py > bx.3 {
+            continue;
+        }
+        for ix in (0..nx).step_by(step_x) {
+            if f.logx && spec.x_edges[ix + 1] <= 0.0 {
+                continue;
+            }
+            let xc = 0.5 * (spec.x_edges[ix].max(if f.logx { f.xmin * 0.5 } else { f.xmin }) + spec.x_edges[ix + 1]);
+            let px = f.px(f.ux(xc));
+            if px < bx.0 || px > bx.2 {
+                continue;
+            }
+            tested += 1;
+            let z = spec.values[iy][ix];
+            if z.is_finite() && (!spec.mask_zeros || z > 0.0) && (!spec.log_z || z > 0.0) {
+                occupied += 1;
+            }
+        }
+    }
+    if tested > 0 {
+        score += 18.0 * (occupied as f64 / tested as f64);
+    }
+    score
+}
+
 /// Render a generic 2D histogram (`colz` heatmap or proportional `box` plot) with optional
-/// colour bar, bin values, contours, overlays, reference lines, and over-cell grid lines.
+/// rasterized dense cell layer, colour bar, bin values, contours, shaded 2D bands, overlays,
+/// unclipped border markers, reference lines, rotated annotations, auto-corner legend, and grids.
 pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
     let default_w = if spec.show_colorbar { W + 60.0 } else { W };
     let w = spec.meta.width.unwrap_or(default_w);
@@ -795,32 +1601,46 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
         }
     };
 
-    let colors = spec.palette.colors(spec.palette_reversed);
-    let (zmin, zmax) = spec.z_range.unwrap_or_else(|| {
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for row in &spec.values {
-            for &z in row {
-                if z.is_finite() && (!spec.log_z || z > 0.0) && (!spec.mask_zeros || z > 0.0) {
-                    lo = lo.min(z);
-                    hi = hi.max(z);
+    let base_colors = resolve_palette_colors(spec);
+    let discrete_n = spec
+        .z_levels
+        .as_ref()
+        .map(|lv| lv.len().saturating_sub(1).max(2))
+        .or(spec.n_levels);
+    let colors = match discrete_n {
+        Some(n) => quantize_colors(&base_colors, n),
+        None => base_colors,
+    };
+
+    let (zmin, zmax) = if let Some(ref lv) = spec.z_levels {
+        (lv[0], *lv.last().unwrap())
+    } else {
+        spec.z_range.unwrap_or_else(|| {
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for row in &spec.values {
+                for &z in row {
+                    if z.is_finite() && (!spec.log_z || z > 0.0) && (!spec.mask_zeros || z > 0.0) {
+                        lo = lo.min(z);
+                        hi = hi.max(z);
+                    }
                 }
             }
-        }
-        if !lo.is_finite() || !hi.is_finite() {
-            return if spec.log_z { (1.0, 100.0) } else { (0.0, 1.0) };
-        }
-        if spec.log_z {
-            (lo.max(1e-6), hi.max(lo * 10.0))
-        } else if spec.palette.is_diverging() {
-            let m = lo.abs().max(hi.abs()).max(1e-12);
-            (-m, m)
-        } else {
-            let bottom = 0.0f64.min(lo);
-            let top = if hi > bottom { hi } else { bottom + 1.0 };
-            (bottom, top)
-        }
-    });
+            if !lo.is_finite() || !hi.is_finite() {
+                return if spec.log_z { (1.0, 100.0) } else { (0.0, 1.0) };
+            }
+            if spec.log_z {
+                (lo.max(1e-6), hi.max(lo * 10.0))
+            } else if spec.custom_palette.is_empty() && spec.palette.is_diverging() {
+                let m = lo.abs().max(hi.abs()).max(1e-12);
+                (-m, m)
+            } else {
+                let bottom = 0.0f64.min(lo);
+                let top = if hi > bottom { hi } else { bottom + 1.0 };
+                (bottom, top)
+            }
+        })
+    };
 
     let right_margin = if spec.show_colorbar { 0.175 } else { 0.045 };
     let mut f = pad_rect.frame(0.135, right_margin, 0.135, 0.085, xmin, xmax, ymin, ymax);
@@ -829,7 +1649,6 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
 
     c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
 
-    // Draw frame, ticks, and axis titles (grid will be drawn over the cells below if requested!)
     let mut no_grid = GridConfig::from_theme(theme);
     no_grid.x = false;
     no_grid.y = false;
@@ -851,7 +1670,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
 
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
 
-    // If draw == Box, draw grid behind the proportional boxes
+    // If draw == Box, draw grid behind proportional boxes
     if spec.draw == Hist2dDraw::Box && spec.meta.grid.explicit {
         draw_grid_lines(&mut c, &f, &xdiv, &ydiv, spec.meta.grid, Color(0.72, 0.72, 0.72), 1.0);
     }
@@ -859,61 +1678,127 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
     let log_lo = zmin.max(1e-12).log10();
     let log_hi = zmax.max(zmin * 1.01).log10();
     let (nx, ny) = (spec.x_edges.len() - 1, spec.y_edges.len() - 1);
-    let cell_font_size = (0.030 * (12.0 / nx.max(ny).max(6) as f64).sqrt()).clamp(0.014, 0.032);
+    let use_raster = spec.draw == Hist2dDraw::Colz
+        && !spec.show_values
+        && match spec.rasterize {
+            RasterMode::Always => true,
+            RasterMode::Never => false,
+            RasterMode::Auto => nx.saturating_mul(ny) > 2500,
+        };
 
-    for (iy, row) in spec.values.iter().enumerate() {
-        if f.logy && spec.y_edges[iy + 1] <= 0.0 {
-            continue;
-        }
-        let y0 = f.py(f.uy(if f.logy { spec.y_edges[iy].max(clamp_y_lo) } else { spec.y_edges[iy] }));
-        let y1 = f.py(f.uy(spec.y_edges[iy + 1]));
-        for (ix, &z) in row.iter().enumerate() {
-            if f.logx && spec.x_edges[ix + 1] <= 0.0 {
+    if use_raster {
+        draw_colz_rasterized(&mut c, &f, spec, &colors, zmin, zmax, log_lo, log_hi)?;
+    } else {
+        let cell_font_size = (0.030 * (12.0 / nx.max(ny).max(6) as f64).sqrt()).clamp(0.014, 0.032);
+        for (iy, row) in spec.values.iter().enumerate() {
+            if f.logy && spec.y_edges[iy + 1] <= 0.0 {
                 continue;
             }
-            if !z.is_finite() || (spec.mask_zeros && z <= 0.0) || (spec.log_z && z <= 0.0) {
-                continue;
-            }
-            let x0 = f.px(f.ux(if f.logx { spec.x_edges[ix].max(clamp_x_lo) } else { spec.x_edges[ix] }));
-            let x1 = f.px(f.ux(spec.x_edges[ix + 1]));
-            let t = if spec.log_z {
-                ((z.clamp(zmin, zmax).log10() - log_lo) / (log_hi - log_lo)).clamp(0.0, 1.0)
+            let y0 = f.py(f.uy(if f.logy { spec.y_edges[iy].max(clamp_y_lo) } else { spec.y_edges[iy] }));
+            let y1 = f.py(f.uy(spec.y_edges[iy + 1]));
+
+            if spec.draw == Hist2dDraw::Colz && !spec.show_values {
+                // Horizontal run-length merge of adjacent identical-colour cells to keep vector PDFs lean
+                let mut ix = 0;
+                while ix < nx {
+                    if f.logx && spec.x_edges[ix + 1] <= 0.0 {
+                        ix += 1;
+                        continue;
+                    }
+                    let z = row[ix];
+                    if !z.is_finite() || (spec.mask_zeros && z <= 0.0) || (spec.log_z && z <= 0.0) {
+                        ix += 1;
+                        continue;
+                    }
+                    let idx = color_index_for(
+                        z,
+                        zmin,
+                        zmax,
+                        spec.log_z,
+                        log_lo,
+                        log_hi,
+                        spec.z_levels.as_deref(),
+                        colors.len(),
+                    );
+                    let start = ix;
+                    ix += 1;
+                    while ix < nx {
+                        let zn = row[ix];
+                        if !zn.is_finite() || (spec.mask_zeros && zn <= 0.0) || (spec.log_z && zn <= 0.0) {
+                            break;
+                        }
+                        let idx_n = color_index_for(
+                            zn,
+                            zmin,
+                            zmax,
+                            spec.log_z,
+                            log_lo,
+                            log_hi,
+                            spec.z_levels.as_deref(),
+                            colors.len(),
+                        );
+                        if idx_n != idx {
+                            break;
+                        }
+                        ix += 1;
+                    }
+                    let x0 = f.px(f.ux(if f.logx { spec.x_edges[start].max(clamp_x_lo) } else { spec.x_edges[start] }));
+                    let x1 = f.px(f.ux(spec.x_edges[ix]));
+                    c.root_box(x0, y1, x1, y0, colors[idx], 1.0);
+                }
             } else {
-                ((z.clamp(zmin, zmax) - zmin) / (zmax - zmin)).clamp(0.0, 1.0)
-            };
-
-            let cell_col = match spec.draw {
-                Hist2dDraw::Colz => {
-                    let idx = ((t * (colors.len() - 1) as f64).round() as usize).min(colors.len() - 1);
-                    let col = colors[idx];
-                    c.root_box(x0, y1, x1, y0, col, 1.0);
-                    col
+                for (ix, &z) in row.iter().enumerate() {
+                    if f.logx && spec.x_edges[ix + 1] <= 0.0 {
+                        continue;
+                    }
+                    if !z.is_finite() || (spec.mask_zeros && z <= 0.0) || (spec.log_z && z <= 0.0) {
+                        continue;
+                    }
+                    let x0 = f.px(f.ux(if f.logx { spec.x_edges[ix].max(clamp_x_lo) } else { spec.x_edges[ix] }));
+                    let x1 = f.px(f.ux(spec.x_edges[ix + 1]));
+                    let idx = color_index_for(
+                        z,
+                        zmin,
+                        zmax,
+                        spec.log_z,
+                        log_lo,
+                        log_hi,
+                        spec.z_levels.as_deref(),
+                        colors.len(),
+                    );
+                    let cell_col = match spec.draw {
+                        Hist2dDraw::Colz => {
+                            let col = colors[idx];
+                            c.root_box(x0, y1, x1, y0, col, 1.0);
+                            col
+                        }
+                        Hist2dDraw::Box => {
+                            let t = idx as f64 / (colors.len() - 1).max(1) as f64;
+                            let frac = t.sqrt().clamp(0.08, 0.94);
+                            let (cx, cy) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+                            let (hw, hh) = (0.5 * (x1 - x0).abs() * frac, 0.5 * (y0 - y1).abs() * frac);
+                            let pen = Stroke::solid(spec.box_color, 1.1 * c.line_unit());
+                            c.root_box(cx - hw, cy - hh, cx + hw, cy + hh, spec.box_color, 0.40);
+                            c.rect(cx - hw, cy - hh, 2.0 * hw, 2.0 * hh, None, Some(&pen));
+                            Color::WHITE
+                        }
+                    };
+                    if spec.show_values {
+                        let lum = 0.2126 * cell_col.0 + 0.7152 * cell_col.1 + 0.0722 * cell_col.2;
+                        let txt_col = if lum < 0.46 { Color::WHITE } else { Color::BLACK };
+                        let txt = format_cell_value(z, &spec.value_format);
+                        Latex::new(&txt, pix(0.5 * (x0 + x1)), pix(0.5 * (y0 + y1)), cell_font_size, theme.font, 22)
+                            .color(txt_col)
+                            .draw(&mut c, &pad);
+                    }
                 }
-                Hist2dDraw::Box => {
-                    let frac = t.sqrt().clamp(0.08, 0.94);
-                    let (cx, cy) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
-                    let (hw, hh) = (0.5 * (x1 - x0).abs() * frac, 0.5 * (y0 - y1).abs() * frac);
-                    let pen = Stroke::solid(spec.box_color, 1.1 * c.line_unit());
-                    c.root_box(cx - hw, cy - hh, cx + hw, cy + hh, spec.box_color, 0.40);
-                    c.rect(cx - hw, cy - hh, 2.0 * hw, 2.0 * hh, None, Some(&pen));
-                    Color::WHITE
-                }
-            };
-
-            if spec.show_values {
-                let lum = 0.2126 * cell_col.0 + 0.7152 * cell_col.1 + 0.0722 * cell_col.2;
-                let txt_col = if lum < 0.46 { Color::WHITE } else { Color::BLACK };
-                let txt = format_cell_value(z, &spec.value_format);
-                Latex::new(&txt, pix(0.5 * (x0 + x1)), pix(0.5 * (y0 + y1)), cell_font_size, theme.font, 22)
-                    .color(txt_col)
-                    .draw(&mut c, &pad);
             }
         }
     }
 
     // Over-cell grid lines when user requested grid on a colz heatmap
     if spec.draw == Hist2dDraw::Colz && spec.meta.grid.explicit {
-        let light = spec.palette.is_light_background();
+        let light = spec.custom_palette.is_empty() && spec.palette.is_light_background(spec.palette_reversed);
         let (def_col, def_alpha) = if light { (Color(0.25, 0.25, 0.25), 0.38) } else { (Color::WHITE, 0.52) };
         draw_grid_lines(&mut c, &f, &xdiv, &ydiv, spec.meta.grid, def_col, def_alpha);
     }
@@ -937,23 +1822,33 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
         }
     };
     if !contour_levels.is_empty() && !spec.contour_style.is_none() {
-        let col = spec.contour_color.unwrap_or_else(|| {
-            if spec.draw == Hist2dDraw::Box || spec.palette.is_light_background() {
-                Color(0.12, 0.12, 0.12)
-            } else {
-                Color::WHITE
-            }
-        });
+        let light = spec.draw == Hist2dDraw::Box
+            || (spec.custom_palette.is_empty() && spec.palette.is_light_background(spec.palette_reversed));
+        let col = spec.contour_color.unwrap_or(if light { Color(0.12, 0.12, 0.12) } else { Color::WHITE });
         let pen = spec.contour_style.stroke(&c, col, spec.contour_width);
         for level in contour_levels {
             draw_contour_level(&mut c, &f, &spec.x_edges, &spec.y_edges, &spec.values, level, &pen);
         }
     }
 
-    // Reference lines & user overlays
+    // Reference lines & bands below overlays
     draw_ref_lines(&mut c, &pad, &f, &spec.vlines, &spec.hlines, theme);
+    draw_bands(&mut c, &f, &spec.bands, false);
+
+    // Clipped overlay polylines & clipped markers
+    let draw_marker_pt = |c: &mut Canvas, m: i32, px: f64, py: f64, ov: &Hist2dOverlay| {
+        marker::draw(c, m, px, py, ov.marker_size, ov.color);
+        if let Some(edge_col) = ov.marker_edge_color {
+            if let Some(open) = marker::open_counterpart(m) {
+                marker::draw(c, open, px, py, ov.marker_size, edge_col);
+            }
+        }
+    };
 
     for ov in &spec.overlays {
+        if !ov.clip {
+            continue;
+        }
         let pts: Vec<(f64, f64)> = ov
             .x
             .iter()
@@ -965,17 +1860,59 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
             let pen = ov.style.stroke(&c, ov.color, ov.line_width);
             c.polyline(&pts, &pen);
         }
-        if let Some(m) = ov.marker {
-            for &(px, py) in &pts {
-                marker::draw(&mut c, m, px, py, ov.marker_size, ov.color);
+        let cm = ov.clip_markers.unwrap_or(spec.clip_markers);
+        if cm {
+            if let Some(m) = ov.marker {
+                for &(px, py) in &pts {
+                    draw_marker_pt(&mut c, m, px, py, ov);
+                }
             }
         }
     }
+
+    // Bands requested above overlays + clipped annotations
+    draw_bands(&mut c, &f, &spec.bands, true);
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
     c.end_clip();
 
     let mut ticks_theme = theme;
     ticks_theme.grid = false;
     redraw_frame_ticks(&mut c, &pad_rect, &f, ticks_theme);
+
+    // Unclipped overlays and unclipped frame-border markers (`clip: false` or `clip_markers: false`)
+    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
+    let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
+    for ov in &spec.overlays {
+        let cm = ov.clip_markers.unwrap_or(spec.clip_markers);
+        if ov.clip && cm {
+            continue;
+        }
+        let pts_data: Vec<(f64, f64)> = ov
+            .x
+            .iter()
+            .copied()
+            .zip(ov.y.iter().copied())
+            .filter(|&(x, y)| (!f.logx || x > 0.0) && (!f.logy || y > 0.0))
+            .collect();
+        if !ov.clip && !ov.style.is_none() && pts_data.len() >= 2 {
+            let pts: Vec<(f64, f64)> = pts_data.iter().map(|&(x, y)| (f.px(f.ux(x)), f.py(f.uy(y)))).collect();
+            let pen = ov.style.stroke(&c, ov.color, ov.line_width);
+            c.polyline(&pts, &pen);
+        }
+        if !cm || !ov.clip {
+            if let Some(m) = ov.marker {
+                for &(x, y) in &pts_data {
+                    if !ov.clip || (x >= xmin - eps_x && x <= xmax + eps_x && y >= ymin - eps_y && y <= ymax + eps_y) {
+                        draw_marker_pt(&mut c, m, f.px(f.ux(x)), f.py(f.uy(y)), ov);
+                    }
+                }
+            }
+        }
+    }
+
+    // Unclipped annotations (e.g. `coords: "axes"` process headers, or `clip: false`)
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
     if !spec.meta.title.is_empty() {
@@ -983,26 +1920,102 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
             .draw(&mut c, &pad);
     }
 
-    // Optional legend if any overlay has a label
-    let leg_items: Vec<LegendItem> = spec
-        .overlays
-        .iter()
-        .filter(|o| !o.label.is_empty())
-        .map(|o| LegendItem {
-            label: o.label.clone(),
-            fill: None,
-            line: (!o.style.is_none()).then_some((o.color, o.line_width, o.style)),
-            marker: o.marker.map(|m| (m, o.marker_size, o.color)),
-        })
-        .collect();
-    if !leg_items.is_empty() {
-        let ly = if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
-        draw_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, ly, true, 0.031, theme);
+    // Build legend entries (explicit `legend_entries`, or automatic from bands + overlays)
+    let leg_items: Vec<RichLegendItem> = if let Some(ref explicit) = spec.legend_entries {
+        explicit.clone()
+    } else {
+        let mut items = Vec::new();
+        for b in &spec.bands {
+            if b.label.is_empty() {
+                continue;
+            }
+            let fill = (b.alpha > 0.0).then_some((b.color, b.alpha));
+            let band_lines = (!b.edge_style.is_none()).then_some((b.edge_color, b.edge_width, b.edge_style));
+            let line = b
+                .center
+                .as_ref()
+                .and_then(|_| (!b.center_style.is_none()).then_some((b.center_color, b.center_width, b.center_style)));
+            items.push(RichLegendItem { label: b.label.clone(), fill, band_lines, line, marker: None, marker_edge: None });
+        }
+        for o in &spec.overlays {
+            if o.label.is_empty() {
+                continue;
+            }
+            items.push(RichLegendItem {
+                label: o.label.clone(),
+                fill: o.legend_fill,
+                band_lines: o.legend_band_lines,
+                line: (!o.style.is_none()).then_some((o.color, o.line_width, o.style)),
+                marker: o.marker.map(|m| (m, o.marker_size, o.color)),
+                marker_edge: o.marker_edge_color,
+            });
+        }
+        items
+    };
+
+    if !leg_items.is_empty() && spec.legend_pos != LegendPos::None {
+        let leg_style = LegendBoxStyle::from_meta(&spec.meta);
+        let (lw, lh) = rich_legend_box_size(&leg_items, &pad, spec.legend_size, leg_style);
+        let has_inside_header = theme.label_loc.is_inside()
+            && (!spec.meta.cms_label.is_empty() || !spec.meta.lumi_label.is_empty() || !spec.meta.extra_lines.is_empty())
+            || (!theme.label_loc.is_inside() && !spec.meta.extra_lines.is_empty());
+        let header_box = if has_inside_header {
+            if theme.label_loc.is_inside_right() {
+                Some((f.x1 - 280.0, f.top + 8.0, f.x1 - 12.0, header_bot + 4.0))
+            } else {
+                Some((f.x0 + 12.0, f.top + 8.0, f.x0 + 280.0, header_bot + 4.0))
+            }
+        } else {
+            None
+        };
+        let top_left_y = if has_inside_header && !theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
+        let top_right_y = if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
+
+        let chosen = match spec.legend_pos {
+            LegendPos::Auto => {
+                let candidates = [
+                    (LegendPos::TopRight, (f.x1 - 18.0 - lw, top_right_y, f.x1 - 18.0, top_right_y + lh)),
+                    (LegendPos::TopLeft, (f.x0 + 18.0, top_left_y, f.x0 + 18.0 + lw, top_left_y + lh)),
+                    (LegendPos::BottomRight, (f.x1 - 18.0 - lw, f.bottom - 18.0 - lh, f.x1 - 18.0, f.bottom - 18.0)),
+                    (LegendPos::BottomLeft, (f.x0 + 18.0, f.bottom - 18.0 - lh, f.x0 + 18.0 + lw, f.bottom - 18.0)),
+                ];
+                let mut best = LegendPos::TopRight;
+                let mut best_score = f64::INFINITY;
+                for (pos, rect) in candidates {
+                    let sc = score_legend_corner(rect, &f, &pad_rect, &pad, spec, header_box);
+                    if sc < best_score - 1e-6 {
+                        best_score = sc;
+                        best = pos;
+                    }
+                }
+                best
+            }
+            other => other,
+        };
+
+        match chosen {
+            LegendPos::TopRight => {
+                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, top_right_y, true, spec.legend_size, leg_style);
+            }
+            LegendPos::TopLeft => {
+                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, top_left_y, false, spec.legend_size, leg_style);
+            }
+            LegendPos::BottomRight => {
+                let ly = (f.bottom - 18.0 - lh).max(f.top + 16.0);
+                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, ly, true, spec.legend_size, leg_style);
+            }
+            LegendPos::BottomLeft => {
+                let ly = (f.bottom - 18.0 - lh).max(f.top + 16.0);
+                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, ly, false, spec.legend_size, leg_style);
+            }
+            LegendPos::Auto | LegendPos::None => {}
+        }
     }
 
     // Colour bar
     if spec.show_colorbar {
         let (px1, px2) = (f.x1 + 14.0, f.x1 + 42.0);
+        let ndivz = discrete_n.map(|n| n as i32).unwrap_or(50);
         PaletteAxis {
             x1: px1,
             x2: px2,
@@ -1010,7 +2023,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
             top: f.top,
             canvas: (w, h),
             colors: &colors,
-            ndivz: 50,
+            ndivz,
             hmin: zmin,
             hmax: zmax,
             log: spec.log_z,
@@ -1094,5 +2107,89 @@ mod tests {
         let spec = Hist2dSpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN"));
+    }
+
+    #[test]
+    fn draws_dense_rasterized_2d_with_bands_annotations_auto_legend_and_unclipped_markers() {
+        // 60x60 = 3600 cells -> triggers auto-rasterization (compact PDF!)
+        let n = 60usize;
+        let mut rows = Vec::with_capacity(n);
+        for iy in 0..n {
+            let mut row = Vec::with_capacity(n);
+            for ix in 0..n {
+                let x = 100.0 + ix as f64 * 10.0;
+                let y = 50.0 + iy as f64 * 8.0;
+                row.push(if y < x { ((x - y) / 50.0).exp().min(500.0) } else { 0.0 });
+            }
+            rows.push(row);
+        }
+        let spec_val = serde_json::json!({
+            "experiment": "cms",
+            "status": "Preliminary",
+            "lumi_label": "138 fb^{-1} (13 TeV)",
+            "x_range": [100.0, 700.0],
+            "y_range": [50.0, 530.0],
+            "x_title": "m_{1} [GeV]",
+            "y_title": "m_{2} [GeV]",
+            "z_title": "95% CL upper limit on #sigma [fb]",
+            "values": rows,
+            "palette": "ylgnbu_r",
+            "n_levels": 20,
+            "log_z": true,
+            "legend_pos": "auto",
+            "legend_frame": false,
+            "clip_markers": false,
+            "bands": [{
+                "label": "Expected #pm 1#sigma_{exp}",
+                "x_lo": [150.0, 320.0, 480.0],
+                "y_lo": [80.0, 210.0, 120.0],
+                "x_hi": [170.0, 360.0, 530.0],
+                "y_hi": [110.0, 250.0, 160.0],
+                "color": "#CC0000",
+                "alpha": 0.22,
+                "edge_style": "dotted",
+                "center_x": [160.0, 340.0, 505.0],
+                "center_y": [95.0, 230.0, 140.0],
+                "center_style": "dashed"
+            }],
+            "overlays": [{
+                "label": "Observed",
+                "x": [100.0, 330.0, 500.0],
+                "y": [50.0, 225.0, 130.0],
+                "color": "black",
+                "style": "solid",
+                "marker": "diamond",
+                "marker_edge_color": "white",
+                "legend_band_lines": {"color": "black", "style": "dotted"}
+            }],
+            "annotations": [
+                {"text": "m_{2} > m_{1}", "x": 260.0, "y": 310.0, "slope": 1.0, "color": "#444444", "size": 0.034},
+                {"text": "pp #rightarrow X #bar{X}", "x": 0.04, "y": 0.92, "coords": "axes", "align": "top-left"}
+            ]
+        });
+        let spec = Hist2dSpec::from_json(&spec_val.to_string()).unwrap();
+        let canvas = draw(&spec).unwrap();
+        let svg = canvas.svg();
+        assert!(!svg.contains("NaN"));
+        assert!(svg.contains("data:image/png;base64,"), "expected auto-rasterized heatmap image");
+        assert!(svg.contains("transform=\"rotate("), "expected rotated diagonal annotation");
+        let pdf = canvas.to_pdf().unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        // Verify compact PDF size (< 120 KB even with embedded fonts + rasterized 60x60 heatmap!)
+        assert!(pdf.len() < 120_000, "PDF too large: {} bytes", pdf.len());
+        assert!(
+            pdf.windows(b"/Subtype /Image".len()).any(|w| w == b"/Subtype /Image"),
+            "expected embedded PDF ImageXObject for rasterized heatmap"
+        );
+        let png = canvas.to_png(120.0).unwrap();
+        assert!(png.starts_with(b"\x89PNG"));
+        // Verify the rendered PNG actually painted the blue/green heatmap (not blank white)
+        let img = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+        let blue_teal_pixels = img
+            .pixels()
+            .iter()
+            .filter(|p| p.alpha() == 255 && p.blue() > p.red().saturating_add(30))
+            .count();
+        assert!(blue_teal_pixels > 500, "expected rasterized YlGnBu heatmap pixels, got {blue_teal_pixels}");
     }
 }

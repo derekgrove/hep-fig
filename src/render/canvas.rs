@@ -91,6 +91,22 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
 fn points(pts: &[(f64, f64)]) -> String {
     let mut s = String::new();
     for (i, (x, y)) in pts.iter().enumerate() {
@@ -247,11 +263,86 @@ impl Canvas {
         );
     }
 
+    /// A rectangle with optional translucent fill `(color, alpha)` and optional outline.
+    pub fn rect_alpha(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        fill: Option<(Color, f64)>,
+        stroke: Option<&Stroke>,
+    ) {
+        let fill_attr = match fill {
+            None => "fill=\"none\"".to_string(),
+            Some((c, a)) if a >= 1.0 => format!("fill=\"{}\"", c.svg()),
+            Some((_, a)) if a <= 0.0 => "fill=\"none\"".to_string(),
+            Some((c, a)) => format!("fill=\"{}\" fill-opacity=\"{a:.4}\"", c.svg()),
+        };
+        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| {
+            s.svg().replacen("fill=\"none\" ", "", 1)
+        });
+        let _ = writeln!(
+            self.body,
+            "<rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\" {fill_attr} {stroke}/>"
+        );
+    }
+
     /// An SVG path (`d` in canvas pixels), filled and/or stroked: ROOT's markers and curves.
     pub fn path(&mut self, d: &str, fill: Option<Color>, stroke: Option<&Stroke>) {
         let fill = fill.map_or("none".to_string(), |c| c.svg());
         let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| s.svg().replacen("fill=\"none\" ", "", 1));
         let _ = writeln!(self.body, "<path d=\"{d}\" fill=\"{fill}\" {stroke}/>");
+    }
+
+    /// An SVG path with optional translucent fill `(color, alpha)`, optional even-odd fill rule
+    /// (for multi-ring polygons / bands with holes), and optional outline.
+    pub fn path_alpha(
+        &mut self,
+        d: &str,
+        fill: Option<(Color, f64)>,
+        stroke: Option<&Stroke>,
+        even_odd: bool,
+    ) {
+        let fill_attr = match fill {
+            None => "fill=\"none\"".to_string(),
+            Some((c, a)) if a >= 1.0 => format!("fill=\"{}\"", c.svg()),
+            Some((_, a)) if a <= 0.0 => "fill=\"none\"".to_string(),
+            Some((c, a)) => format!("fill=\"{}\" fill-opacity=\"{a:.4}\"", c.svg()),
+        };
+        let rule = if even_odd { " fill-rule=\"evenodd\"" } else { "" };
+        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| s.svg().replacen("fill=\"none\" ", "", 1));
+        let _ = writeln!(self.body, "<path d=\"{d}\" {fill_attr}{rule} {stroke}/>");
+    }
+
+    /// Embed a lossless zlib-compressed PNG image inside the SVG/PDF at `(x, y, w, h)` canvas pixels.
+    /// `rgba` holds `px_w * px_h * 4` premultiplied RGBA bytes (row-major, top-to-bottom).
+    /// Renders pixel-sharp in PNG (`image-rendering="pixelated"`) and as a single compressed
+    /// `FlateDecode` PDF `ImageXObject` in PDF output, keeping dense 2D heatmaps compact.
+    #[allow(clippy::too_many_arguments)]
+    pub fn raster_rgba(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        px_w: u32,
+        px_h: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        let expected = (px_w as usize).saturating_mul(px_h as usize).saturating_mul(4);
+        if rgba.len() != expected || px_w == 0 || px_h == 0 {
+            return Err(format!("invalid raster buffer: {px_w}x{px_h}, {} bytes", rgba.len()));
+        }
+        let mut pixmap = tiny_skia::Pixmap::new(px_w, px_h).ok_or("failed to allocate raster pixmap")?;
+        pixmap.data_mut().copy_from_slice(rgba);
+        let png_bytes = pixmap.encode_png().map_err(|e| format!("raster PNG encode failed: {e}"))?;
+        let b64 = base64_encode(&png_bytes);
+        let _ = writeln!(
+            self.body,
+            "<image x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\" preserveAspectRatio=\"none\" image-rendering=\"pixelated\" href=\"data:image/png;base64,{b64}\"/>"
+        );
+        Ok(())
     }
 
     /// A box as ROOT's PDF output fills one (`TPDF::DrawBox`, solid fill): an opaque colour is filled and outlined

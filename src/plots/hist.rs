@@ -17,9 +17,9 @@ use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
 use super::{
-    draw_axes_with_grid, draw_hatch_rect, draw_legend_box, draw_meta_header, draw_ref_lines, json_f64_vec,
-    json_opt_f64_vec, legend_box_height, parse_marker, redraw_frame_ticks, resolve_color, HatchStyle, LegendItem,
-    LineStyle, Meta, RefLine, H, W,
+    draw_annotations, draw_axes_with_grid, draw_hatch_rect, draw_meta_header, draw_ref_lines, draw_rich_legend_box,
+    json_f64_vec, json_opt_f64_vec, parse_marker, redraw_frame_ticks, resolve_color, rich_legend_box_size, HatchStyle,
+    LegendBoxStyle, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -166,27 +166,6 @@ impl CumulativeMode {
             Some("forward" | "true" | "asc" | "ascending") => Self::Forward,
             Some("reverse" | "backward" | "desc" | "descending" | "-1") => Self::Reverse,
             _ => Self::None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegendPos {
-    TopRight,
-    TopLeft,
-    BottomRight,
-    BottomLeft,
-    None,
-}
-
-impl LegendPos {
-    fn parse(s: Option<&str>) -> Self {
-        match s.map(|v| v.trim().to_ascii_lowercase().replace(['_', ' '], "-")).as_deref() {
-            Some("top-left" | "upper-left" | "left") => Self::TopLeft,
-            Some("bottom-right" | "lower-right") => Self::BottomRight,
-            Some("bottom-left" | "lower-left") => Self::BottomLeft,
-            Some("none" | "off" | "hide") => Self::None,
-            _ => Self::TopRight,
         }
     }
 }
@@ -663,7 +642,7 @@ impl HistSpec {
         }
 
         let stats_box = v.get("stats_box").and_then(Value::as_bool).unwrap_or(false);
-        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str));
+        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopRight);
         let vlines = RefLine::parse_list(&v, "vlines", "x", theme)?;
         let hlines = RefLine::parse_list(&v, "hlines", "y", theme)?;
 
@@ -1195,8 +1174,10 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
         }
     }
 
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
+    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
@@ -1207,7 +1188,7 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
     }
 
     // Legend
-    let mut leg_items: Vec<LegendItem> = Vec::new();
+    let mut leg_items: Vec<RichLegendItem> = Vec::new();
     for s in &spec.series {
         if s.label.is_empty() {
             continue;
@@ -1221,29 +1202,30 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
         });
         let line = (!s.style.is_none()).then_some((s.color, s.line_width, s.style));
         let marker = s.marker.map(|m| (m, s.marker_size.min(1.1), s.color));
-        leg_items.push(LegendItem { label: s.label.clone(), fill, line, marker });
+        leg_items.push(RichLegendItem { label: s.label.clone(), fill, band_lines: None, line, marker, marker_edge: None });
     }
     let mut top_right_used_bottom = f.top + 16.0;
     if !leg_items.is_empty() && spec.legend_pos != LegendPos::None {
         let leg_size = 0.031;
-        let lh = legend_box_height(leg_items.len(), &pad, leg_size, theme);
+        let leg_style = LegendBoxStyle::from_meta(&spec.meta);
+        let (_, lh) = rich_legend_box_size(&leg_items, &pad, leg_size, leg_style);
         match spec.legend_pos {
-            LegendPos::TopRight => {
+            LegendPos::TopRight | LegendPos::Auto => {
                 let ly = if theme.label_loc.is_inside_right() { header_bot + 6.0 } else { f.top + 16.0 };
-                draw_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, ly, true, leg_size, theme);
+                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, ly, true, leg_size, leg_style);
                 top_right_used_bottom = ly + lh + 10.0;
             }
             LegendPos::TopLeft => {
                 let ly = if theme.label_loc.is_inside_left() { header_bot + 6.0 } else { f.top + 16.0 };
-                draw_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, ly, false, leg_size, theme);
+                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, ly, false, leg_size, leg_style);
             }
             LegendPos::BottomRight => {
                 let ly = (f.bottom - 18.0 - lh).max(f.top + 16.0);
-                draw_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, ly, true, leg_size, theme);
+                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x1 - 18.0, ly, true, leg_size, leg_style);
             }
             LegendPos::BottomLeft => {
                 let ly = (f.bottom - 18.0 - lh).max(f.top + 16.0);
-                draw_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, ly, false, leg_size, theme);
+                draw_rich_legend_box(&mut c, &pad, &leg_items, f.x0 + 18.0, ly, false, leg_size, leg_style);
             }
             LegendPos::None => {}
         }
