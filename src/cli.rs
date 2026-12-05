@@ -34,6 +34,11 @@ usage:
   hep-fig hist <spec.json> [options]       generic 1D histogram (alias: hist1d; step/fill/hatch/bar/points/stacked, log-x/y, grids)
   hep-fig hist2d <spec.json> [options]     generic 2D histogram / Dalitz heatmap (log-x/y/z, 13 palettes, grids, contours, box)
   hep-fig figure <spec.json> [options]     declarative multi-panel / sidebar / inset scene figure (15 layer types)
+  hep-fig dist1d <spec.json> [options]     1D binned distribution, Data/MC stack, SR summary (ratio/pull/significance pads)
+  hep-fig plane2d <spec.json> [options]    2D parameter plane, heatmaps, Delaunay maps, contours, forbidden wedges & sidebars
+  hep-fig curve1d <spec.json> [options]    1D continuous curves, vertical/horizontal Brazil limits, efficiencies, ROCs & spectra
+  hep-fig table2d <spec.json> [options]    2D categorical correlation/migration matrices & yield tables with block dividers
+  hep-fig summary1d <spec.json> [options]  1D categorical forest/impacts (horizontal) or significance/pulls (vertical) summaries
   hep-fig schema [figure]                  print machine-readable JSON input schema for any figure
   hep-fig groups <groups file>             convert a groups file (YAML or TOML) to TOML
   hep-fig licences                         the licence of hep-fig and those of the fonts, metrics and data it carries
