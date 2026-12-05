@@ -3,6 +3,8 @@ from __future__ import annotations
 __version__: str
 
 class Figure:
+    """Frozen native Rust rendered figure returned by ``render_json``."""
+
     @property
     def num_pages(self) -> int: ...
     @property
