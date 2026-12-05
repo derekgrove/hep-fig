@@ -59,6 +59,7 @@ options:
   --group NAME      draw only this group (repeatable; * and ? wildcards)
   --signal PATTERN  wildcard pattern identifying signal processes (repeatable; defaults to generic sig*/signal* rules)
   --style NAME      the look (default: ku)
+  --preset NAME     layout/naming preset: ku (classic KU/Combine) or generic (theme-aware Scene layout)
   --out PATH        a directory (default: plots), written as <group>/can_stack_shapes_<fit>_<group>.<ext>;
                     or a single file (.pdf, .png, .svg) when exactly one figure is made
   --format EXT      file type inside an --out directory: pdf (default), png or svg
@@ -146,6 +147,7 @@ struct Args {
     signals: Vec<String>,
     sum_rows: Vec<crate::cutflow::SumRow>,
     style: String,
+    preset: Option<styles::Preset>,
     out: Option<PathBuf>,
     format: String,
     dpi: f64,
@@ -181,6 +183,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         signals: Vec::new(),
         sum_rows: Vec::new(),
         style: "ku".into(),
+        preset: None,
         out: None,
         format: "pdf".into(),
         dpi: 200.0,
@@ -210,6 +213,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--signal" => a.signals.push(value("--signal")?),
             "--sum-row" => a.sum_rows.push(crate::cutflow::SumRow::parse(&value("--sum-row")?)?),
             "--style" => a.style = value("--style")?,
+            "--preset" => {
+                let v = value("--preset")?;
+                a.preset = Some(styles::Preset::parse(&v).ok_or_else(|| {
+                    format!("unknown --preset '{v}' (use ku or generic)")
+                })?);
+            }
             "--out" | "-o" => a.out = Some(value("--out")?.into()),
             "--format" => {
                 a.format = value("--format")?.trim_start_matches('.').to_ascii_lowercase();
@@ -350,6 +359,8 @@ fn significance(a: &Args, quiet: bool) -> Result<Vec<PathBuf>, String> {
         return Ok(Vec::new());
     }
     let mut style = styles::by_name(&a.style)?;
+    style.set_experiment(a.experiment);
+    style.set_preset(styles::Preset::resolve(a.preset, a.experiment));
     style.set_exp_label(a.resolved_exp_label("Simulation Preliminary"));
     if let Some(p) = &a.processes {
         style.add_processes(p)?;
@@ -407,6 +418,8 @@ fn cutflow2d(a: &Args, quiet: bool) -> Result<Vec<PathBuf>, String> {
         )
     })?;
     let mut style = styles::by_name(&a.style)?;
+    style.set_experiment(a.experiment);
+    style.set_preset(styles::Preset::resolve(a.preset, a.experiment));
     style.set_exp_label(a.resolved_exp_label("Preliminary"));
     if let Some(p) = &a.processes {
         style.add_processes(p)?;
@@ -562,6 +575,8 @@ pub fn run_collect(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String>
         }
     };
     let mut style = styles::by_name(&a.style)?;
+    style.set_experiment(a.experiment);
+    style.set_preset(styles::Preset::resolve(a.preset, a.experiment));
     style.set_exp_label(a.resolved_exp_label("Preliminary"));
     if let Some(p) = &a.processes {
         style.add_processes(p)?;

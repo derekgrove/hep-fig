@@ -48,6 +48,18 @@ def _run_native_command(args: list[str]) -> list[str]:
     return list(run_command(args))
 
 
+def _render_native_workflow(kind: str, args: list[str]) -> Any:
+    from ._native import render_workflow  # pylint: disable=import-outside-toplevel
+
+    return render_workflow(kind, args)
+
+
+def _dispatch_workflow(args: list[str], *, return_figure: bool) -> Any:
+    if return_figure:
+        return _render_native_workflow(args[0], args[1:])
+    return _run_native_command(args)
+
+
 def _render_native(kind: str, spec: SpecInput, *, out: PathLike | None, dpi: float, overrides: dict[str, Any]) -> Any:
     from ._native import render_json  # pylint: disable=import-outside-toplevel
 
@@ -86,13 +98,15 @@ def stack(
     group: str | Sequence[str] | None = None,
     signal: str | Sequence[str] | None = None,
     style: str | None = None,
+    preset: str | None = None,
     experiment: str | None = None,
     status: str | None = None,
     exp_label: str | None = None,
     out: PathLike | None = None,
     format: str | None = None,
     dpi: float | None = None,
-) -> list[str]:
+    return_figure: bool = False,
+) -> Any:
     """Render pre/post-fit stacked histograms from ``fitDiagnostics.Test.root`` or ``diagnostics.json``."""
     args = ["stack", os.fspath(input)]
     _append_opt(args, "--groups", groups)
@@ -102,13 +116,14 @@ def stack(
     _append_multi(args, "--group", group)
     _append_multi(args, "--signal", signal)
     _append_opt(args, "--style", style)
+    _append_opt(args, "--preset", preset)
     _append_opt(args, "--experiment", experiment)
     _append_opt(args, "--status", status)
     _append_opt(args, "--exp-label", exp_label)
     _append_opt(args, "--out", out)
     _append_opt(args, "--format", format)
     _append_opt(args, "--dpi", dpi)
-    return _run_native_command(args)
+    return _dispatch_workflow(args, return_figure=return_figure)
 
 
 def significance(
@@ -117,25 +132,28 @@ def significance(
     processes: PathLike | None = None,
     set: str | Sequence[str] | None = None,
     style: str | None = None,
+    preset: str | None = None,
     experiment: str | None = None,
     status: str | None = None,
     exp_label: str | None = None,
     out: PathLike | None = None,
     format: str | None = None,
     dpi: float | None = None,
-) -> list[str]:
+    return_figure: bool = False,
+) -> Any:
     """Render expected discovery significance per signal benchmark."""
     args = ["significance", os.fspath(input)]
     _append_opt(args, "--processes", processes)
     _append_multi(args, "--set", set)
     _append_opt(args, "--style", style)
+    _append_opt(args, "--preset", preset)
     _append_opt(args, "--experiment", experiment)
     _append_opt(args, "--status", status)
     _append_opt(args, "--exp-label", exp_label)
     _append_opt(args, "--out", out)
     _append_opt(args, "--format", format)
     _append_opt(args, "--dpi", dpi)
-    return _run_native_command(args)
+    return _dispatch_workflow(args, return_figure=return_figure)
 
 
 def cutflow2d(
@@ -149,13 +167,15 @@ def cutflow2d(
     sum_row: str | Sequence[str] | None = None,
     processes: PathLike | None = None,
     style: str | None = None,
+    preset: str | None = None,
     experiment: str | None = None,
     status: str | None = None,
     exp_label: str | None = None,
     out: PathLike | None = None,
     format: str | None = None,
     dpi: float | None = None,
-) -> list[str]:
+    return_figure: bool = False,
+) -> Any:
     """Render 2D yield and sensitivity tables (``yield``, ``raw``, ``effective``, ``SoB``, ``SoverSqrtB``, ``Zbi``)."""
     args = ["cutflow2d", os.fspath(input)]
     _append_opt(args, "--groups", groups)
@@ -166,13 +186,14 @@ def cutflow2d(
     _append_multi(args, "--sum-row", sum_row)
     _append_opt(args, "--processes", processes)
     _append_opt(args, "--style", style)
+    _append_opt(args, "--preset", preset)
     _append_opt(args, "--experiment", experiment)
     _append_opt(args, "--status", status)
     _append_opt(args, "--exp-label", exp_label)
     _append_opt(args, "--out", out)
     _append_opt(args, "--format", format)
     _append_opt(args, "--dpi", dpi)
-    return _run_native_command(args)
+    return _dispatch_workflow(args, return_figure=return_figure)
 
 
 def tables(
@@ -185,13 +206,15 @@ def tables(
     signal: str | Sequence[str] | None = None,
     sum_row: str | Sequence[str] | None = None,
     cms_label: str | None = None,
+    preset: str | None = None,
     experiment: str | None = None,
     status: str | None = None,
     exp_label: str | None = None,
     out: PathLike | None = None,
     format: str | None = None,
     dpi: float | None = None,
-) -> list[str]:
+    return_figure: bool = False,
+) -> Any:
     """Render styled 2D yield tables with a leading **Sum** column, custom labels, and configurable sum rows."""
     args = ["tables", os.fspath(input)]
     _append_opt(args, "--tables", tables)
@@ -201,13 +224,14 @@ def tables(
     _append_multi(args, "--signal", signal)
     _append_multi(args, "--sum-row", sum_row)
     _append_opt(args, "--cms-label", cms_label)
+    _append_opt(args, "--preset", preset)
     _append_opt(args, "--experiment", experiment)
     _append_opt(args, "--status", status)
     _append_opt(args, "--exp-label", exp_label)
     _append_opt(args, "--out", out)
     _append_opt(args, "--format", format)
     _append_opt(args, "--dpi", dpi)
-    return _run_native_command(args)
+    return _dispatch_workflow(args, return_figure=return_figure)
 
 
 def impacts(
@@ -222,6 +246,7 @@ def impacts(
     per_page: int | None = None,
     poi: str | None = None,
     cms_label: str | None = None,
+    preset: str | None = None,
     experiment: str | None = None,
     status: str | None = None,
     relative: bool = False,
@@ -229,7 +254,8 @@ def impacts(
     out: PathLike | None = None,
     format: str | None = None,
     dpi: float | None = None,
-) -> list[str]:
+    return_figure: bool = False,
+) -> Any:
     """Render nuisance impacts and pulls (Combine ``plotImpacts.py`` layout or ``style="custom"``)."""
     args = ["impacts", os.fspath(input)]
     _append_opt(args, "--style", style)
@@ -242,6 +268,7 @@ def impacts(
     _append_opt(args, "--per-page", per_page)
     _append_opt(args, "--poi", poi)
     _append_opt(args, "--cms-label", cms_label)
+    _append_opt(args, "--preset", preset)
     _append_opt(args, "--experiment", experiment)
     _append_opt(args, "--status", status)
     if relative:
@@ -251,7 +278,7 @@ def impacts(
     _append_opt(args, "--out", out)
     _append_opt(args, "--format", format)
     _append_opt(args, "--dpi", dpi)
-    return _run_native_command(args)
+    return _dispatch_workflow(args, return_figure=return_figure)
 
 
 def limits(
@@ -271,10 +298,12 @@ def limits(
     n_levels: int | None = None,
     rasterize: str | bool | None = None,
     style: str | None = None,
+    preset: str | None = None,
     out: PathLike | None = None,
     format: str | None = None,
     dpi: float | None = None,
-) -> list[str]:
+    return_figure: bool = False,
+) -> Any:
     """Render 2D mass-plane 95% CL exclusion limits (``can_MC`` and ``can_dM``)."""
     args = ["limits", os.fspath(input)]
     _append_opt(args, "--xsec", xsec)
@@ -293,10 +322,11 @@ def limits(
         r_val = "true" if rasterize is True else ("false" if rasterize is False else str(rasterize))
         _append_opt(args, "--rasterize", r_val)
     _append_opt(args, "--style", style)
+    _append_opt(args, "--preset", preset)
     _append_opt(args, "--out", out)
     _append_opt(args, "--format", format)
     _append_opt(args, "--dpi", dpi)
-    return _run_native_command(args)
+    return _dispatch_workflow(args, return_figure=return_figure)
 
 
 def points(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> Any:
@@ -309,24 +339,27 @@ def zscore(
     *,
     hist: str | Sequence[str] | None = None,
     style: str | None = None,
+    preset: str | None = None,
     experiment: str | None = None,
     status: str | None = None,
     exp_label: str | None = None,
     out: PathLike | None = None,
     format: str | None = None,
     dpi: float | None = None,
-) -> list[str]:
+    return_figure: bool = False,
+) -> Any:
     """Render post-fit z-score (pull) distributions from top-level ``TH1`` histograms in a ROOT file."""
     args = ["zscore", os.fspath(input)]
     _append_multi(args, "--hist", hist)
     _append_opt(args, "--style", style)
+    _append_opt(args, "--preset", preset)
     _append_opt(args, "--experiment", experiment)
     _append_opt(args, "--status", status)
     _append_opt(args, "--exp-label", exp_label)
     _append_opt(args, "--out", out)
     _append_opt(args, "--format", format)
     _append_opt(args, "--dpi", dpi)
-    return _run_native_command(args)
+    return _dispatch_workflow(args, return_figure=return_figure)
 
 
 __all__ = [

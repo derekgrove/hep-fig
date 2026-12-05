@@ -27,7 +27,8 @@ class _ArrayLike:
 def test_metadata_and_schemas() -> None:
     assert isinstance(hep_fig.__version__, str) and "." in hep_fig.__version__
     plots = hep_fig.available_plots()
-    assert len(plots) == 20
+    assert len(plots) == 26
+    assert {"figure", "dist1d", "plane2d", "curve1d", "table2d", "summary1d"}.issubset(plots)
     exps = hep_fig.available_experiments()
     assert set(["cms", "atlas", "lhcb", "alice", "dune", "none"]).issubset(exps)
     for name in plots:
@@ -348,3 +349,86 @@ def test_phase0_plot_fixes_from_python(tmp_path: Path) -> None:
     assert len(files) == 2
     for f in files:
         assert "<svg" in Path(f).read_text(encoding="utf-8")
+
+
+def test_v1_scene_archetypes_builder_and_workflow_in_memory(tmp_path: Path) -> None:
+    # 1. All 5 semantic archetypes + figure schema minimal examples render end-to-end
+    for kind in ("figure", "dist1d", "plane2d", "curve1d", "table2d", "summary1d"):
+        spec = hep_fig.schema(kind)["minimal_example"]
+        fig = hep_fig.render(kind, spec)
+        assert isinstance(fig, hep_fig.Figure)
+        assert fig.to_png(dpi=90.0).startswith(b"\x89PNG")
+        assert fig.to_pdf().startswith(b"%PDF-")
+
+    # 2. Style C Hybrid Python Builder + Presets render end-to-end through Rust src/scene/
+    f_dmc = hep_fig.data_mc(
+        edges=[0, 50, 100, 150, 200],
+        backgrounds={"Z+jets": [40, 25, 10, 2], "t#bar{t}": [20, 12, 4, 1]},
+        bkg_err=[6.0, 4.0, 2.0, 0.8],
+        data=[58, 39, 15, 0],
+        experiment="atlas",
+        lumi="#sqrt{s} = 13 TeV, 139 fb^{-1}",
+        log_y=True,
+    )
+    f_dmc.main.add_signal("Signal", [5, 10, 12, 6], style="dashed", color="#D62728")
+    f_dmc.main.add_cut_arrow(100.0, direction="right", label="SR")
+    out_dmc = tmp_path / "dmc.png"
+    f_dmc.save(out_dmc, dpi=100.0)
+    assert out_dmc.read_bytes().startswith(b"\x89PNG")
+    assert f_dmc.to_pdf().startswith(b"%PDF-")
+
+    f_ov = hep_fig.exclusion_overlay(
+        x_title="m(#tilde{#chi}_{1}^{#pm}) [GeV]",
+        y_title="#Delta m [GeV]",
+        x_range=(80, 260),
+        y_range=(0.25, 100),
+        log_y=True,
+        lep_mass=92.4,
+        kinematic_wedge=True,
+        sidebar=True,
+    )
+    f_ov.main.add_contour_pair("Analysis A", obs=[(100, 1), (180, 8), (150, 40)], exp=[(105, 1), (190, 8), (160, 40)], glow=True)
+    f_ov.sidebar.add_note("Synthetic overlay check")
+    assert f_ov.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    f_sr = hep_fig.sr_summary(
+        categories=["SR1", "SR2", "SR3", "SR4"],
+        backgrounds={"Bkg A": [30, 15, 6, 2], "Bkg B": [10, 5, 2, 0.5]},
+        bkg_err=[4.0, 2.5, 1.2, 0.6],
+        data=[42, 18, 9, 0],
+        brackets=[("Region", [(1, 2, "Low"), (3, 4, "High")])],
+        bottom="both",
+    )
+    assert f_sr.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    f_sys = hep_fig.syst_breakdown(
+        categories=["SR1", "SR2", "SR3"],
+        total=[0.25, 0.18, 0.32],
+        components={"JES": [0.15, 0.10, 0.22], "MC stat": [0.12, 0.11, 0.18]},
+        experiment="atlas",
+    )
+    assert f_sys.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    # 3. Workflow commands return in-memory multi-page PyFigure + support --preset generic
+    wf_stack = hep_fig.stack(
+        INPUTS / "diagnostics.json",
+        labels=INPUTS / "stack_labels.json",
+        processes=INPUTS / "processes.toml",
+        fit="fit_b",
+        experiment="atlas",
+        preset="generic",
+        return_figure=True,
+    )
+    assert isinstance(wf_stack, hep_fig.Figure)
+    assert wf_stack.num_pages >= 1
+    assert wf_stack.to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    wf_imp = hep_fig.impacts(INPUTS / "impacts.json", return_figure=True)
+    assert isinstance(wf_imp, hep_fig.Figure)
+    assert wf_imp.num_pages >= 1
+    assert wf_imp.to_pdf().startswith(b"%PDF-")
+
+    wf_lim = hep_fig.limits(INPUTS / "limits.json", experiment="atlas", preset="generic", return_figure=True)
+    assert isinstance(wf_lim, hep_fig.Figure)
+    assert wf_lim.num_pages == 2
+    assert wf_lim.to_png(dpi=90.0, page=1).startswith(b"\x89PNG")

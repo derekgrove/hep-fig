@@ -62,6 +62,7 @@ try:
         available_experiments,
         available_plots,
         render_json,
+        render_workflow,
         run_cli,
         run_command,
         schema_json,
@@ -89,6 +90,7 @@ except ImportError:
     available_experiments = _missing_native  # type: ignore[assignment]
     available_plots = _missing_native  # type: ignore[assignment]
     render_json = _missing_native  # type: ignore[assignment]
+    render_workflow = _missing_native  # type: ignore[assignment]
     run_cli = _missing_native  # type: ignore[assignment]
     run_command = _missing_native  # type: ignore[assignment]
     schema_json = _missing_native  # type: ignore[assignment]
@@ -131,6 +133,7 @@ __all__ = [
     "points",
     "presets",
     "render",
+    "render_workflow",
     "roc",
     "schema",
     "significance",
