@@ -92,7 +92,9 @@ impl PyFigure {
 }
 
 /// Render any JSON-driven standard plot (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`,
-/// `eff`, `roc`, or `points`) from a JSON specification string into an in-memory [`PyFigure`].
+/// `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist2d`, `figure`, `points`, or unified archetypes
+/// `dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`) from a JSON specification string into an
+/// in-memory [`PyFigure`].
 #[pyfunction]
 fn render_json(py: Python<'_>, kind: &str, json_spec: &str) -> PyResult<PyFigure> {
     let k = kind.to_ascii_lowercase();
@@ -103,6 +105,18 @@ fn render_json(py: Python<'_>, kind: &str, json_spec: &str) -> PyResult<PyFigure
         })
         .map_err(PyValueError::new_err)?;
     Ok(PyFigure { pages: vec![canvas], kind: k })
+}
+
+/// Render any Combine/ROOT workflow command (`stack`, `limits`, `impacts`, `tables`, `cutflow2d`,
+/// `significance`, `zscore`, or `points`) directly into an in-memory multi-page [`PyFigure`]
+/// without writing temporary files to disk.
+#[pyfunction]
+fn render_workflow(py: Python<'_>, kind: &str, args: Vec<String>) -> PyResult<PyFigure> {
+    let k = kind.to_ascii_lowercase();
+    let pages = py
+        .detach(|| cmd::render_workflow(&k, &args))
+        .map_err(PyValueError::new_err)?;
+    Ok(PyFigure { pages, kind: k })
 }
 
 /// Execute the `hep-fig` CLI in-process (printing errors to stderr and returning the exit code).
@@ -152,6 +166,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<PyFigure>()?;
     m.add_function(wrap_pyfunction!(render_json, m)?)?;
+    m.add_function(wrap_pyfunction!(render_workflow, m)?)?;
     m.add_function(wrap_pyfunction!(run_cli, m)?)?;
     m.add_function(wrap_pyfunction!(run_command, m)?)?;
     m.add_function(wrap_pyfunction!(available_plots, m)?)?;

@@ -21,9 +21,10 @@ use serde_json::Value;
 
 use crate::cutflow::{self, Mode, SumRow, Summation, Table, Yields};
 use crate::groups::Groups;
+use crate::plots::{Experiment, NamedPalette, Theme};
 use crate::render::axis::format_g;
 use crate::render::{Canvas, Color, Latex, Stroke};
-use crate::styles::Figure;
+use crate::styles::{Figure, Preset};
 
 use super::cutflow2d::{fit_text_size, paint, x_label_bounds, x_label_layout, Look, MIN_COL_PX};
 use super::{pix, W};
@@ -146,6 +147,53 @@ pub fn yield_tables_with_options(
     signals: &[String],
     extra_sum_rows: &[SumRow],
 ) -> Result<Vec<Figure>, String> {
+    yield_tables_with_preset(
+        yields,
+        tables,
+        labels,
+        lumi,
+        cms_label,
+        modes,
+        signals,
+        extra_sum_rows,
+        Preset::Ku,
+        None,
+        None,
+    )
+}
+
+/// [`yield_tables_with_options`] with explicit [`Preset`], [`Experiment`] theme, and optional colour palette.
+///
+/// Under [`Preset::Generic`], tables adopt the active experiment's font and stamp, switch from `kBird` +
+/// hardcoded red text to a perceptually uniform palette (`viridis` by default) with automatic white/black
+/// cell text contrast, and disable KU-specific bin-name heuristics (`M_perp`/`SJlt`/`R_ISR` brackets).
+#[allow(clippy::too_many_arguments)]
+pub fn yield_tables_with_preset(
+    yields: &Yields,
+    tables: &Groups,
+    labels: &TableLabels,
+    lumi: f64,
+    cms_label: &str,
+    modes: &[Mode],
+    signals: &[String],
+    extra_sum_rows: &[SumRow],
+    preset: Preset,
+    experiment: Option<Experiment>,
+    palette: Option<&str>,
+) -> Result<Vec<Figure>, String> {
+    let palette_colors = match palette {
+        Some(name) => {
+            let (kind, rev) = NamedPalette::parse_strict(name).ok_or_else(|| {
+                format!(
+                    "unknown --palette '{name}' (available: {}, optionally with _r suffix)",
+                    NamedPalette::ALL_NAMES.join(", ")
+                )
+            })?;
+            Some(kind.colors(rev))
+        }
+        None if preset == Preset::Generic => Some(NamedPalette::Viridis.colors(false)),
+        None => None,
+    };
     let mut sum_rows = labels.sum_rows.clone();
     sum_rows.extend_from_slice(extra_sum_rows);
     let mut out = Vec::new();
@@ -155,7 +203,8 @@ pub fn yield_tables_with_options(
             if let Some(t) = g.table_with_options(mode, yields.has_data, Summation::Compensated, signals, &sum_rows) {
                 let key = file_key(&t.group);
                 let name = PathBuf::from(format!("{key}_Cutflow2D_{}", mode.name()));
-                out.push(Figure { name, pages: vec![draw(&t, labels, lumi, cms_label)?] });
+                let page = draw_with_preset(&t, labels, lumi, cms_label, preset, experiment, palette_colors.clone())?;
+                out.push(Figure { name, pages: vec![page] });
             }
         }
     }
@@ -186,7 +235,23 @@ fn file_key(group: &str) -> String {
     group.replace([' ', '/'], "_")
 }
 
+#[cfg(test)]
 fn draw(t: &Table, labels: &TableLabels, lumi: f64, cms_label: &str) -> Result<Canvas, String> {
+    draw_with_preset(t, labels, lumi, cms_label, Preset::Ku, None, None)
+}
+
+fn draw_with_preset(
+    t: &Table,
+    labels: &TableLabels,
+    lumi: f64,
+    cms_label: &str,
+    preset: Preset,
+    experiment: Option<Experiment>,
+    palette: Option<Vec<Color>>,
+) -> Result<Canvas, String> {
+    let is_generic = preset == Preset::Generic;
+    let theme = Theme::for_experiment(experiment.unwrap_or(Experiment::Cms), None, None, None, None);
+    let font = if is_generic { theme.font } else { 42 };
     let (nx, ny) = (t.bins.len(), t.rows.len());
     let wide = nx > 6;
     let x_labels: Vec<String> = t
@@ -194,11 +259,28 @@ fn draw(t: &Table, labels: &TableLabels, lumi: f64, cms_label: &str) -> Result<C
         .iter()
         .map(|b| match b.as_str() {
             "Sum" => "#bf{Sum}".to_string(),
-            _ => labels.bin_labels.get(b).cloned().unwrap_or_else(|| short_label(b)),
+            _ => labels.bin_labels.get(b).cloned().unwrap_or_else(|| {
+                if is_generic {
+                    b.clone()
+                } else {
+                    short_label(b)
+                }
+            }),
         })
         .collect();
-    let y_labels: Vec<String> =
-        t.rows.iter().map(|r| labels.process_labels.get(&r.name).cloned().unwrap_or_else(|| row_label(&r.name))).collect();
+    let y_labels: Vec<String> = t
+        .rows
+        .iter()
+        .map(|r| {
+            labels.process_labels.get(&r.name).cloned().unwrap_or_else(|| {
+                if is_generic {
+                    r.name.clone()
+                } else {
+                    row_label(&r.name)
+                }
+            })
+        })
+        .collect();
     let z_title = match t.mode {
         Mode::Yield => format!("N_{{events}}, {} fb^{{-1}}", format_g(lumi, 6)),
         Mode::Raw => "raw MC events".into(),
@@ -234,7 +316,7 @@ fn draw(t: &Table, labels: &TableLabels, lumi: f64, cms_label: &str) -> Result<C
     let y_label_size = m(if ny > 12 { 0.03 } else { 0.035 });
     let text_size = m(ts.max(0.004) as f32);
 
-    let make_look = |w: f64, h: f64, right_px: f64| Look {
+    let make_look = |w: f64, h: f64, right_px: f64, pal: Option<Vec<Color>>| Look {
         canvas: (w, h),
         margins: (left_px / w, right_px / w, (h - top_px - frame_h) / h, top_px / h),
         x_labels: &x_labels,
@@ -246,18 +328,25 @@ fn draw(t: &Table, labels: &TableLabels, lumi: f64, cms_label: &str) -> Result<C
         z_title: &z_title,
         z_title_size: 0.032,
         z_title_offset: 1.25,
+        font,
+        palette: pal,
+        auto_contrast: is_generic,
     };
 
     // Check tilted x-axis label bounds so neither the rightmost label clips the canvas edge nor
     // long tilted labels collide with the R_ISR brackets below them.
-    let probe = make_look(w, h, right_px);
+    let probe = make_look(w, h, right_px, None);
     let (xsize, xangle, xalign) = x_label_layout(&probe, nx);
     let (max_lx, max_ly) = x_label_bounds(&probe, nx, xsize, xangle, xalign);
     if max_lx + 6.0 > w {
         right_px += max_lx + 6.0 - w;
         w = left_px + frame_w + right_px;
     }
-    let blocks = risr_blocks(&t.bins, labels);
+    let blocks = if !is_generic || !labels.risr_upper.is_empty() {
+        risr_blocks(&t.bins, labels)
+    } else {
+        Vec::new()
+    };
     let base_yl = if wide { 0.215 } else { 0.19 };
     let bracket_y = ((1.0 - base_yl) * H).max(max_ly + 10.0);
     let needed_h = if blocks.is_empty() {
@@ -269,25 +358,33 @@ fn draw(t: &Table, labels: &TableLabels, lumi: f64, cms_label: &str) -> Result<C
         h = needed_h.ceil();
     }
 
-    let look = make_look(w, h, right_px);
+    let look = make_look(w, h, right_px, palette);
     let mut c = paint(&look, t)?;
     let pad = look.pad();
     let (x0, x1, top, bottom) = look.frame();
 
     let header_y = pix((1.0 - 0.965) * H);
-    Latex::new(cms_label, pix(x0), header_y, 0.04, 42, 11).draw(&mut c, &pad);
+    if !cms_label.is_empty() {
+        Latex::new(cms_label, pix(x0), header_y, 0.04, font, 11).draw(&mut c, &pad);
+    }
 
     // the title at the top right (anchored to the frame's right edge)
     let key = file_key(&t.group);
-    let title = labels.group_titles.get(&key).cloned().unwrap_or_else(|| key.replace('_', " "));
-    let title = title.replace("PTISR", "p_{T}^{ISR}").replace("RISR", "R_{ISR}");
-    let title = title.replace("TauSjet p", "TauSjet, p").replace("} R_", "}, R_");
+    let mut title = labels.group_titles.get(&key).cloned().unwrap_or_else(|| key.replace('_', " "));
+    if !is_generic {
+        title = title.replace("PTISR", "p_{T}^{ISR}").replace("RISR", "R_{ISR}");
+        title = title.replace("TauSjet p", "TauSjet, p").replace("} R_", "}, R_");
+    }
     let size = if title.chars().count() < 16 { 0.04 } else { 0.032 };
     let tx = pix(x1 + 0.01 * W);
-    let cms_end = pix(x0) + Latex::new(cms_label, 0.0, 0.0, 0.04, 42, 11).size(&pad).width;
+    let cms_end = if cms_label.is_empty() {
+        pix(x0)
+    } else {
+        pix(x0) + Latex::new(cms_label, 0.0, 0.0, 0.04, font, 11).size(&pad).width
+    };
     let title_avail = (tx - cms_end - 12.0).max(40.0);
-    let title_size = fit_text_size(&pad, [title.as_str()], size, 42, 31, title_avail, f64::INFINITY);
-    Latex::new(&title, tx, header_y, title_size, 42, 31).draw(&mut c, &pad);
+    let title_size = fit_text_size(&pad, [title.as_str()], size, font, 31, title_avail, f64::INFINITY);
+    Latex::new(&title, tx, header_y, title_size, font, 31).draw(&mut c, &pad);
 
     // a thick line between the Sum column and the bins
     if t.bins.first().is_some_and(|b| b == "Sum") {
@@ -303,8 +400,8 @@ fn draw(t: &Table, labels: &TableLabels, lumi: f64, cms_label: &str) -> Result<C
         c.line(xa + inset, bracket_y, xb - inset, bracket_y, &Stroke::solid(Color::BLACK, 2.0 * c.line_unit()));
         let (lx, ly) = (pix(0.5 * (xa + xb)), pix(bracket_y + 0.03 * H));
         let lbl_avail = (xb - xa - 4.0).max(16.0);
-        let lbl_size = fit_text_size(&pad, [label.as_str()], 0.03, 42, 22, lbl_avail, f64::INFINITY);
-        Latex::new(&label, lx, ly, lbl_size, 42, 22).draw(&mut c, &pad);
+        let lbl_size = fit_text_size(&pad, [label.as_str()], 0.03, font, 22, lbl_avail, f64::INFINITY);
+        Latex::new(&label, lx, ly, lbl_size, font, 22).draw(&mut c, &pad);
     }
     c.crop_to_ink(CROP_MARGIN)?;
     Ok(c)
@@ -523,6 +620,9 @@ mod tests {
             z_title: "N_{events}",
             z_title_size: 0.032,
             z_title_offset: 1.25,
+            font: 42,
+            palette: None,
+            auto_contrast: false,
         };
         let pad = look.pad();
         let fitted_cell = fit_text_size(&pad, ["-1.12e+03", "1.12e+03"], look.text_size, 42, 22, 0.88 * bin_px, 100.0);
@@ -553,5 +653,37 @@ mod tests {
         let table = Table { group: "Standard".into(), mode: Mode::Yield, bins, rows, z_range: None };
         let canvas = draw(&table, &TableLabels::default(), 138.0, "#bf{CMS} Simulation").unwrap();
         assert_eq!(canvas.width(), W);
+    }
+
+    #[test]
+    fn generic_yield_table_auto_contrasts_and_isolates_ku_heuristics() {
+        use crate::cutflow::{Kind, Row};
+
+        let table = Table {
+            group: "SR_PTISR".into(),
+            mode: Mode::Yield,
+            bins: vec!["Sum".into(), "Bin_R75_M0_50_OSSF".into(), "Bin_R90_M0_50_OSSF".into()],
+            rows: vec![
+                Row { name: "Total Bkg".into(), kind: Kind::Total, values: vec![1010.0, 10.0, 1000.0] },
+                Row { name: "top_Run2".into(), kind: Kind::Background, values: vec![1010.0, 10.0, 1000.0] },
+            ],
+            z_range: None,
+        };
+        let canvas = draw_with_preset(
+            &table,
+            &TableLabels::default(),
+            140.0,
+            "#bf{#it{ATLAS}} Simulation",
+            Preset::Generic,
+            Some(Experiment::Atlas),
+            Some(NamedPalette::Viridis.colors(false)),
+        )
+        .unwrap();
+        let svg = canvas.svg();
+        assert!(!svg.contains("NaN") && !svg.contains("#ff0000"), "Generic table must use auto-contrast, not red");
+        assert!(svg.contains(">ATLAS<"));
+        assert!(svg.contains("fill=\"#ffffff\""), "dark viridis cells should get white text");
+        // KU bin-name heuristics (R_ISR brackets / M_perp) must stay isolated from Generic preset
+        assert!(!svg.contains("R_{ISR}") && svg.contains("Bin_R75_M0_50_OSSF"));
     }
 }

@@ -3,9 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use crate::impacts::{self, Sort};
-use crate::styles::{self, ImpactsOptions};
+use crate::plots::Experiment;
+use crate::render::Canvas;
+use crate::styles::{self, Figure, ImpactsOptions, Preset};
 
-use super::{save, split};
+use super::{save, split, Output};
 
 pub const HELP: &str = "\
 hep-fig impacts <input> [options]: nuisance impacts and pulls
@@ -34,6 +36,8 @@ options:
   --per-page N      parameters per page (default 30)
   --poi NAME        the POI to show (default: the file's first)
   --cms-label TEXT  the text after \"CMS\" (default: Internal)
+  --experiment EXP  collaboration theme: cms, atlas, lhcb, alice, dune, none
+  --preset NAME     visual layout preset: ku (default) or generic (theme-aware)
   --translate FILE  JSON {\"name\": \"label\"} of parameter display names
   --relative        impacts relative to the POI's uncertainty
   --blind           do not print r̂
@@ -50,7 +54,9 @@ examples:
   hep-fig impacts impacts.json --style custom --pulls --group all_impact --format png --out plots
 ";
 
-pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
+type ImpactBatch = (PathBuf, Vec<Figure>);
+
+fn collect_batches(args: &[String]) -> Result<(Vec<ImpactBatch>, Output), String> {
     let (input, output, rest) = split(args, &["--relative", "--blind", "--pulls"])?;
     let input = input.ok_or("missing <input> (see hep-fig impacts --help)")?;
     let style_name = output.style.clone().unwrap_or_else(|| "combine".into());
@@ -65,7 +71,7 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
             "--poi" => o.poi = Some(v),
             "--cms-label" | "--status" => o.cms_label = v,
             "--experiment" | "--exp" => {
-                let e = crate::plots::Experiment::parse(&v)
+                let e = Experiment::parse(&v)
                     .ok_or_else(|| format!("unknown --experiment '{v}' (use cms, atlas, lhcb, alice, dune, none)"))?;
                 o.experiment = Some(e);
             }
@@ -78,12 +84,14 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
             other => return Err(format!("unknown option {other} (see hep-fig impacts --help)")),
         }
     }
-    let style = styles::by_name(&style_name)?;
+    o.preset = Preset::resolve(output.preset, o.experiment);
+    let mut style = styles::by_name(&style_name)?;
+    style.set_experiment(o.experiment);
+    style.set_preset(o.preset);
     let files = impacts::resolve(&input)?;
-    let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
-    let mut written = Vec::new();
-    for file in &files {
-        let data = impacts::load(file)?;
+    let mut batches = Vec::with_capacity(files.len());
+    for file in files {
+        let data = impacts::load(&file)?;
         let mut opts = o.clone();
         if custom {
             // the default datacard: <dir>/<dir name>.txt next to impacts.json
@@ -97,13 +105,31 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
             }
         }
         let figures = style.impacts(&data, &opts)?;
-        let target = if files.len() > 1 {
+        batches.push((file, figures));
+    }
+    Ok((batches, output))
+}
+
+/// Render `hep-fig impacts` arguments directly into in-memory multi-page [`Canvas`]es without writing files.
+#[allow(dead_code)]
+pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
+    let (batches, _) = collect_batches(args)?;
+    Ok(batches.into_iter().flat_map(|(_, figs)| figs).flat_map(|f| f.pages).collect())
+}
+
+pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
+    let (batches, output) = collect_batches(args)?;
+    let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
+    let multi = batches.len() > 1;
+    let mut written = Vec::new();
+    for (file, figures) in &batches {
+        let target = if multi {
             let mp = file.parent().and_then(|d| d.file_name()).map(PathBuf::from).unwrap_or_default();
             out.join(mp)
         } else {
             out.clone()
         };
-        written.extend(save(&figures, &target, &output, "pick one with --group", quiet)?);
+        written.extend(save(figures, &target, &output, "pick one with --group", quiet)?);
     }
     Ok(written)
 }

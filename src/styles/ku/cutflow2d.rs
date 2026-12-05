@@ -12,9 +12,11 @@
 //! - the palette on the right with the table's title, and "#bf{CMS} Preliminary" at (0.13, 0.947).
 
 use crate::cutflow::{Mode, Table};
+use crate::plots::cmap::{luminance, NamedPalette};
 use crate::render::axis::{self, format_g, Side, VerticalAxis};
 use crate::render::{palette, zaxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
+use crate::styles::Preset;
 
 use super::{dotted, pix, thin, Ku, H, PT, W};
 
@@ -106,7 +108,7 @@ pub(super) fn x_label_layout(look: &Look, nx: usize) -> (f64, f64, u8) {
         -20.0
     } else if nx > 50 {
         90.0
-    } else if look.x_labels.iter().any(|b| Latex::new(b, 0.0, 0.0, base, 42, 12).size(&pad).width >= bin_px) {
+    } else if look.x_labels.iter().any(|b| Latex::new(b, 0.0, 0.0, base, look.font, 12).size(&pad).width >= bin_px) {
         -20.0
     } else {
         0.0
@@ -123,7 +125,7 @@ pub(super) fn x_label_layout(look: &Look, nx: usize) -> (f64, f64, u8) {
         let perp = bin_px * angle.to_radians().sin().abs();
         (f64::INFINITY, 0.88 * perp)
     };
-    let size = fit_text_size(&pad, look.x_labels.iter().map(String::as_str), base, 42, align, max_w, max_h);
+    let size = fit_text_size(&pad, look.x_labels.iter().map(String::as_str), base, look.font, align, max_w, max_h);
     (size, angle, align)
 }
 
@@ -139,7 +141,7 @@ pub(super) fn x_label_bounds(look: &Look, nx: usize, xsize: f64, angle: f64, ali
         if b.is_empty() {
             continue;
         }
-        let ext = Latex::new(b, 0.0, 0.0, xsize, 42, align).size(&pad);
+        let ext = Latex::new(b, 0.0, 0.0, xsize, look.font, align).size(&pad);
         let dx = match align / 10 {
             2 => -(0.5 * ext.width).floor(),
             3 => -ext.width,
@@ -190,6 +192,12 @@ pub(super) struct Look<'a> {
     pub z_title: &'a str,
     pub z_title_size: f64,
     pub z_title_offset: f64,
+    /// ROOT font code (`42` Helvetica sans-serif for KU; `theme.font` for Generic).
+    pub font: u16,
+    /// Colour lookup table (`None` uses classic `kBird`; `Some` uses the provided palette).
+    pub palette: Option<Vec<Color>>,
+    /// Choose white/black cell text automatically from cell fill luminance (instead of KU red text).
+    pub auto_contrast: bool,
 }
 
 impl Look<'_> {
@@ -218,6 +226,10 @@ pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
     let w = left_px + frame_w + right_px;
     let col_w = frame_w / nx.max(1) as f64;
     let eff_nx = (base_frame_w / col_w).round().max(1.0) as usize;
+    let is_generic = ku.preset == Preset::Generic;
+    let theme = ku.theme();
+    let font = if is_generic { theme.font } else { 42 };
+    let palette = is_generic.then(|| NamedPalette::Viridis.colors(false));
     let look = Look {
         canvas: (w, H),
         margins: (left_px / w, right_px / w, BOTTOM, TOP),
@@ -230,11 +242,19 @@ pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
         z_title: &title,
         z_title_size: 0.03,
         z_title_offset: 1.03,
+        font,
+        palette,
+        auto_contrast: is_generic,
     };
     let mut c = paint(&look, t)?;
-    let exp_lbl = ku.exp_label.as_deref().unwrap_or("#bf{CMS} Preliminary");
+    let default_stamp = if is_generic {
+        theme.experiment.format_stamp("Preliminary")
+    } else {
+        "#bf{CMS} Preliminary".to_string()
+    };
+    let exp_lbl = ku.exp_label.as_deref().unwrap_or(&default_stamp);
     if !exp_lbl.is_empty() {
-        Latex::new(exp_lbl, pix(left_px), pix((1.0 - 0.947) * H), 0.04, 42, 11).draw(&mut c, &look.pad());
+        Latex::new(exp_lbl, pix(left_px), pix((1.0 - 0.947) * H), 0.04, font, 11).draw(&mut c, &look.pad());
     }
     Ok(c)
 }
@@ -248,26 +268,31 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
     let (w, h) = look.canvas;
     let metric_w = w.min(W);
     let pad = look.pad();
+    let font = look.font;
     let (x0, x1, top, bottom) = look.frame();
     let bin_px = (x1 - x0) / nx as f64;
     let row_px = (bottom - top) / ny as f64;
     let ux = |u: f64| x0 + (u - 0.5) / nx as f64 * (x1 - x0);
     let uy = |v: f64| bottom - (v - 0.5) / ny as f64 * (bottom - top);
     let black = thin(Color::BLACK);
+    let colors: Vec<Color> = look
+        .palette
+        .clone()
+        .unwrap_or_else(|| (0..palette::NCOLORS).map(palette::bird).collect());
 
     let mut c = Canvas::new(w, h, PT);
     c.set_page((w * PT).ceil(), (h * PT).ceil());
     cell(&mut c, x0, top, x1, bottom, Color::WHITE);
     c.rect(x0, top, x1 - x0, bottom - top, None, Some(&black));
 
-    paint_cells(&mut c, t, (x0, x1, top, bottom));
+    let cell_fills = paint_cells(&mut c, t, (x0, x1, top, bottom), &colors);
 
     // ---- x axis: bin names, then a tick and a grid line at every bin edge
     c.line(x0, bottom, x1, bottom, &black);
     let (xsize, angle, align) = x_label_layout(look, nx);
     for (i, b) in look.x_labels.iter().enumerate() {
         let y = bottom + 3.0 * 0.005 * (bottom - top);
-        Latex::new(b, pix(ux(i as f64 + 1.0)), pix(y), xsize, 42, align).angle(angle).draw(&mut c, &pad);
+        Latex::new(b, pix(ux(i as f64 + 1.0)), pix(y), xsize, font, align).angle(angle).draw(&mut c, &pad);
     }
     let xtick = 0.03 * (x1 - x0).min(metric_w) / metric_w * h;
     for t in axis::label_ticks(nx) {
@@ -298,14 +323,14 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
         &pad,
         styled_y.iter().map(String::as_str),
         look.y_label_size * 0.66666,
-        42,
+        font,
         32,
         y_max_w,
         0.90 * row_px,
     );
     for (i, label) in styled_y.iter().enumerate() {
         let x = x0 - y_gap;
-        Latex::new(label, pix(x), pix(uy(i as f64 + 1.0)), ysize, 42, 32).draw(&mut c, &pad);
+        Latex::new(label, pix(x), pix(uy(i as f64 + 1.0)), ysize, font, 32).draw(&mut c, &pad);
     }
     let ytick = 0.03 * (bottom - top) / h * metric_w;
     for t in axis::label_ticks(ny) {
@@ -318,13 +343,13 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
 
     // ---- the colour bar and its axis (width/offsets anchored to `metric_w` so widened tables never bloat or clip)
     let (px0, px1) = (x1 + 0.1 * 0.05 * metric_w, x1 + 0.05 * metric_w);
-    paint_palette(&mut c, &pad, t, (metric_w, h), (px0, px1), (top, bottom));
+    paint_palette(&mut c, &pad, t, (metric_w, h), (px0, px1), (top, bottom), &colors, font);
     let title_x = px1 + 1.6 * look.z_title_size * look.z_title_offset * metric_w;
-    Latex::new(look.z_title, pix(title_x), pix(0.5 * (top + bottom)), look.z_title_size, 42, 22).angle(90.0).draw(&mut c, &pad);
+    Latex::new(look.z_title, pix(title_x), pix(0.5 * (top + bottom)), look.z_title_size, font, 22).angle(90.0).draw(&mut c, &pad);
 
-    // ---- the numbers: red, centred in their cells; ratio tables print anything under 1e-5 as 0. In the Z_bi table
-    // the background totals are not significances: their cells are masked white (all but a rim 0.3% of a cell wide
-    // at the sides and 0.6% of a cell tall at the top and bottom) and the numbers written in black.
+    // ---- the numbers: KU uses red, Generic uses auto-contrast white/black based on cell luminance; ratio tables
+    // print anything under 1e-5 as 0. In the Z_bi table the background totals are not significances: their cells
+    // are masked white and the numbers written in black.
     let counts = matches!(t.mode, Mode::Yield | Mode::Raw);
     let formatted: Vec<Vec<String>> = t
         .rows
@@ -335,7 +360,7 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
         &pad,
         formatted.iter().flat_map(|row| row.iter().map(String::as_str)),
         look.text_size,
-        42,
+        font,
         22,
         0.88 * bin_px,
         0.80 * row_px,
@@ -348,9 +373,16 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
             if masked {
                 cell(&mut c, ux(left + 0.003), uy(above - 0.006), ux(right - 0.003), uy(below + 0.006), Color::WHITE);
             }
-            let ink = if masked { Color::BLACK } else { Color::RED };
+            let ink = if masked {
+                Color::BLACK
+            } else if look.auto_contrast {
+                let bg = cell_fills.get(iy).and_then(|r| r.get(ix)).copied().flatten().unwrap_or(Color::WHITE);
+                if luminance(bg) < 0.48 { Color::WHITE } else { Color::BLACK }
+            } else {
+                Color::RED
+            };
             let (x, y) = (pix(ux(ix as f64 + 1.0)), pix(uy(iy as f64 + 1.0)));
-            Latex::new(text, x, y, size, 42, 22).color(ink).draw(&mut c, &pad);
+            Latex::new(text, x, y, size, font, 22).color(ink).draw(&mut c, &pad);
         }
     }
     // Thick horizontal dividers around every summary row (Total Bkg and custom --sum-row entries),
@@ -394,15 +426,20 @@ fn z_scale(t: &Table) -> (f64, f64) {
     (lo, hi)
 }
 
-/// The cells' colours: the table's colour scale (logarithmic for `t.mode.log()`) in 20 levels of the kBird palette,
-/// each cell a box drawn with [`cell`]; `frame` is (x0, x1, top, bottom) in canvas pixels. Cells left white: empty
-/// ones (unless a linear scale reaches below 0) and those below the scale; on a log scale negative cells take the
-/// lowest colour.
-fn paint_cells(c: &mut Canvas, t: &Table, (x0, x1, top, bottom): (f64, f64, f64, f64)) {
+/// The cells' colours: the table's colour scale (logarithmic for `t.mode.log()`) in 20 levels of `colors`,
+/// each cell a box drawn with [`cell`]; `frame` is (x0, x1, top, bottom) in canvas pixels. Returns the painted fill
+/// colour per `(row, col)` (or `None` for uncoloured white cells) so auto-contrast text picks white vs black cleanly.
+fn paint_cells(
+    c: &mut Canvas,
+    t: &Table,
+    (x0, x1, top, bottom): (f64, f64, f64, f64),
+    colors: &[Color],
+) -> Vec<Vec<Option<Color>>> {
+    let mut fills = vec![vec![None; t.bins.len()]; t.rows.len()];
     let (lo, hi) = z_scale(t);
     let log = t.mode.log();
-    if !(lo.is_finite() && hi.is_finite()) || (log && lo <= 0.0) {
-        return;
+    if !(lo.is_finite() && hi.is_finite()) || (log && lo <= 0.0) || colors.is_empty() {
+        return fills;
     }
     let (dx, dy) = ((x1 - x0) / t.bins.len() as f64, (bottom - top) / t.rows.len() as f64);
     for (j, row) in t.rows.iter().enumerate() {
@@ -419,21 +456,33 @@ fn paint_cells(c: &mut Canvas, t: &Table, (x0, x1, top, bottom): (f64, f64, f64,
             } else {
                 zaxis::level_of(v, lo, hi, log, LEVELS)
             };
+            let fill = colors[zaxis::level_index(level, LEVELS, colors.len())];
+            fills[j][i] = Some(fill);
             let (left, base) = (x0 + i as f64 * dx, bottom - j as f64 * dy);
-            cell(c, left, base - dy, left + dx, base, palette::level_color(level, LEVELS));
+            cell(c, left, base - dy, left + dx, base, fill);
         }
     }
+    fills
 }
 
 /// The colour bar right of the frame: boxes from `x` = (left, right) over the frame's height `y` = (top, bottom),
 /// its axis (labels on the right, size 0.03) and, on a linear scale, the power of ten of its labels; `(w, h)` is the
 /// canvas.
-fn paint_palette(c: &mut Canvas, pad: &Pad, t: &Table, (w, h): (f64, f64), x: (f64, f64), (top, bottom): (f64, f64)) {
+#[allow(clippy::too_many_arguments)]
+fn paint_palette(
+    c: &mut Canvas,
+    pad: &Pad,
+    t: &Table,
+    (w, h): (f64, f64),
+    x: (f64, f64),
+    (top, bottom): (f64, f64),
+    colours: &[Color],
+    font: u16,
+) {
     let log = t.mode.log();
     let (lo, hi) = z_scale(t);
     let Some((lo, hi)) = zaxis::scale(lo, hi, log) else { return };
-    let colours: Vec<Color> = (0..palette::NCOLORS).map(palette::bird).collect();
-    zaxis::paint_boxes(c, x, (bottom, top), &colours, LEVELS);
+    zaxis::paint_boxes(c, x, (bottom, top), colours, LEVELS);
     let divisions = if log { axis::log(lo, hi, 10, (bottom - top) / h) } else { axis::linear(lo, hi, 10) };
     let black = thin(Color::BLACK);
     VerticalAxis {
@@ -447,13 +496,13 @@ fn paint_palette(c: &mut Canvas, pad: &Pad, t: &Table, (w, h): (f64, f64), x: (f
         tick_size: 0.03,
         label_size: 0.03,
         label_offset: 0.005,
-        font: 42,
+        font,
         grid_to: None,
     }
     .draw(c, pad, &black, &black);
     if !log && divisions.exponent != 0 {
         let text = format!("#times10^{{{}}}", divisions.exponent);
-        Latex::new(&text, pix(x.1 + 0.005 * w), pix(top - 0.003 * h), 0.03, 42, 11).draw(c, pad);
+        Latex::new(&text, pix(x.1 + 0.005 * w), pix(top - 0.003 * h), 0.03, font, 11).draw(c, pad);
     }
 }
 
@@ -494,5 +543,31 @@ mod tests {
         let svg = canvas.svg();
         assert!(!svg.contains("NaN") && !svg.contains("inf"));
         assert!(svg.contains(">1.12e+03<") && svg.contains(">-1.12e+03<"));
+    }
+
+    #[test]
+    fn generic_preset_uses_auto_contrast_white_and_black_text_without_red() {
+        use crate::plots::Experiment;
+        use crate::styles::Style;
+
+        let table = Table {
+            group: "SR".into(),
+            mode: Mode::Yield,
+            bins: vec!["bin1".into(), "bin2".into(), "bin3".into()],
+            rows: vec![
+                Row { name: "Total Bkg".into(), kind: Kind::Total, values: vec![1.0, 50.0, 5000.0] },
+                Row { name: "top".into(), kind: Kind::Background, values: vec![1.0, 50.0, 5000.0] },
+            ],
+            z_range: None,
+        };
+        let ku = Ku::new();
+        let ku_svg = draw(&ku, &table, 138).unwrap().svg();
+        assert!(ku_svg.contains("#ff0000"), "KU preset should keep classic red cell text");
+
+        let mut generic = Ku::with_preset(Preset::Generic);
+        generic.set_experiment(Some(Experiment::Atlas));
+        let gen_svg = draw(&generic, &table, 138).unwrap().svg();
+        assert!(!gen_svg.contains("#ff0000"), "Generic preset must NOT use hardcoded red text on heatmap cells");
+        assert!(gen_svg.contains("fill=\"#ffffff\"") && gen_svg.contains(">ATLAS<"));
     }
 }

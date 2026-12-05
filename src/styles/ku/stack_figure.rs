@@ -4,10 +4,16 @@
 //! uncertainty, a legend and a header on top; data over model with the relative band, the channel tick labels and
 //! the bracket tiers below. The numbers below are the specification's (section 10 lists them all).
 
+use crate::plots::{Experiment, LegendPlacement, LineStyle, Theme};
+use crate::render::axis::BracketTierSpec;
 use crate::render::latex::LINE_UNIT;
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
+use crate::scene::spec::{
+    AxisSpec, DataErrorMode, FigureSpec, HistDraw, HistErrorStyle, Layer, LayerKind, LayoutKind, LayoutSpec,
+    PanelGridSpec, PanelLegendSpec, PanelSpec, StackSeriesSpec, StackUncertaintySpec, XErrSpec, YAxisRef,
+};
 use crate::stack::Series;
-use crate::styles::{BracketTier, StackFigure, StackLabels};
+use crate::styles::{BracketTier, Preset, StackFigure, StackLabels};
 
 use super::{
     bins, bracket_marks, dotted, draw_brackets, hatch, linear_ticks, number, pix, point, thin, tick_label_layout,
@@ -424,7 +430,401 @@ fn draw_brackets_safe(c: &mut Canvas, pad: &PadBox, tiers: &[bins::Tier], tick_l
     }
 }
 
+/// High-contrast signal curve palette for `Preset::Generic` (distinct from Okabe-Ito/Petroff fills).
+const GENERIC_SIGNAL_COLORS: [&str; 6] = ["#BD1F01", "#0052CC", "#832DB6", "#008080", "#C2185B", "#2E7D32"];
+
+/// Compile a [`StackFigure`] directly into a theme-aware declarative [`FigureSpec`] for [`Preset::Generic`].
+pub(super) fn compile_generic_scene(ku: &Ku, fig: &StackFigure) -> Result<FigureSpec, String> {
+    let group = &fig.group.name;
+    let input = &fig.stack;
+    if input.channels.is_empty() {
+        return Err(format!("group {group}: no channels"));
+    }
+    if input.backgrounds.is_empty() {
+        return Err(format!("group {group}: no background processes above 1e-7"));
+    }
+
+    let n = input.channels.len();
+    let edges: Vec<f64> = (0..=n).map(|i| i as f64).collect();
+    let experiment = ku.experiment.unwrap_or(Experiment::Cms);
+    let theme = Theme::for_experiment(experiment, None, None, None, None);
+    let cms_label = ku
+        .exp_label
+        .clone()
+        .unwrap_or_else(|| experiment.format_stamp("Preliminary"));
+
+    // Resolve data and exact asymmetric Garwood errors (ensuring N=0 bins always carry upper bars).
+    let (data_vals, data_lo, data_hi, has_data) = match &input.data {
+        Some(data) => {
+            let (lo, hi): (Vec<f64>, Vec<f64>) = match &input.data_errors {
+                Some((l, h)) if l.len() == n && h.len() == n => (l.clone(), h.clone()),
+                _ => data
+                    .values
+                    .iter()
+                    .zip(&data.errors)
+                    .map(|(&v, &e)| {
+                        if v.is_finite() && v == 0.0 && (!e.is_finite() || e <= 0.0) {
+                            crate::shapes::garwood(0.0)
+                        } else {
+                            let err = if e.is_finite() { e.abs() } else { 0.0 };
+                            (err, err)
+                        }
+                    })
+                    .unzip(),
+            };
+            (Some(data.clone()), lo, hi, true)
+        }
+        None => (None, vec![0.0; n], vec![0.0; n], false),
+    };
+
+    let dummy_data = Series { name: "data".into(), values: vec![0.0; n], errors: vec![0.0; n] };
+    let stack_data_ref = data_vals.as_ref().unwrap_or(&dummy_data);
+    let stacked = stack_up(&input.backgrounds, stack_data_ref, &data_hi, input.total_background.as_ref());
+
+    // Assign theme colours in descending yield rank (largest background gets theme.color(0)),
+    // then reverse into bottom-to-top stacking order so largest sits on top and lists first in legend.
+    let mut stack_series: Vec<StackSeriesSpec> = stacked
+        .order
+        .iter()
+        .enumerate()
+        .map(|(rank, &k)| {
+            let s = &input.backgrounds[k];
+            let values: Vec<f64> = s.values.iter().map(|&v| if v.is_finite() && v > 0.0 { v } else { 0.0 }).collect();
+            StackSeriesSpec {
+                label: ku.label(&s.name),
+                values,
+                color: ku.generic_color(&s.name, theme, rank),
+                alpha: 1.0,
+                line_color: Some(Color(0.15, 0.15, 0.15)),
+                line_width: 0.75,
+                hatch: None,
+            }
+        })
+        .collect();
+    stack_series.reverse();
+
+    let uncertainty = Some(StackUncertaintySpec {
+        label: "SM unc.".into(),
+        errors_lo: stacked.spread.clone(),
+        errors_hi: stacked.spread.clone(),
+        color: Color(0.24, 0.24, 0.24),
+        hatch: Some("///".into()),
+        fill: None,
+        alpha: 0.85,
+    });
+
+    // Upper yield panel layers
+    let mut top_layers = Vec::new();
+    top_layers.push(Layer {
+        zorder: 2.0,
+        kind: LayerKind::HistStack { edges: Some(edges.clone()), series: stack_series, uncertainty },
+    });
+
+    // Signal overlays as dashed/styled step curves
+    for (idx, sig) in input.signals.iter().enumerate() {
+        let col = ku.user_colors.get(&sig.name).copied().unwrap_or_else(|| {
+            Color::hex(GENERIC_SIGNAL_COLORS[idx % GENERIC_SIGNAL_COLORS.len()]).unwrap_or(Color::RED)
+        });
+        let style = match idx % 4 {
+            0 => LineStyle::Dashed,
+            1 => LineStyle::DashDot,
+            2 => LineStyle::Dotted,
+            _ => LineStyle::LongDash,
+        };
+        let vals: Vec<f64> = sig.values.iter().map(|&v| if v.is_finite() && v > 0.0 { v } else { 0.0 }).collect();
+        top_layers.push(Layer {
+            zorder: 5.0 + 0.01 * idx as f64,
+            kind: LayerKind::Hist {
+                edges: Some(edges.clone()),
+                values: vals,
+                errors_lo: None,
+                errors_hi: None,
+                label: ku.significance_label(&sig.name),
+                draw: HistDraw::Step,
+                color: col,
+                alpha: 1.0,
+                style,
+                width: 2.3,
+                hatch: None,
+                error_style: HistErrorStyle::None,
+                error_color: None,
+                error_hatch: String::new(),
+                axis: YAxisRef::Y1,
+            },
+        });
+    }
+
+    if let Some(ref data) = data_vals {
+        top_layers.push(Layer {
+            zorder: 10.0,
+            kind: LayerKind::Data {
+                edges: Some(edges.clone()),
+                x: None,
+                values: data.values.clone(),
+                errors_lo: Some(data_lo.clone()),
+                errors_hi: Some(data_hi.clone()),
+                x_err: XErrSpec::None,
+                syst_lo: None,
+                syst_hi: None,
+                error_mode: DataErrorMode::Explicit,
+                label: "Data".into(),
+                color: Color::BLACK,
+                marker: Some(20),
+                marker_size: 1.0,
+                marker_edge: None,
+                clip_markers: Some(true),
+                draw_zero_bars: true,
+                offscale_arrows: false,
+                axis: YAxisRef::Y1,
+            },
+        });
+    }
+
+    // Categorical x-axis ticks, bracket tiers, and heading (no KU bins.rs heuristics in Generic preset!)
+    let (ticks, brackets, heading) = match fig.labels {
+        Some(given) => {
+            let ticks = if given.ticks.iter().all(String::is_empty) {
+                vec![String::new(); n]
+            } else {
+                given.ticks.clone()
+            };
+            let brackets: Vec<BracketTierSpec> = given
+                .tiers
+                .iter()
+                .map(|t| BracketTierSpec::new(t.caption.clone(), t.brackets.clone()))
+                .collect();
+            (ticks, brackets, given.heading.clone())
+        }
+        None => {
+            let heading = fig.group.name.replace('_', " ");
+            (input.channels.clone(), Vec::new(), heading)
+        }
+    };
+
+    let n_legend_entries = stacked.order.len() + input.signals.len() + 1 + usize::from(has_data);
+    let legend_ncol = if n_legend_entries >= 5 { 2 } else { 1 };
+    let panel_grid = PanelGridSpec { x: false, y: theme.grid, ..PanelGridSpec::from_theme(theme) };
+    let x_title = if brackets.is_empty() {
+        "Analysis bin".into()
+    } else if brackets.iter().any(|b| b.caption.eq_ignore_ascii_case("region")) {
+        "Analysis region".into()
+    } else {
+        "Region".into()
+    };
+    let bottom_x_axis = AxisSpec {
+        title: x_title,
+        range: Some((0.0, n as f64)),
+        log: false,
+        categories: ticks,
+        label_angle: None,
+        label_size: None,
+        tick_dir: crate::render::axis::TickDir::In,
+        show_labels: Some(true),
+        color: None,
+        brackets,
+    };
+
+    let top_panel = PanelSpec {
+        id: Some("yield".into()),
+        title: None,
+        inset: None,
+        x_axis: if has_data {
+            AxisSpec {
+                range: Some((0.0, n as f64)),
+                categories: vec![String::new(); n],
+                show_labels: Some(false),
+                ..AxisSpec::default()
+            }
+        } else {
+            bottom_x_axis.clone()
+        },
+        y_axis: AxisSpec { title: "Events / bin".into(), log: true, ..AxisSpec::default() },
+        y2_axis: None,
+        x2_axis: None,
+        grid: panel_grid,
+        colorbar: None,
+        header: None,
+        legend: Some(PanelLegendSpec {
+            placement: LegendPlacement::TopRight,
+            ncol: legend_ncol,
+            size: Some(0.027),
+            ..PanelLegendSpec::default()
+        }),
+        layers: top_layers,
+    };
+
+    let mut panels = vec![top_panel];
+
+    if let Some(ref data) = data_vals {
+        let pts = quotients(data, &data_lo, &data_hi, &stacked.model, &stacked.spread);
+        let (raw_lo, raw_hi) = quotient_range_capped(&pts, 2.4);
+        let has_zero_with_bar = pts.iter().any(|q| q.valid && q.r == 0.0 && q.err_hi > 0.0);
+        let r_min = if has_zero_with_bar || raw_lo < 0.2 {
+            0.0
+        } else {
+            ((raw_lo * 5.0).floor() / 5.0).min(0.6)
+        };
+        let r_max = ((raw_hi * 5.0).ceil() / 5.0).clamp(1.4, 2.4);
+
+        let rel_err: Vec<f64> = stacked
+            .model
+            .iter()
+            .zip(&stacked.spread)
+            .map(|(&m, &s)| {
+                if m.is_finite() && m > 0.0 && s.is_finite() {
+                    (s.abs() / m).min(RATIO_MAX_AUTO)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut r_vals = Vec::with_capacity(n);
+        let mut r_lo = Vec::with_capacity(n);
+        let mut r_hi = Vec::with_capacity(n);
+        for q in &pts {
+            if q.valid {
+                r_vals.push(q.r);
+                r_lo.push(q.err_lo);
+                r_hi.push(q.err_hi);
+            } else {
+                r_vals.push(f64::NAN);
+                r_lo.push(0.0);
+                r_hi.push(0.0);
+            }
+        }
+
+        let ratio_layers = vec![
+            Layer {
+                zorder: 2.0,
+                kind: LayerKind::Hist {
+                    edges: Some(edges.clone()),
+                    values: vec![1.0; n],
+                    errors_lo: Some(rel_err.clone()),
+                    errors_hi: Some(rel_err),
+                    label: String::new(),
+                    draw: HistDraw::None,
+                    color: Color(0.32, 0.32, 0.32),
+                    alpha: 1.0,
+                    style: LineStyle::None,
+                    width: 0.0,
+                    hatch: Some("///".into()),
+                    error_style: HistErrorStyle::Hatch,
+                    error_color: Some(Color(0.32, 0.32, 0.32)),
+                    error_hatch: "///".into(),
+                    axis: YAxisRef::Y1,
+                },
+            },
+            Layer {
+                zorder: 3.0,
+                kind: LayerKind::HLine {
+                    y: 1.0,
+                    color: Color(0.45, 0.45, 0.45),
+                    style: LineStyle::Dashed,
+                    width: 1.2,
+                    label: String::new(),
+                    label_x: None,
+                    axis: YAxisRef::Y1,
+                },
+            },
+            Layer {
+                zorder: 6.0,
+                kind: LayerKind::Data {
+                    edges: Some(edges),
+                    x: None,
+                    values: r_vals,
+                    errors_lo: Some(r_lo),
+                    errors_hi: Some(r_hi),
+                    x_err: XErrSpec::None,
+                    syst_lo: None,
+                    syst_hi: None,
+                    error_mode: DataErrorMode::Explicit,
+                    label: String::new(),
+                    color: Color::BLACK,
+                    marker: Some(20),
+                    marker_size: 0.95,
+                    marker_edge: None,
+                    clip_markers: Some(true),
+                    draw_zero_bars: true,
+                    offscale_arrows: true,
+                    axis: YAxisRef::Y1,
+                },
+            },
+        ];
+
+        panels.push(PanelSpec {
+            id: Some("ratio".into()),
+            title: None,
+            inset: None,
+            x_axis: bottom_x_axis,
+            y_axis: AxisSpec { title: "Data / Pred.".into(), range: Some((r_min, r_max)), ..AxisSpec::default() },
+            y2_axis: None,
+            x2_axis: None,
+            grid: panel_grid,
+            colorbar: None,
+            header: None,
+            legend: Some(PanelLegendSpec { placement: LegendPlacement::None, ..PanelLegendSpec::default() }),
+            layers: ratio_layers,
+        });
+    }
+
+    let width = if n > 10 {
+        Some((900.0_f64).max(160.0 + n as f64 * 46.0).min(1600.0))
+    } else {
+        Some(900.0)
+    };
+    let layout = if has_data {
+        LayoutSpec {
+            kind: LayoutKind::StackV,
+            heights: vec![3.2, 1.0],
+            rows: 2,
+            cols: 1,
+            shared_x: true,
+            gap: Some(10.0),
+            col_gap: None,
+            row_gap: None,
+        }
+    } else {
+        LayoutSpec {
+            kind: LayoutKind::Single,
+            heights: Vec::new(),
+            rows: 1,
+            cols: 1,
+            shared_x: false,
+            gap: None,
+            col_gap: None,
+            row_gap: None,
+        }
+    };
+
+    Ok(FigureSpec {
+        width,
+        height: None,
+        experiment,
+        status: "Preliminary".into(),
+        cms_label,
+        lumi_label: heading,
+        header_left: None,
+        header_right: None,
+        extra_lines: Vec::new(),
+        label_loc: None,
+        theme,
+        suptitle: None,
+        footnote: None,
+        layout,
+        sidebar: None,
+        panels,
+    })
+}
+
+fn draw_generic(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
+    let spec = compile_generic_scene(ku, fig)?;
+    crate::scene::draw(&spec)
+}
+
 pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
+    if ku.preset == Preset::Generic {
+        return draw_generic(ku, fig);
+    }
     let group = &fig.group.name;
     let input = &fig.stack;
     if input.channels.is_empty() {
