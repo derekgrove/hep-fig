@@ -80,11 +80,42 @@ impl<'a> Latex<'a> {
         self
     }
 
-    /// The laid-out formula, its baseline starting at (0, 0).
+    /// The laid-out formula, its baseline starting at (0, 0). Supports literal `\n` line breaks.
     fn block(&self, pad: &Pad) -> Block {
-        let nodes = Reader::new(self.text).list(false);
         let style = Style { size: self.size, depth: 0, font: Font::of(self.font), color: self.color };
-        Typesetter { pad }.list(&nodes, &style)
+        let ts = Typesetter { pad };
+        if !self.text.contains('\n') {
+            let nodes = Reader::new(self.text).list(false);
+            return ts.list(&nodes, &style);
+        }
+        let lines: Vec<Block> = self
+            .text
+            .split('\n')
+            .map(|line| {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let nodes = Reader::new(line).list(false);
+                ts.list(&nodes, &style)
+            })
+            .collect();
+        let max_w = lines.iter().map(|b| b.width).fold(0.0f64, f64::max);
+        let em = self.size * pad.height;
+        let mut out = Block::default();
+        let mut cur_y = 0.0;
+        let mut prev_under = 0.0;
+        for (i, line) in lines.into_iter().enumerate() {
+            if i > 0 {
+                cur_y += (prev_under + line.over + 0.28 * em).max(1.28 * em);
+            }
+            let hx = match self.align / 10 {
+                2 => 0.5 * (max_w - line.width),
+                3 => max_w - line.width,
+                _ => 0.0,
+            };
+            prev_under = line.under;
+            out.put(line, hx, cur_y);
+        }
+        out.width = out.width.max(max_w);
+        out
     }
 
     /// The formula's extent in pixels.
@@ -115,31 +146,38 @@ impl<'a> Latex<'a> {
             _ => 0.0,
         };
         let (ax, ay) = (self.x.round(), self.y.round());
-        let (sin, cos) = self.angle.to_radians().sin_cos();
-        // layout frame (x right, y down) to canvas, turned counter-clockwise about the anchor
-        let at = |x: f64, y: f64| {
-            let (u, v) = (x + dx, y + dy);
-            (ax + u * cos + v * sin, ay - u * sin + v * cos)
-        };
+        let rotated = self.angle.abs() > 1e-9;
+        // Rotate the entire formula atomically in a single SVG group so nested accents,
+        // superscripts, subscripts, and fraction bars remain rigidly locked at any angle.
+        if rotated {
+            canvas.begin_rotate(self.angle, ax, ay);
+        }
         let scale = pad.draw_scale();
         let unit = canvas.line_unit();
         for p in &b.pieces {
             match p {
                 Piece::Text { x, y, text, face, px, color, turned } => {
-                    let (cx, cy) = at(*x, *y);
-                    let angle = if *turned { self.angle + 180.0 } else { self.angle };
-                    canvas.text(cx.round(), cy.round(), text, *face, px * scale, *color, angle);
+                    let (cx, cy) = (ax + *x + dx, ay + *y + dy);
+                    let angle = if *turned { 180.0 } else { 0.0 };
+                    if rotated {
+                        canvas.text(cx, cy, text, *face, px * scale, *color, angle);
+                    } else {
+                        canvas.text(cx.round(), cy.round(), text, *face, px * scale, *color, angle);
+                    }
                 }
                 Piece::Line { x1, y1, x2, y2, width, color } => {
-                    let (mut p, mut q) = (at(*x1, *y1), at(*x2, *y2));
-                    // straight lines sit on whole pixels, slanted strokes keep their shape
-                    if (p.0 - q.0).abs() < 1e-9 || (p.1 - q.1).abs() < 1e-9 {
+                    let (mut p, mut q) = ((ax + *x1 + dx, ay + *y1 + dy), (ax + *x2 + dx, ay + *y2 + dy));
+                    // straight unrotated lines sit on whole pixels; rotated/slanted strokes keep exact geometry
+                    if !rotated && ((p.0 - q.0).abs() < 1e-9 || (p.1 - q.1).abs() < 1e-9) {
                         p = (p.0.round(), p.1.round());
                         q = (q.0.round(), q.1.round());
                     }
                     canvas.line(p.0, p.1, q.0, q.1, &Stroke::solid(*color, width * unit));
                 }
             }
+        }
+        if rotated {
+            canvas.end_group();
         }
     }
 }
@@ -172,7 +210,8 @@ enum Change {
     Bold,
     Italic,
     Plain,
-    Color(i32),
+    Calligraphic,
+    Color(Color),
     Scale(f64),
     Font(u16),
     Kern(f64),
@@ -203,6 +242,7 @@ enum Node {
         sup_last: bool,
     },
     Frac(Vec<Node>, Vec<Node>),
+    SplitLine(Vec<Node>, Vec<Node>),
     Sqrt(Vec<Node>),
     Accent(Accent, Vec<Node>),
     Group(Change, Vec<Node>),
@@ -265,18 +305,30 @@ const GREEK: [(&str, char); 54] = [
     ("varUpsilon", 'ϒ'),
 ];
 
-const SYMBOLS: [(&str, char); 43] = [
+const SYMBOLS: [(&str, char); 60] = [
     ("pm", '±'),
     ("times", '×'),
     ("leq", '≤'),
+    ("le", '≤'),
     ("geq", '≥'),
+    ("ge", '≥'),
     ("rightarrow", '→'),
+    ("to", '→'),
     ("leftarrow", '←'),
     ("leftrightarrow", '↔'),
+    ("Rightarrow", '⇒'),
+    ("Leftarrow", '⇐'),
+    ("Leftrightarrow", '⇔'),
     ("uparrow", '↑'),
     ("downarrow", '↓'),
     ("infty", '∞'),
     ("approx", '≈'),
+    ("sim", '∼'),
+    ("simeq", '≃'),
+    ("lesssim", '≲'),
+    ("gtrsim", '≳'),
+    ("gg", '≫'),
+    ("ll", '≪'),
     ("neq", '≠'),
     ("equiv", '≡'),
     ("propto", '∝'),
@@ -304,6 +356,11 @@ const SYMBOLS: [(&str, char); 43] = [
     ("aleph", 'ℵ'),
     ("surd", '√'),
     ("upoint", '·'),
+    ("cdot", '·'),
+    ("ell", 'ℓ'),
+    ("dagger", '†'),
+    ("prime", '′'),
+    ("hbar", 'ℏ'),
     ("club", '♣'),
     ("diamond", '♦'),
     ("heart", '♥'),
@@ -312,12 +369,84 @@ const SYMBOLS: [(&str, char); 43] = [
 ];
 
 /// Commands that take `{}` arguments, and those that take a `[]` value before one.
-const ARGUMENTS: [&str; 15] = [
-    "bar", "hat", "tilde", "vec", "dot", "ddot", "acute", "grave", "check", "slash", "sqrt", "bf", "it", "mbox", "frac",
+const ARGUMENTS: [&str; 20] = [
+    "bar",
+    "overline",
+    "hat",
+    "tilde",
+    "vec",
+    "dot",
+    "ddot",
+    "acute",
+    "grave",
+    "check",
+    "slash",
+    "not",
+    "sqrt",
+    "bf",
+    "it",
+    "mbox",
+    "mathcal",
+    "cal",
+    "frac",
+    "splitline",
 ];
 const VALUED: [&str; 5] = ["color", "scale", "font", "kern", "lower"];
-/// Signs drawn in their own way: turned, with a fixed slot, or with lines.
-const DRAWN: [&str; 4] = ["mp", "minus", "plus", "perp"];
+/// Signs drawn in their own way: turned, with a fixed slot, angle brackets, or with lines.
+const DRAWN: [&str; 6] = ["mp", "minus", "plus", "perp", "lt", "gt"];
+
+/// Parse a `#color[...]` specification: ROOT integer index, `#rrggbb` / `#rgb` hex, or CSS/ROOT colour name.
+fn parse_latex_color(spec: &str) -> Option<Color> {
+    let raw = spec.trim();
+    if let Ok(n) = raw.parse::<i32>() {
+        return Some(colors::root(n).unwrap_or(Color::BLACK));
+    }
+    if let Some(c) = Color::hex(raw) {
+        return Some(c);
+    }
+    let key = raw.to_ascii_lowercase().replace([' ', '-', '_'], "");
+    let hex = match key.as_str() {
+        "black" | "kblack" => "#000000",
+        "white" | "kwhite" => "#FFFFFF",
+        "red" | "kred" => "#D62728",
+        "blue" | "kblue" => "#1F77B4",
+        "green" | "kgreen" => "#2CA02C",
+        "orange" | "korange" => "#FF7F0E",
+        "purple" | "violet" | "kviolet" => "#832DB6",
+        "cyan" | "kcyan" => "#17BECF",
+        "magenta" | "kmagenta" => "#CC79A7",
+        "yellow" | "kyellow" => "#E6C200",
+        "teal" | "kteal" => "#008080",
+        "navy" => "#001F5B",
+        "crimson" => "#BD1F01",
+        "gold" | "amber" => "#FFA90E",
+        "gray" | "grey" | "kgray" => "#7F7F7F",
+        "lightgray" | "lightgrey" => "#C0C0C0",
+        "darkgray" | "darkgrey" => "#404040",
+        "brown" => "#8C564B",
+        "pink" | "kpink" => "#E377C2",
+        "olive" => "#808000",
+        "coral" => "#E76300",
+        "indigo" => "#4B0082",
+        "steelblue" => "#3F90DA",
+        "royalblue" | "kazure" => "#2B6CB0",
+        "skyblue" => "#56B4E9",
+        "dodgerblue" => "#1E90FF",
+        "darkblue" => "#0B3C5D",
+        "darkgreen" | "forestgreen" => "#228B22",
+        "seagreen" | "kspring" => "#009E73",
+        "darkred" | "firebrick" | "maroon" => "#8B1A1A",
+        "darkorange" => "#D55E00",
+        "salmon" => "#FA8072",
+        "chocolate" => "#A96B59",
+        "slategray" | "slategrey" => "#708090",
+        "turquoise" => "#0AAFB6",
+        "lime" => "#32CD32",
+        "plum" => "#8E4585",
+        _ => return None,
+    };
+    Color::hex(hex)
+}
 
 /// The longest command name that `word` starts with.
 fn command_in(word: &str) -> Option<&'static str> {
@@ -436,19 +565,26 @@ impl Reader {
             "minus" => Node::Sign('−'),
             "plus" => Node::Sign('+'),
             "perp" => Node::Perp,
+            "lt" => Node::Text("<".into()),
+            "gt" => Node::Text(">".into()),
             "frac" => {
                 let a = self.argument()?;
                 Node::Frac(a, self.argument()?)
+            }
+            "splitline" => {
+                let a = self.argument()?;
+                Node::SplitLine(a, self.argument()?)
             }
             "sqrt" => Node::Sqrt(self.argument()?),
             "bf" => Node::Group(Change::Bold, self.argument()?),
             "it" => Node::Group(Change::Italic, self.argument()?),
             "mbox" => Node::Group(Change::Plain, self.argument()?),
+            "mathcal" | "cal" => Node::Group(Change::Calligraphic, self.argument()?),
             "color" | "scale" | "font" | "kern" | "lower" => {
                 let v = self.value()?;
                 let v = v.trim();
                 let change = match name {
-                    "color" => Change::Color(v.parse().ok()?),
+                    "color" => Change::Color(parse_latex_color(v)?),
                     "scale" => Change::Scale(v.parse().ok()?),
                     "font" => Change::Font(v.parse().ok()?),
                     "kern" => Change::Kern(v.parse().ok()?),
@@ -460,7 +596,7 @@ impl Reader {
                 Some(c) => Node::Symbol(c),
                 None => {
                     let a = match name {
-                        "bar" => Accent::Bar,
+                        "bar" | "overline" => Accent::Bar,
                         "hat" => Accent::Hat,
                         "tilde" => Accent::Tilde,
                         "vec" => Accent::Vec,
@@ -650,18 +786,164 @@ impl Typesetter<'_> {
         Block { width, over, under, pieces: vec![piece] }
     }
 
+    /// Composite or vector fallback for math/physics glyphs missing from all embedded fonts so
+    /// they never render as invisible zero-path blanks (used for both `#cmd` symbols and raw Unicode).
+    fn fallback_glyph(&self, c: char, st: &Style) -> Option<Block> {
+        let px = self.pad.px(st.size);
+        let thick = 0.055 * px;
+        let lw = thick / LINE_UNIT;
+        match c {
+            '⊥' => {
+                // TeX Gyre Termes has no perpendicular sign: a foot on the baseline and a stem up its middle, in the
+                // box of Symbol's glyph (its ink 0.015-0.652 em wide and 0.674 em tall, strokes about 0.05 em thick)
+                let mut b = self.text("⊥", Face::Symbol, st, 0.0, false);
+                b.pieces.clear();
+                let (t, top) = (0.05 * px, 0.674 * px);
+                let width = t / LINE_UNIT;
+                b.line((0.015 * px, -0.5 * t), (0.652 * px, -0.5 * t), width, st.color);
+                b.line((0.3335 * px, -t), (0.3335 * px, -top), width, st.color);
+                Some(b)
+            }
+            '∼' => {
+                let (w, over, _) = ink("~", Face::Sans, px);
+                let piece = Piece::Text {
+                    x: 0.0,
+                    y: 0.04 * px,
+                    text: "~".into(),
+                    face: Face::Sans,
+                    px,
+                    color: st.color,
+                    turned: false,
+                };
+                Some(Block { width: w.max(0.56 * px), over: over.max(0.45 * px), under: 0.0, pieces: vec![piece] })
+            }
+            '≃' => {
+                let px_t = (0.92 * px).max(1.0);
+                let (tw, _, _) = ink("~", Face::Sans, px_t);
+                let w = tw.max(0.58 * px);
+                let mut b = Block { width: w, over: 0.58 * px, under: 0.0, pieces: vec![] };
+                b.pieces.push(Piece::Text {
+                    x: 0.5 * (w - tw),
+                    y: -0.14 * px,
+                    text: "~".into(),
+                    face: Face::Sans,
+                    px: px_t,
+                    color: st.color,
+                    turned: false,
+                });
+                b.line((0.07 * w, -0.22 * px), (0.93 * w, -0.22 * px), lw, st.color);
+                Some(b)
+            }
+            '≲' | '≳' => {
+                let angle_ch = if c == '≲' { "<" } else { ">" };
+                let px_a = (0.80 * px).max(1.0);
+                let px_t = (0.84 * px).max(1.0);
+                let (aw, _, _) = ink(angle_ch, Face::Sans, px_a);
+                let (tw, _, _) = ink("~", Face::Sans, px_t);
+                let w = aw.max(tw).max(0.58 * px);
+                let pieces = vec![
+                    Piece::Text {
+                        x: 0.5 * (w - aw),
+                        y: -0.25 * px,
+                        text: angle_ch.into(),
+                        face: Face::Sans,
+                        px: px_a,
+                        color: st.color,
+                        turned: false,
+                    },
+                    Piece::Text {
+                        x: 0.5 * (w - tw),
+                        y: 0.20 * px,
+                        text: "~".into(),
+                        face: Face::Sans,
+                        px: px_t,
+                        color: st.color,
+                        turned: false,
+                    },
+                ];
+                Some(Block { width: w, over: 0.78 * px, under: 0.04 * px, pieces })
+            }
+            '≪' | '≫' => {
+                let angle_ch = if c == '≪' { "<" } else { ">" };
+                let (aw, over, under) = ink(angle_ch, Face::Sans, px);
+                let step = 0.36 * px;
+                let pieces = vec![
+                    Piece::Text {
+                        x: 0.0,
+                        y: 0.0,
+                        text: angle_ch.into(),
+                        face: Face::Sans,
+                        px,
+                        color: st.color,
+                        turned: false,
+                    },
+                    Piece::Text {
+                        x: step,
+                        y: 0.0,
+                        text: angle_ch.into(),
+                        face: Face::Sans,
+                        px,
+                        color: st.color,
+                        turned: false,
+                    },
+                ];
+                Some(Block { width: step + aw, over: over.max(0.65 * px), under, pieces })
+            }
+            'ℏ' => {
+                let mut b = self.text("h", Face::SansItalic, st, 0.0, false);
+                b.line((0.09 * px, -0.50 * px), (0.50 * px, -0.64 * px), lw, st.color);
+                Some(b)
+            }
+            'ℒ' => Some(self.text("L", Face::SansItalic, st, 0.0, false)),
+            '⇒' | '⇐' => {
+                let w = 0.90 * px;
+                let my = -0.28 * px;
+                let d = 0.085 * px;
+                let mut b = Block { width: w, over: 0.56 * px, under: 0.0, pieces: vec![] };
+                if c == '⇒' {
+                    b.line((0.06 * px, my - d), (0.66 * px, my - d), lw, st.color);
+                    b.line((0.06 * px, my + d), (0.66 * px, my + d), lw, st.color);
+                    b.line((0.55 * px, my - 0.24 * px), (0.84 * px, my), lw, st.color);
+                    b.line((0.55 * px, my + 0.24 * px), (0.84 * px, my), lw, st.color);
+                } else {
+                    b.line((0.24 * px, my - d), (0.84 * px, my - d), lw, st.color);
+                    b.line((0.24 * px, my + d), (0.84 * px, my + d), lw, st.color);
+                    b.line((0.35 * px, my - 0.24 * px), (0.06 * px, my), lw, st.color);
+                    b.line((0.35 * px, my + 0.24 * px), (0.06 * px, my), lw, st.color);
+                }
+                Some(b)
+            }
+            '∧' => {
+                let mut b = Block { width: 0.66 * px, over: 0.60 * px, under: 0.0, pieces: vec![] };
+                b.line((0.08 * px, 0.0), (0.33 * px, -0.58 * px), lw, st.color);
+                b.line((0.33 * px, -0.58 * px), (0.58 * px, 0.0), lw, st.color);
+                Some(b)
+            }
+            '∨' => {
+                let mut b = Block { width: 0.66 * px, over: 0.60 * px, under: 0.0, pieces: vec![] };
+                b.line((0.08 * px, -0.58 * px), (0.33 * px, 0.0), lw, st.color);
+                b.line((0.33 * px, 0.0), (0.58 * px, -0.58 * px), lw, st.color);
+                Some(b)
+            }
+            '∇' => {
+                let mut b = Block { width: 0.72 * px, over: 0.66 * px, under: 0.0, pieces: vec![] };
+                b.line((0.06 * px, -0.64 * px), (0.66 * px, -0.64 * px), lw, st.color);
+                b.line((0.66 * px, -0.64 * px), (0.36 * px, 0.0), lw, st.color);
+                b.line((0.36 * px, 0.0), (0.06 * px, -0.64 * px), lw, st.color);
+                Some(b)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `c` has a dedicated vector/composite fallback when embedded fonts lack it.
+    fn is_fallback_char(c: char) -> bool {
+        matches!(c, '⊥' | '∼' | '≃' | '≲' | '≳' | '≪' | '≫' | 'ℏ' | 'ℒ' | '⇒' | '⇐' | '∧' | '∨' | '∇')
+    }
+
     /// A symbol-face glyph, centred in the slot of the classic Symbol glyph.
     fn symbol(&self, c: char, st: &Style) -> Block {
-        if c == '⊥' {
-            // TeX Gyre Termes has no perpendicular sign: a foot on the baseline and a stem up its middle, in the box of
-            // Symbol's glyph (its ink 0.015-0.652 em wide and 0.674 em tall, strokes about 0.05 em thick)
-            let px = self.pad.px(st.size);
-            let mut b = self.text("⊥", Face::Symbol, st, 0.0, false);
-            b.pieces.clear();
-            let (thick, top) = (0.05 * px, 0.674 * px);
-            let width = thick / LINE_UNIT;
-            b.line((0.015 * px, -0.5 * thick), (0.652 * px, -0.5 * thick), width, st.color);
-            b.line((0.3335 * px, -thick), (0.3335 * px, -top), width, st.color);
+        if let Some(b) = self.fallback_glyph(c, st) {
             return b;
         }
         let shift = fonts::symbol_shift(c, Face::Symbol) * self.pad.px(st.size);
@@ -679,7 +961,30 @@ impl Typesetter<'_> {
                 }
                 b
             }
-            Node::Text(t) => self.text(t, st.font.face(), st, 0.0, false),
+            Node::Text(t) => {
+                if !t.chars().any(Self::is_fallback_char) {
+                    return self.text(t, st.font.face(), st, 0.0, false);
+                }
+                let mut b = Block::default();
+                let mut run = String::new();
+                for c in t.chars() {
+                    if Self::is_fallback_char(c) {
+                        if !run.is_empty() {
+                            b.append(self.text(&run, st.font.face(), st, 0.0, false));
+                            run.clear();
+                        }
+                        if let Some(fb) = self.fallback_glyph(c, st) {
+                            b.append(fb);
+                        }
+                    } else {
+                        run.push(c);
+                    }
+                }
+                if !run.is_empty() {
+                    b.append(self.text(&run, st.font.face(), st, 0.0, false));
+                }
+                b
+            }
             Node::Symbol(c) => self.symbol(*c, st),
             Node::Turned(c) => {
                 // turned about the middle of its slot: drawn from the opposite corner
@@ -720,6 +1025,18 @@ impl Typesetter<'_> {
                 let (dx, dy) = (0.5 * (w - d.width), d.over - 0.125 * em);
                 b.put(n, nx, ny);
                 b.put(d, dx, dy);
+                b
+            }
+            Node::SplitLine(top, bot) => {
+                let (t, d) = (self.list(top, st), self.list(bot, st));
+                let w = t.width.max(d.width);
+                let mid = -0.32 * em;
+                let half_gap = 0.14 * em;
+                let ty = mid - half_gap - t.under;
+                let dy = mid + half_gap + d.over;
+                let mut b = Block { width: w, ..Block::default() };
+                b.put(t, 0.0, ty);
+                b.put(d, 0.0, dy);
                 b
             }
             Node::Sqrt(arg) => {
@@ -832,10 +1149,22 @@ impl Typesetter<'_> {
                     }
                 }
             }
-            Change::Color(n) => inner.color = colors::root(n).unwrap_or(Color::BLACK),
+            Change::Plain => {
+                inner.font = match inner.font {
+                    Font::Serif => Font::Serif,
+                    Font::Sans { .. } | Font::Symbol => Font::Sans { bold: false, italic: false },
+                };
+            }
+            Change::Calligraphic => {
+                inner.font = match inner.font {
+                    Font::Sans { bold, .. } => Font::Sans { bold, italic: true },
+                    Font::Serif | Font::Symbol => Font::Sans { bold: false, italic: true },
+                };
+            }
+            Change::Color(col) => inner.color = col,
             Change::Scale(f) => inner.size *= f,
             Change::Font(n) => inner.font = Font::of(n),
-            Change::Plain | Change::Kern(_) | Change::Lower(_) => {}
+            Change::Kern(_) | Change::Lower(_) => {}
         }
         let a = self.list(arg, &inner);
         let (dx, dy) = match *change {
@@ -1000,6 +1329,154 @@ mod tests {
         assert_eq!(pixel(2.99999), 3.0);
         assert_eq!(pixel(2.7), 2.0);
         assert_eq!(pixel(-0.5), -1.0);
+    }
+
+    #[test]
+    fn rotated_nested_accents_and_scripts_share_one_group_transform() {
+        let mut c = Canvas::new(400.0, 400.0, 0.5);
+        Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 200.0, 200.0, 0.04, 42, 22).angle(62.5).draw(&mut c, &PAD);
+        let svg = c.svg();
+        // The entire formula is wrapped in one <g transform="rotate(-62.5000 ...)"> with no per-text rotate drift
+        assert_eq!(svg.matches("<g transform=\"rotate(-62.5000 200.0000 200.0000)\">").count(), 1, "{svg}");
+        assert!(!svg.contains("transform=\"rotate(-62.5000 200.0000 200.0000)\"><text") || svg.contains("<text"));
+        // None of the inner <text> elements have an independent 62.5 deg rotation
+        for line in svg.lines().filter(|l| l.starts_with("<text ")) {
+            assert!(!line.contains("transform=\"rotate("), "unexpected per-text rotate: {line}");
+        }
+        // Outlined SVG succeeds cleanly with non-zero paths
+        let outlined = c.to_svg_outlined().unwrap();
+        assert!(outlined.matches("<path").count() >= 5, "expected paths for m, chi, ~, 0, 1, <, 0");
+    }
+
+    #[test]
+    fn expanded_commands_colors_mbox_and_multiline() {
+        // Aliases and new symbols
+        assert_eq!(Reader::new("#ell").list(false), [Node::Symbol('ℓ')]);
+        assert_eq!(Reader::new("#le#ge#to#cdot").list(false), [
+            Node::Symbol('≤'),
+            Node::Symbol('≥'),
+            Node::Symbol('→'),
+            Node::Symbol('·'),
+        ]);
+        assert_eq!(Reader::new("#lt#gt").list(false), [Node::Text("<".into()), Node::Text(">".into())]);
+        assert!(matches!(Reader::new("#not{E}").list(false).as_slice(), [Node::Accent(Accent::Slash, _)]));
+        assert!(matches!(Reader::new("#overline{t}").list(false).as_slice(), [Node::Accent(Accent::Bar, _)]));
+        assert_eq!(
+            Reader::new("#sim#simeq#lesssim#gtrsim#gg#ll#dagger#prime#hbar#Rightarrow#Leftarrow").list(false),
+            [
+                Node::Symbol('∼'),
+                Node::Symbol('≃'),
+                Node::Symbol('≲'),
+                Node::Symbol('≳'),
+                Node::Symbol('≫'),
+                Node::Symbol('≪'),
+                Node::Symbol('†'),
+                Node::Symbol('′'),
+                Node::Symbol('ℏ'),
+                Node::Symbol('⇒'),
+                Node::Symbol('⇐'),
+            ]
+        );
+
+        // #mbox resets bold and italic back to upright plain face
+        let b = Latex::new("#bf{#it{m}_{#mbox{T}}}", 0.0, 0.0, 0.05, 42, 11).block(&PAD);
+        let faces: Vec<(String, Face)> = b
+            .pieces
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Text { text, face, .. } => Some((text.clone(), *face)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(faces, vec![("m".into(), Face::SansBoldItalic), ("T".into(), Face::Sans)]);
+
+        // #color supports ROOT ints, #rrggbb hex, #rgb hex, and named colors
+        let mut c = Canvas::new(400.0, 100.0, 0.5);
+        Latex::new("#color[2]{a} #color[#12ab34]{b} #color[#f0a]{c} #color[blue]{d}", 10.0, 50.0, 0.05, 42, 11)
+            .draw(&mut c, &PAD);
+        let svg = c.svg();
+        assert!(svg.contains("fill=\"#ff0000\""), "{svg}");
+        assert!(svg.contains("fill=\"#12ab34\""), "{svg}");
+        assert!(svg.contains("fill=\"#ff00aa\""), "{svg}");
+        assert!(svg.contains("fill=\"#1f77b4\""), "{svg}");
+
+        // #splitline and literal \n produce taller multi-line blocks with distinct y coordinates
+        let single_h = measure("Line 1").height();
+        let split_b = Latex::new("#splitline{Line 1}{Line 2}", 0.0, 0.0, 0.05, 42, 12).block(&PAD);
+        assert!(split_b.over + split_b.under > 1.8 * single_h, "splitline should stack vertically");
+        let ys_split: Vec<f64> = split_b
+            .pieces
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Text { y, .. } => Some(*y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ys_split.len(), 2);
+        assert!(ys_split[1] > ys_split[0] + 10.0, "splitline lines must have distinct y: {ys_split:?}");
+
+        let nl_b = Latex::new("Line A\nLine B", 0.0, 0.0, 0.05, 42, 13).block(&PAD);
+        assert!(nl_b.over + nl_b.under > 1.8 * single_h, "newline should stack vertically");
+        let ys_nl: Vec<f64> = nl_b
+            .pieces
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Text { y, .. } => Some(*y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ys_nl.len(), 2);
+        assert!(ys_nl[1] > ys_nl[0] + 10.0, "newline lines must have distinct y: {ys_nl:?}");
+    }
+
+    #[test]
+    fn no_silent_zero_path_missing_glyphs() {
+        // Every new symbol AND every previously silent-blank Unicode glyph must emit >= 1 SVG path when outlined.
+        let samples = [
+            "#ell",
+            "#sim",
+            "#simeq",
+            "#lesssim",
+            "#gtrsim",
+            "#gg",
+            "#ll",
+            "#dagger",
+            "#prime",
+            "#hbar",
+            "#Rightarrow",
+            "#Leftarrow",
+            "#Leftrightarrow",
+            "#mathcal{L}",
+            "#perp",
+            "#not{E}",
+            "#overline{t}",
+            "#lt",
+            "#gt",
+            "#le",
+            "#ge",
+            "#to",
+            "#cdot",
+            "∼",
+            "≃",
+            "≲",
+            "≳",
+            "≫",
+            "≪",
+            "ℒ",
+            "ℏ",
+            "⊥",
+            "⇒",
+            "⇐",
+            "′",
+        ];
+        for s in samples {
+            let mut c = Canvas::new(120.0, 80.0, 0.5);
+            Latex::new(s, 20.0, 50.0, 0.12, 42, 11).draw(&mut c, &PAD);
+            let outlined = c.to_svg_outlined().unwrap_or_else(|e| panic!("failed outlining {s}: {e}"));
+            // White background rect is 1 path; every glyph must add at least 1 real ink path
+            let n_paths = outlined.matches("<path").count();
+            assert!(n_paths >= 2, "glyph {s:?} rendered with zero ink paths! outlined={outlined}");
+        }
     }
 
     use super::super::axis::pixel;

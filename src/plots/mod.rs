@@ -998,12 +998,63 @@ pub fn draw_axes_with_grid(
         c.line(f.x1, y, f.x1 - right_tick * 0.5f64.powi(t.rank as i32), y, &black);
     }
 
+    // Factored-out linear axis powers of ten (×10^n)
+    let exp_size = 0.034;
+    if !f.logy && ydiv.exponent != 0 {
+        let exp_txt = axis::exponent_text(ydiv.exponent);
+        let stamp_above_left = matches!(theme.label_loc, LabelLoc::AboveLeft | LabelLoc::Split);
+        if stamp_above_left {
+            // Right-align above the y-tick labels so we never collide with the above-left CMS/DUNE stamp.
+            let x = f.x0 - 0.008 * pad_rect.w;
+            let top_tick_near_edge = ydiv.labels.last().is_some_and(|l| l.at > 0.92);
+            let clear = if top_tick_near_edge {
+                (0.55 * 0.038 * pad.height + 6.0).max(16.0)
+            } else {
+                10.0
+            };
+            let y = (f.top - clear).max(exp_size * pad.height + 2.0);
+            Latex::new(&exp_txt, pix(x), pix(y), exp_size, theme.font, 31).draw(c, pad);
+        } else {
+            // Inside-frame stamp: classic top-left above the frame.
+            let y = (f.top - 8.0).max(exp_size * pad.height + 2.0);
+            Latex::new(&exp_txt, pix(f.x0), pix(y), exp_size, theme.font, 11).draw(c, pad);
+        }
+    }
+
+    let mut x_exp_extra_y = 0.0;
+    let mut x_exp_right_reserve = 0.0;
+    if draw_x_labels && !f.logx && xdiv.exponent != 0 {
+        let exp_txt = axis::exponent_text(xdiv.exponent);
+        let tick_bot = f.bottom + (0.008 + 0.8 * 0.038) * pad_rect.h;
+        let exp_sz = Latex::new(&exp_txt, 0.0, 0.0, exp_size, theme.font, 31).size(pad);
+        let exp_y = tick_bot + exp_sz.over + 3.0;
+        Latex::new(&exp_txt, pix(f.x1), pix(exp_y), exp_size, theme.font, 31).draw(c, pad);
+        if !x_title.is_empty() {
+            match theme.title_align {
+                TitleAlign::End => {
+                    // Keep x_title on its standard baseline, shifted cleanly left of ×10^n so
+                    // tall subscripts never clip the bottom canvas edge.
+                    x_exp_right_reserve = exp_sz.width + 14.0;
+                }
+                TitleAlign::Center => {
+                    let tw = Latex::new(x_title, 0.0, 0.0, 0.044, theme.font, 22).size(pad).width;
+                    if 0.5 * tw > 0.5 * (f.x1 - f.x0) - exp_sz.width - 8.0 {
+                        let title_sz = Latex::new(x_title, 0.0, 0.0, 0.044, theme.font, 22).size(pad);
+                        let max_y = pad_rect.y + pad_rect.h - title_sz.under - 4.0;
+                        let target_y = (exp_y + 6.0 + 0.5 * title_sz.over).min(max_y);
+                        x_exp_extra_y = (target_y - (f.bottom + 54.0)).max(0.0);
+                    }
+                }
+            }
+        }
+    }
+
     if draw_x_labels && !x_title.is_empty() {
         let (tx, align) = match theme.title_align {
             TitleAlign::Center => (0.5 * (f.x0 + f.x1), 22),
-            TitleAlign::End => (f.x1, 32),
+            TitleAlign::End => ((f.x1 - x_exp_right_reserve).max(f.x0 + 20.0), 32),
         };
-        let extra_y = if f.logx { 4.0 } else { 0.0 };
+        let extra_y = if f.logx { 4.0 } else { x_exp_extra_y };
         Latex::new(x_title, pix(tx), pix(f.bottom + 54.0 + extra_y), 0.044, theme.font, align).draw(c, pad);
     }
     if !y_title.is_empty() {
@@ -1861,5 +1912,32 @@ mod tests {
         assert_eq!(parse_marker(Some(&serde_json::json!("open_square")), None), Some(25));
         assert_eq!(parse_marker(Some(&serde_json::json!("none")), Some(20)), None);
         assert_eq!(parse_marker(Some(&serde_json::json!(29)), None), Some(29));
+    }
+
+    #[test]
+    fn draw_axes_renders_linear_x_and_y_exponents() {
+        for exp in [Experiment::Cms, Experiment::Atlas] {
+            let mut c = Canvas::new(W, H, PT);
+            let pad_rect = PadRect::canvas(W, H);
+            let pad = pad_rect.text();
+            let f = pad_rect.frame(0.14, 0.045, 0.135, 0.085, 0.0, 3.0e5, 0.0, 2.5e5);
+            let theme = Theme::for_experiment(exp, None, None, None, None);
+            draw_axes_with_grid(
+                &mut c,
+                &pad,
+                &pad_rect,
+                &f,
+                "x [GeV]",
+                "Events",
+                true,
+                theme,
+                GridConfig::from_theme(theme),
+            );
+            let svg = c.svg();
+            // Both X and Y axes have exponent = 3 (×10^3)
+            assert_eq!(svg.matches(">×<").count(), 2, "{exp:?}: expected both x & y exponents in {svg}");
+            assert_eq!(svg.matches(">10<").count(), 2, "{exp:?}: expected two '10' bases in {svg}");
+            assert!(svg.matches(">3<").count() >= 2, "{exp:?}: expected exponent '3' in {svg}");
+        }
     }
 }

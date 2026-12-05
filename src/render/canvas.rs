@@ -376,19 +376,64 @@ impl Canvas {
         } else {
             String::new()
         };
-        let mut body = escape(text);
-        if face.is_sans() {
-            // Helvetica-shaped angle brackets (see fonts::ANGLES)
-            body = body
-                .replace("&lt;", "<tspan font-family=\"Liberation Sans\">&lt;</tspan>")
-                .replace("&gt;", "<tspan font-family=\"Liberation Sans\">&gt;</tspan>");
-        }
+        let needs_liberation = |c: char| -> bool {
+            (face.is_sans() && matches!(c, '<' | '>'))
+                || (!fonts::has_glyph(c, face) && fonts::has_liberation_glyph(c))
+        };
+        let body = if text.chars().any(needs_liberation) {
+            let reset_style = matches!(face, Face::SansBold | Face::SansItalic | Face::SansBoldItalic);
+            let tspan_open = if reset_style {
+                "<tspan font-family=\"Liberation Sans\" font-weight=\"normal\" font-style=\"normal\">"
+            } else {
+                "<tspan font-family=\"Liberation Sans\">"
+            };
+            let mut out = String::with_capacity(text.len() + 32);
+            let mut buf = String::new();
+            let mut in_lib = false;
+            for ch in text.chars() {
+                let lib = needs_liberation(ch);
+                if lib != in_lib && !buf.is_empty() {
+                    if in_lib {
+                        out.push_str(tspan_open);
+                        out.push_str(&escape(&buf));
+                        out.push_str("</tspan>");
+                    } else {
+                        out.push_str(&escape(&buf));
+                    }
+                    buf.clear();
+                }
+                in_lib = lib;
+                buf.push(ch);
+            }
+            if !buf.is_empty() {
+                if in_lib {
+                    out.push_str(tspan_open);
+                    out.push_str(&escape(&buf));
+                    out.push_str("</tspan>");
+                } else {
+                    out.push_str(&escape(&buf));
+                }
+            }
+            out
+        } else {
+            escape(text)
+        };
         let _ = writeln!(
             self.body,
-            "<text x=\"{x:.4}\" y=\"{y:.4}\" {} font-size=\"{size:.4}\" font-kerning=\"none\" fill=\"{}\"{rotate}>{body}</text>",
+            "<text x=\"{x:.4}\" y=\"{y:.4}\" {} font-size=\"{size:.4}\" style=\"font-kerning:none\" fill=\"{}\"{rotate}>{body}</text>",
             face.svg_attributes(),
             color.svg(),
         );
+    }
+
+    /// Begin an SVG group rotated `angle` degrees counter-clockwise about `(cx, cy)`.
+    pub fn begin_rotate(&mut self, angle: f64, cx: f64, cy: f64) {
+        let _ = writeln!(self.body, "<g transform=\"rotate({:.4} {cx:.4} {cy:.4})\">", -angle);
+    }
+
+    /// Close the innermost SVG `<g>` group.
+    pub fn end_group(&mut self) {
+        self.body.push_str("</g>\n");
     }
 
     /// Clip what follows to a rectangle until `end_clip`.
