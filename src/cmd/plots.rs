@@ -14,7 +14,7 @@ use super::{save, say_line, split};
 
 pub const PLOT_NAMES: &[&str] = &[
     "brazil", "nll", "matrix", "overlay", "forest", "gof", "eff", "roc", "massfit", "spectrum", "hist", "hist1d",
-    "hist2d",
+    "hist2d", "figure",
 ];
 
 pub const HELP_SCHEMA: &str = "\
@@ -45,6 +45,9 @@ pub fn help_for(kind: &str) -> String {
         }
         "hist2d" => {
             "generic 2D histogram / density / Dalitz heatmap (pre-binned or raw x/y, log-x/log-y/log-z, palettes, grids, contours)"
+        }
+        "figure" => {
+            "declarative multi-panel / sidebar / inset scene figure supporting 15 z-ordered HEP layer types"
         }
         _ => "standard JSON-driven publication plot",
     };
@@ -79,6 +82,7 @@ pub fn draw_json(kind: &str, text: &str) -> Result<Canvas, String> {
         "spectrum" => spectrum::draw(&spectrum::SpectrumSpec::from_json(text)?),
         "hist" | "hist1d" => hist::draw(&hist::HistSpec::from_json(text)?),
         "hist2d" => hist2d::draw(&hist2d::Hist2dSpec::from_json(text)?),
+        "figure" => crate::scene::draw_json(text),
         _ => Err(format!("unknown plot '{kind}'")),
     }
 }

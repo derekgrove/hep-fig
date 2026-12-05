@@ -2069,6 +2069,7 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "spectrum",
     "hist",
     "hist2d",
+    "figure",
 ];
 
 /// Machine-readable JSON schema & minimal example for `hep-fig schema <plot>`, designed for scripts and LLMs.
@@ -2086,6 +2087,7 @@ pub fn schema(name: &str) -> Option<&'static str> {
         "spectrum" => Some(spectrum::SCHEMA),
         "hist" | "hist1d" => Some(hist::SCHEMA),
         "hist2d" => Some(hist2d::SCHEMA),
+        "figure" => Some(crate::scene::SCHEMA),
         "stack" => Some(
             r##"{
   "command": "hep-fig stack <diagnostics.json|fitDiagnostics.Test.root> [--groups FILE] [--labels FILE] [--processes FILE] [--fit prefit,fit_b] [--signal PAT] [--out PATH]",
