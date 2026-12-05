@@ -27,7 +27,13 @@ Analysis-agnostic publication figures for HEP statistical fits, without a ROOT i
 | `hep-fig spectrum` | Data spectrum / $R_{AA}$ with stat bars, syst boxes, theory bands, and global norm box | JSON specification (`spectrum.json`) |
 | `hep-fig hist` (`hist1d`) | Generic 1D histogram (pre-binned or raw samples; mixed stack groups + overlays + Garwood Poisson data; step, filled, hatched, bar, points; log-x/y; grids; auto-legend; unclipped outlined markers) | JSON specification (`hist.json`) |
 | `hep-fig hist2d` | Generic 2D histogram / Dalitz / contour-only exclusion plane (optional heatmap or raw x/y; log-x/y/z; 19+ custom palettes & `n_levels`; auto-rasterized dense PDFs; shaded bands; overlay alpha/zorder; auto-corner legend; rotated annotations; unclipped border markers) | JSON specification (`hist2d.json`) |
-| `hep-fig schema` | Machine-readable JSON input schema and CLI syntax for any figure (for scripts & LLMs) | `[figure]` or `--all` |
+| `hep-fig dist1d` | **Core archetype:** 1D binned distributions, stacked Data/MC, multi-region SR summaries & systematic breakdowns (0–2 auto ratio/pull/significance pads, categorical ticks, brackets, Garwood errors, cut arrows) | JSON specification (`dist1d.json`) |
+| `hep-fig plane2d` | **Core archetype:** 2D parameter & exclusion planes (optional heatmap or Delaunay scatter, discrete/reversed colorbar, smoothed/labeled contours, hatched forbidden wedges, LEP bands, insets, external sidebars) | JSON specification (`plane2d.json`) |
+| `hep-fig curve1d` | **Core archetype:** 1D continuous curves, vertical or transposed horizontal Brazil bands, Clopper-Pearson efficiencies, ROCs, NLL scans, spectra, dual axes & ratio pads | JSON specification (`curve1d.json`) |
+| `hep-fig table2d` | **Core archetype:** 2D categorical correlation/migration matrices & yield tables with auto-rotated labels, contrast-aware annotations, dividers & brackets | JSON specification (`table2d.json`) |
+| `hep-fig summary1d` | **Core archetype:** 1D horizontal forest/impacts or vertical significance/pull summaries (unbounded series, stat+syst bars, signed bars, ref bands) | JSON specification (`summary1d.json`) |
+| `hep-fig figure` | **Declarative Scene IR:** arbitrary multi-panel (`single`/`stack_v`/`grid`/`inset`), right sidebar, dual axes & 15 z-ordered layer types | JSON specification (`figure.json`) |
+| `hep-fig schema` | Machine-readable JSON input schema and CLI syntax for any of the 26 figures (for scripts & LLMs) | `[figure]` or `--all` |
 
 ROOT files are read natively via [hep-root](https://crates.io/crates/hep-root); no ROOT install is required. All outputs can be written as vector `.pdf`, `.svg`, or raster `.png` (`--format`, `--dpi`).
 
@@ -58,32 +64,37 @@ Or install directly from Git (`cargo install --git https://gitlab.cern.ch/dgrove
 
 ## Python API (`import hep_fig`)
 
-Every standard plot (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist1d`, `hist2d`, `points`) accepts a Python `dict`, a `.json` file path, or keyword arguments (NumPy arrays are accepted automatically without requiring `numpy` as a dependency) and returns a native `hep_fig.Figure` object:
+`hep-fig` v1.0 provides a **Style C Hybrid Python API** built over a single declarative Rust Scene IR:
+
+1. **1-line Style C presets** (`data_mc`, `sr_summary`, `exclusion_overlay`, `syst_breakdown`, `brazil_plot`, `plane2d_plot`) return a typed, customizable `hep_fig.Figure` builder so simple plots stay 5 lines and complex tweaks never hit a wall:
 
 ```python
 import hep_fig
 
-fig = hep_fig.brazil(
-    x=[200, 400, 600, 800],
-    exp=[26.0, 8.8, 3.8, 2.0],
-    exp_m1=[18.8, 6.3, 2.7, 1.45],
-    exp_p1=[36.4, 12.4, 5.4, 2.85],
-    obs=[30.2, 9.6, 4.2, 2.25],
-    x_title="m_{X} [GeV]",
-    y_title="95% CL upper limit on #sigma #times B [fb]",
-    lumi_label="138 fb^{-1} (13 TeV)",
+fig = hep_fig.data_mc(
+    edges=[200, 250, 300, 350, 400, 500, 600, 800, 1200],
+    backgrounds={"Z(#nu#bar{#nu})+jets": zvv, "W+jets": wjets, "t#bar{t}": ttbar},
+    bkg_err=(bkg_elo, bkg_ehi),
+    data=data_n,
+    experiment="cms",
+    lumi="137 fb^{-1} (13 TeV)",
+    x_title="p_{T}^{miss} [GeV]",
+    log_y=True,
+    ratio_range=(0.0, 2.5),
 )
-
-fig.save("brazil.pdf")        # .pdf, .png, or .svg
-png_bytes = fig.to_png(dpi=200)
-pdf_bytes = fig.to_pdf()
-svg_text  = fig.to_svg()
+fig.main.add_signal("TChiWZ (600, 1)", sig600, color="#D62728", style="dashed")
+fig.main.add_cut_arrow(300, direction="right", label="SR")
+fig.save("data_mc.pdf")          # .pdf, .png, or .svg (accepts str or pathlib.Path)
+spec_json = fig.to_json()        # 1:1 declarative JSON spec for `hep-fig figure`
 ```
 
-- **Jupyter / IPython display:** `Figure` implements `_repr_png_()`, so evaluating `fig` as the last expression in a notebook cell renders the publication figure inline with embedded fonts.
-- **Fit-framework helpers:** `hep_fig.stack(...)`, `hep_fig.significance(...)`, `hep_fig.cutflow2d(...)`, `hep_fig.tables(...)`, `hep_fig.impacts(...)`, `hep_fig.limits(...)`, and `hep_fig.zscore(...)` wrap the full CLI workflows natively and return the list of written output paths.
-- **Schema discovery & LLM workflows:** `hep_fig.available_plots()` lists all 20 figure types, `hep_fig.available_experiments()` lists all 6 experiment themes (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`), `hep_fig.schema("hist")` returns the structured input schema as a `dict`, and `hep_fig.render(kind, spec)` dispatches generically by plot name.
-- **In-process CLI:** `hep_fig.cli(["brazil", "brazil.json", "--out", "brazil.pdf"])` runs any CLI command in-process, or run `hep-fig` / `python -m hep_fig` from the shell.
+2. **Fluent multi-panel builder** (`hep_fig.Figure`, `.panel()`, `.grid(rows, cols)`, `.inset(...)`, `.add_ratio_pad()`, `.add_significance_pad()`, `.sidebar_right()`) composes arbitrary 1–3 pad stacks, multi-panel grids, zoomed insets, dual secondary axes (`x2`/`y2`), and right-sidebar comparison overlays.
+3. **5 core semantic archetypes & 20 classic catalogue renderers** (`dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`, `figure`, plus `brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist1d`, `hist2d`, `points`) all accept a Python `dict`, `.json` path, or keyword arguments (with zero-dependency NumPy duck-typing) and return a `Figure`:
+
+- **Jupyter / IPython display:** `Figure` implements `_repr_png_()`, rendering inline with embedded fonts.
+- **Fit-framework workflows & KU preset isolation:** `hep_fig.stack(...)`, `significance(...)`, `cutflow2d(...)`, `tables(...)`, `impacts(...)`, `limits(...)`, and `zscore(...)` (also grouped under `hep_fig.presets.ku`) support `preset="ku" | "generic"`, full cross-experiment themes (`experiment="atlas"`, etc.), and `return_figure=True` to return in-memory multi-page `Figure` objects without writing temporary files.
+- **Schema discovery & LLM workflows:** `hep_fig.available_plots()` lists all 26 figure types, `hep_fig.available_experiments()` lists all 6 experiment themes (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`), `hep_fig.schema("dist1d")` returns the structured JSON schema as a `dict`, and `hep_fig.render(kind, spec)` dispatches generically by plot name.
+- **In-process CLI:** `hep_fig.cli(["dist1d", "spec.json", "--out", "out.pdf"])` runs any CLI command in-process, or run `hep-fig` / `python -m hep_fig` from the shell.
 
 ## `hep-fig stack`
 
@@ -359,13 +370,13 @@ label = "Signal (m = 300 GeV)"
 | `src/impacts.rs` | `impacts.json` parser, pull/impact ranking, PDG rounding |
 | `src/limits.rs` | Limits JSON parser and mass-pair decoding |
 | `src/zscore.rs` | Top-level ROOT `TH1` reader preserving stored statistics |
+| `src/scene/` | Declarative Scene IR (`spec.rs`, `layout.rs`, `render.rs`) and 5 core semantic archetypes (`dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`) |
 | `src/plots/` | Cross-experiment themes (`theme.rs`), 12 standardized JSON-driven HEP plots (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist2d`), and `schema` registry |
 | `src/cli.rs` & `src/cmd/` | Shared CLI implementation backing both the Rust binary and Python `hep-fig` console script |
-| `src/python.rs` | Optional PyO3 (`abi3-py39`) native module (`hep_fig._native`) and `Figure` class |
-| `python/hep_fig/` | Typed Python package (`import hep_fig`), NumPy-friendly wrappers, and console script entry point |
-| `src/styles/ku/` | KU/CMS multi-pad plotting style, process defaults, cross-section table loader |
-| `src/styles/combine/` | Combine `plotImpacts.py` style |
-| `src/render/` | Pure-Rust SVG/PDF/PNG canvas, embedded fonts, TLatex layout, axes, pads, palettes, Delaunay interpolation |
+| `src/python.rs` | Optional PyO3 (`abi3-py39`) native module (`hep_fig._native`), `Figure`, `render_json`, and in-memory `render_workflow` |
+| `python/hep_fig/` | Style C Hybrid Python API (`builder.py`, `presets.py`, `presets_ku.py`), typed wrappers, and console entry point |
+| `src/styles/` | Theme-aware generic workflows (`--preset generic`) plus isolated KU/CMS (`--preset ku`) and Combine `plotImpacts.py` styles |
+| `src/render/` | Pure-Rust SVG/PDF/PNG canvas, polygon clipping/hatching, embedded fonts, TLatex layout, categorical/bracket/secondary axes, unified multi-column legend, smoothed marching squares & Delaunay interpolation |
 | `docs/figures.md` | Visual figure gallery with rendered PNGs and minimal commands |
 | `examples/render_gallery.rs` | Reproducible generator for all gallery fixtures and figures |
 | `tests/python/test_hep_fig.py` | End-to-end Python API and bundled CLI tests |

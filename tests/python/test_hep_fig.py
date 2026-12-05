@@ -353,12 +353,22 @@ def test_phase0_plot_fixes_from_python(tmp_path: Path) -> None:
 
 def test_v1_scene_archetypes_builder_and_workflow_in_memory(tmp_path: Path) -> None:
     # 1. All 5 semantic archetypes + figure schema minimal examples render end-to-end
-    for kind in ("figure", "dist1d", "plane2d", "curve1d", "table2d", "summary1d"):
+    for kind, fn in (
+        ("figure", hep_fig.figure),
+        ("dist1d", hep_fig.dist1d),
+        ("plane2d", hep_fig.plane2d),
+        ("curve1d", hep_fig.curve1d),
+        ("table2d", hep_fig.table2d),
+        ("summary1d", hep_fig.summary1d),
+    ):
         spec = hep_fig.schema(kind)["minimal_example"]
-        fig = hep_fig.render(kind, spec)
+        fig = fn(spec)
         assert isinstance(fig, hep_fig.Figure)
         assert fig.to_png(dpi=90.0).startswith(b"\x89PNG")
         assert fig.to_pdf().startswith(b"%PDF-")
+        out_p = tmp_path / f"arch_{kind}.png"
+        fig.save(out_p, dpi=90.0)
+        assert out_p.read_bytes().startswith(b"\x89PNG")
 
     # 2. Style C Hybrid Python Builder + Presets render end-to-end through Rust src/scene/
     f_dmc = hep_fig.data_mc(
