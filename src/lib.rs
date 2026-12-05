@@ -28,6 +28,7 @@ pub mod plots;
 #[cfg(feature = "python")]
 mod python;
 pub mod render;
+pub mod scene;
 pub mod shapes;
 pub mod significance;
 pub mod stack;
