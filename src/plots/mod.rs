@@ -26,6 +26,7 @@ use crate::render::marker;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
+pub use crate::render::legend::{LegendPlacement, UnifiedLegend, UnifiedLegendEntry};
 pub use cmap::{NamedPalette, RasterMode};
 pub use theme::{Experiment, LabelLoc, Theme, TitleAlign};
 
@@ -1464,20 +1465,197 @@ fn rect_overlap_area(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> f64 {
     w * h
 }
 
-/// Estimate the inside-frame experiment header bounding box `(x0, y0, x1, y1)` for auto-legend avoidance.
-pub fn compute_header_box(f: &Frame, meta: &Meta, header_bot: f64) -> Option<(f64, f64, f64, f64)> {
+impl From<LegendPos> for LegendPlacement {
+    fn from(pos: LegendPos) -> Self {
+        match pos {
+            LegendPos::Auto => Self::Auto,
+            LegendPos::TopRight => Self::TopRight,
+            LegendPos::TopLeft => Self::TopLeft,
+            LegendPos::BottomRight => Self::BottomRight,
+            LegendPos::BottomLeft => Self::BottomLeft,
+            LegendPos::TopCenter => Self::TopCenter,
+            LegendPos::None => Self::None,
+        }
+    }
+}
+
+impl From<&RichLegendItem> for UnifiedLegendEntry {
+    fn from(it: &RichLegendItem) -> Self {
+        Self {
+            label: it.label.clone(),
+            is_header: false,
+            fill: it.fill,
+            hatch: None,
+            band_lines: it.band_lines,
+            line: it.line,
+            marker: it.marker,
+            marker_edge: it.marker_edge,
+            error_bar: false,
+        }
+    }
+}
+
+impl From<&LegendItem> for UnifiedLegendEntry {
+    fn from(it: &LegendItem) -> Self {
+        Self {
+            label: it.label.clone(),
+            is_header: false,
+            fill: it.fill,
+            hatch: None,
+            band_lines: None,
+            line: it.line,
+            marker: it.marker,
+            marker_edge: None,
+            error_bar: false,
+        }
+    }
+}
+
+/// Construct a [`UnifiedLegend`] styled from [`Meta`] (`theme.legend_frame`, `legend_alpha`,
+/// `legend_bg`, `legend_size`, and `theme.font`).
+pub fn unified_legend_from_meta(
+    meta: &Meta,
+    entries: Vec<UnifiedLegendEntry>,
+    default_text_size: f64,
+) -> UnifiedLegend {
+    let style = LegendBoxStyle::from_meta(meta);
+    let mut leg = UnifiedLegend::new(entries)
+        .font_size(meta.legend_size.unwrap_or(default_text_size))
+        .font(style.font)
+        .frame(style.frame)
+        .bg_color(style.bg)
+        .bg_alpha(style.alpha);
+    if let Some(border) = style.border {
+        leg = leg.border_color(border);
+    }
+    leg
+}
+
+/// Split an experiment + status stamp at the first top-level (brace-depth 0) whitespace, matching
+/// [`Theme::draw_experiment_header`].
+fn split_header_stamp(stamp: &str) -> (&str, Option<&str>) {
+    let s = stamp.trim();
+    let mut depth = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            c if c.is_whitespace() && depth == 0 => {
+                let first = s[..idx].trim_end();
+                let rest = s[idx..].trim();
+                if !first.is_empty() && !rest.is_empty() {
+                    return (first, Some(rest));
+                }
+            }
+            _ => {}
+        }
+    }
+    (s, None)
+}
+
+/// Measure the exact inside-frame experiment header bounding box `(x0, y0, x1, y1)` using
+/// [`Latex::size`] on `cms_label`, `lumi_label`, and `extra_lines` (replacing hardcoded widths).
+pub fn compute_header_box_measured(
+    f: &Frame,
+    pad: &Pad,
+    meta: &Meta,
+    header_bot: f64,
+    base_size: f64,
+) -> Option<(f64, f64, f64, f64)> {
     let theme = meta.theme;
-    let has_inside_header = theme.label_loc.is_inside()
-        && (!meta.cms_label.is_empty() || !meta.lumi_label.is_empty() || !meta.extra_lines.is_empty())
-        || (!theme.label_loc.is_inside() && !meta.extra_lines.is_empty());
-    if !has_inside_header {
+    let stamp_size = match theme.experiment {
+        Experiment::Lhcb => base_size * 1.18,
+        Experiment::Atlas => base_size * 1.08,
+        _ => base_size,
+    };
+    let sub_size = base_size * 0.84;
+    let status_size = base_size * 0.90;
+    let align = if theme.label_loc.is_inside_right() { 33 } else { 13 };
+    let measure = |txt: &str, sz: f64| -> f64 {
+        if txt.is_empty() {
+            0.0
+        } else {
+            Latex::new(txt, 0.0, 0.0, sz, theme.font, align).size(pad).width
+        }
+    };
+
+    let mut max_w = 0.0f64;
+    let mut has_any = false;
+    let mut consider = |txt: &str, sz: f64| {
+        if !txt.is_empty() {
+            has_any = true;
+            max_w = max_w.max(measure(txt, sz));
+        }
+    };
+
+    match theme.label_loc {
+        LabelLoc::AboveLeft => {
+            for line in &meta.extra_lines {
+                consider(line, sub_size);
+            }
+        }
+        LabelLoc::Split => {
+            let (_, secondary) = split_header_stamp(&meta.cms_label);
+            if let Some(sec) = secondary {
+                consider(sec, status_size);
+            }
+            consider(&meta.lumi_label, sub_size);
+            for line in &meta.extra_lines {
+                consider(line, sub_size);
+            }
+        }
+        LabelLoc::InsideTopLeftStacked => {
+            let (primary, secondary) = split_header_stamp(&meta.cms_label);
+            consider(primary, stamp_size);
+            if let Some(sec) = secondary {
+                consider(sec, status_size);
+            }
+            if theme.experiment != Experiment::Cms {
+                consider(&meta.lumi_label, sub_size);
+            }
+            for line in &meta.extra_lines {
+                consider(line, sub_size);
+            }
+        }
+        LabelLoc::InsideTopLeft | LabelLoc::AtlasInside => {
+            consider(&meta.cms_label, stamp_size);
+            if !(theme.label_loc == LabelLoc::InsideTopLeft && theme.experiment == Experiment::Cms) {
+                consider(&meta.lumi_label, sub_size);
+            }
+            for line in &meta.extra_lines {
+                consider(line, sub_size);
+            }
+        }
+        LabelLoc::InsideTopRight => {
+            consider(&meta.cms_label, stamp_size);
+            consider(&meta.lumi_label, sub_size);
+            for line in &meta.extra_lines {
+                consider(line, sub_size);
+            }
+        }
+    }
+
+    if !has_any || max_w <= 0.0 {
         return None;
     }
+
     if theme.label_loc.is_inside_right() {
-        Some((f.x1 - 280.0, f.top + 8.0, f.x1 - 12.0, header_bot + 4.0))
+        let x_left = (f.x1 - 24.0 - max_w - 10.0).max(f.x0 + 8.0);
+        Some((x_left, f.top + 8.0, f.x1 - 12.0, header_bot + 4.0))
     } else {
-        Some((f.x0 + 12.0, f.top + 8.0, f.x0 + 280.0, header_bot + 4.0))
+        let x_in_offset = if theme.label_loc == LabelLoc::AboveLeft { 22.0 } else { 24.0 };
+        let x_right = (f.x0 + x_in_offset + max_w + 10.0).min(f.x1 - 8.0);
+        Some((f.x0 + 12.0, f.top + 8.0, x_right, header_bot + 4.0))
     }
+}
+
+/// Measure the inside-frame experiment header bounding box `(x0, y0, x1, y1)` for auto-legend avoidance.
+pub fn compute_header_box(f: &Frame, meta: &Meta, header_bot: f64) -> Option<(f64, f64, f64, f64)> {
+    let w = meta.width.unwrap_or_else(|| ((f.x1 - f.x0) / 0.81).max(W));
+    let h = meta.height.unwrap_or_else(|| ((f.bottom - f.top) / 0.78).max(H));
+    let ph = w.min(h);
+    let pad = Pad { height: ph, ttf_height: ph.trunc() };
+    compute_header_box_measured(f, &pad, meta, header_bot, 0.042)
 }
 
 /// Score a candidate legend rectangle `(bx0, by0, bx1, by1)` against inside-frame headers,
@@ -1600,7 +1778,7 @@ where
     let text_size = meta.legend_size.unwrap_or(default_text_size);
     let style = LegendBoxStyle::from_meta(meta);
     let (lw, lh) = rich_legend_box_size(items, pad, text_size, style);
-    let header_box = compute_header_box(f, meta, header_bot);
+    let header_box = compute_header_box_measured(f, pad, meta, header_bot, 0.042);
     let has_inside_left = header_box.is_some() && !meta.theme.label_loc.is_inside_right();
     let has_inside_right = meta.theme.label_loc.is_inside_right() && header_box.is_some();
 
@@ -1679,6 +1857,143 @@ pub fn place_legend(
         requested,
         default_items,
         default_text_size,
+        inset,
+        obstacles,
+        |_| 0.0,
+    )
+}
+
+/// Place and draw a [`UnifiedLegend`] according to `requested` (`Auto`, corner, `TopCenter`,
+/// `BottomCenter`, `Anchor(fx, fy)`, `OutsideRight`, or `None`), scoring `Auto` candidates against
+/// measured inside-frame headers, rotated annotations, [`LegendObstacles`], and `extra_score`.
+///
+/// Returns `Some((chosen_placement, placed_rect))` when drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn place_unified_legend_with_scorer<F>(
+    c: &mut Canvas,
+    pad: &Pad,
+    pad_rect: &PadRect,
+    f: &Frame,
+    meta: &Meta,
+    header_bot: f64,
+    requested: LegendPlacement,
+    legend: &UnifiedLegend,
+    inset: f64,
+    obstacles: &LegendObstacles,
+    extra_score: F,
+) -> Option<(LegendPlacement, (f64, f64, f64, f64))>
+where
+    F: Fn((f64, f64, f64, f64)) -> f64,
+{
+    if requested == LegendPlacement::None {
+        return None;
+    }
+    let (lw, lh) = legend.measure(*pad);
+    if lw <= 0.0 || lh <= 0.0 {
+        return None;
+    }
+    let header_box = compute_header_box_measured(f, pad, meta, header_bot, 0.042);
+    let has_inside_left = header_box.is_some() && !meta.theme.label_loc.is_inside_right();
+    let has_inside_right = header_box.is_some() && meta.theme.label_loc.is_inside_right();
+
+    let top_left_y = if has_inside_left { header_bot + 6.0 } else { f.top + 16.0 };
+    let top_right_y = if has_inside_right { header_bot + 6.0 } else { f.top + 16.0 };
+    let bot_y = (f.bottom - inset - lh).max(f.top + 16.0);
+    let center_x = 0.5 * (f.x0 + f.x1) - 0.5 * lw;
+
+    let rect_for = |pos: LegendPlacement| -> (f64, f64, f64, f64) {
+        match pos {
+            LegendPlacement::TopRight | LegendPlacement::Auto | LegendPlacement::None => {
+                (f.x1 - inset - lw, top_right_y, f.x1 - inset, top_right_y + lh)
+            }
+            LegendPlacement::TopLeft => (f.x0 + inset, top_left_y, f.x0 + inset + lw, top_left_y + lh),
+            LegendPlacement::BottomRight => (f.x1 - inset - lw, bot_y, f.x1 - inset, bot_y + lh),
+            LegendPlacement::BottomLeft => (f.x0 + inset, bot_y, f.x0 + inset + lw, bot_y + lh),
+            LegendPlacement::TopCenter => (center_x, f.top + 16.0, center_x + lw, f.top + 16.0 + lh),
+            LegendPlacement::BottomCenter => (center_x, bot_y, center_x + lw, bot_y + lh),
+            LegendPlacement::Anchor(fx, fy) => {
+                let ax = f.x0 + fx * (f.x1 - f.x0);
+                let ay = f.bottom - fy * (f.bottom - f.top);
+                (ax, ay, ax + lw, ay + lh)
+            }
+            LegendPlacement::OutsideRight => {
+                let ox = f.x1 + inset.max(14.0);
+                (ox, f.top, ox + lw, f.top + lh)
+            }
+        }
+    };
+
+    let chosen = match requested {
+        LegendPlacement::Auto => {
+            let candidates: Vec<LegendPlacement> = if obstacles.prefer.is_empty() {
+                vec![
+                    LegendPlacement::TopRight,
+                    LegendPlacement::TopLeft,
+                    LegendPlacement::BottomRight,
+                    LegendPlacement::BottomLeft,
+                ]
+            } else {
+                let v: Vec<LegendPlacement> = obstacles
+                    .prefer
+                    .iter()
+                    .copied()
+                    .map(LegendPlacement::from)
+                    .filter(|p| !matches!(p, LegendPlacement::Auto | LegendPlacement::None))
+                    .collect();
+                if v.is_empty() {
+                    vec![
+                        LegendPlacement::TopRight,
+                        LegendPlacement::TopLeft,
+                        LegendPlacement::BottomRight,
+                        LegendPlacement::BottomLeft,
+                    ]
+                } else {
+                    v
+                }
+            };
+            let mut best = candidates[0];
+            let mut best_score = f64::INFINITY;
+            for pos in candidates {
+                let rect = rect_for(pos);
+                let sc = score_legend_rect(rect, f, pad_rect, pad, meta, header_box, obstacles) + extra_score(rect);
+                if sc < best_score - 1e-6 {
+                    best_score = sc;
+                    best = pos;
+                }
+            }
+            best
+        }
+        other => other,
+    };
+
+    let rect = rect_for(chosen);
+    legend.draw_at(c, *pad, rect.0, rect.1);
+    Some((chosen, rect))
+}
+
+/// Convenience wrapper around [`place_unified_legend_with_scorer`] without an extra custom scorer.
+#[allow(clippy::too_many_arguments)]
+pub fn place_unified_legend(
+    c: &mut Canvas,
+    pad: &Pad,
+    pad_rect: &PadRect,
+    f: &Frame,
+    meta: &Meta,
+    header_bot: f64,
+    requested: LegendPlacement,
+    legend: &UnifiedLegend,
+    inset: f64,
+    obstacles: &LegendObstacles,
+) -> Option<(LegendPlacement, (f64, f64, f64, f64))> {
+    place_unified_legend_with_scorer(
+        c,
+        pad,
+        pad_rect,
+        f,
+        meta,
+        header_bot,
+        requested,
+        legend,
         inset,
         obstacles,
         |_| 0.0,
@@ -1938,6 +2253,328 @@ mod tests {
             assert_eq!(svg.matches(">×<").count(), 2, "{exp:?}: expected both x & y exponents in {svg}");
             assert_eq!(svg.matches(">10<").count(), 2, "{exp:?}: expected two '10' bases in {svg}");
             assert!(svg.matches(">3<").count() >= 2, "{exp:?}: expected exponent '3' in {svg}");
+        }
+    }
+
+    #[test]
+    fn compute_header_box_measures_actual_text_width() {
+        let pad_rect = PadRect::canvas(W, H);
+        let pad = pad_rect.text();
+        let f = pad_rect.frame(0.14, 0.045, 0.135, 0.085, 0.0, 100.0, 0.0, 100.0);
+
+        // Short ATLAS stamp should be much narrower than legacy hardcoded 280 px
+        let meta_short = Meta::from_json(
+            &serde_json::json!({"experiment": "atlas", "status": ""}),
+            "x",
+            "y",
+            false,
+        );
+        let hb_short = compute_header_box_measured(&f, &pad, &meta_short, f.top + 55.0, 0.042).unwrap();
+        let w_short = hb_short.2 - hb_short.0;
+        assert!(w_short < 180.0, "short ATLAS stamp should measure compactly, got {w_short}px");
+
+        // Long SUSY extra_line should expand past legacy hardcoded 280 px
+        let meta_long = Meta::from_json(
+            &serde_json::json!({
+                "experiment": "atlas",
+                "status": "Preliminary",
+                "lumi_label": "#sqrt{s} = 13 TeV, 139 fb^{-1}",
+                "extra_lines": ["pp #rightarrow #tilde{#chi}^{#pm}_{1}#tilde{#chi}^{0}_{2}, #tilde{#chi}^{#pm}_{1} #rightarrow W*#tilde{#chi}^{0}_{1} (compressed)"]
+            }),
+            "x",
+            "y",
+            false,
+        );
+        let hb_long = compute_header_box_measured(&f, &pad, &meta_long, f.top + 115.0, 0.042).unwrap();
+        let w_long = hb_long.2 - hb_long.0;
+        assert!(w_long > 310.0, "long SUSY subtitle should measure >310px, got {w_long}px");
+
+        // AboveLeft with no extra_lines has no inside-frame header box
+        let meta_above = Meta::from_json(
+            &serde_json::json!({"experiment": "cms", "status": "Preliminary", "lumi_label": "138 fb^{-1}"}),
+            "x",
+            "y",
+            false,
+        );
+        assert!(compute_header_box(&f, &meta_above, f.top + 24.0).is_none());
+    }
+
+    #[test]
+    fn place_unified_legend_auto_anchor_and_outside_right() {
+        let pad_rect = PadRect::canvas(W, H);
+        let pad = pad_rect.text();
+        let f = pad_rect.frame(0.14, 0.25, 0.135, 0.085, 0.0, 100.0, 0.0, 100.0);
+        let meta = Meta::from_json(&serde_json::json!({"experiment": "cms"}), "x", "y", false);
+        let leg = UnifiedLegend::new(vec![
+            UnifiedLegendEntry::data("Data"),
+            UnifiedLegendEntry::line_entry("Model", Color::RED, 2.0, LineStyle::Solid),
+        ]);
+
+        // Auto avoids heavy obstacle in top-right corner
+        let mut obs = LegendObstacles::default();
+        obs.push_rect(f.x1 - 220.0, f.top, f.x1, f.top + 160.0, 10.0);
+        let mut c = Canvas::new(W, H, PT);
+        let (chosen, rect) =
+            place_unified_legend(&mut c, &pad, &pad_rect, &f, &meta, f.top + 24.0, LegendPlacement::Auto, &leg, 16.0, &obs)
+                .unwrap();
+        assert_ne!(chosen, LegendPlacement::TopRight, "Auto should dodge obstacle in TopRight");
+        assert!(rect.2 > rect.0 && rect.3 > rect.1);
+
+        // Anchor(0.5, 0.75) places top-left at exact axes fraction
+        let mut c_anc = Canvas::new(W, H, PT);
+        let (p_anc, r_anc) = place_unified_legend(
+            &mut c_anc,
+            &pad,
+            &pad_rect,
+            &f,
+            &meta,
+            f.top + 24.0,
+            LegendPlacement::Anchor(0.5, 0.75),
+            &leg,
+            16.0,
+            &LegendObstacles::default(),
+        )
+        .unwrap();
+        assert_eq!(p_anc, LegendPlacement::Anchor(0.5, 0.75));
+        assert!((r_anc.0 - (f.x0 + 0.5 * (f.x1 - f.x0))).abs() < 1e-6);
+        assert!((r_anc.1 - (f.bottom - 0.75 * (f.bottom - f.top))).abs() < 1e-6);
+
+        // OutsideRight places legend cleanly outside f.x1
+        let mut c_out = Canvas::new(W, H, PT);
+        let (p_out, r_out) = place_unified_legend(
+            &mut c_out,
+            &pad,
+            &pad_rect,
+            &f,
+            &meta,
+            f.top + 24.0,
+            LegendPlacement::OutsideRight,
+            &leg,
+            16.0,
+            &LegendObstacles::default(),
+        )
+        .unwrap();
+        assert_eq!(p_out, LegendPlacement::OutsideRight);
+        assert!(r_out.0 >= f.x1 + 14.0 && (r_out.1 - f.top).abs() < 1e-6);
+
+        // None draws nothing
+        let mut c_none = Canvas::new(W, H, PT);
+        assert!(place_unified_legend(
+            &mut c_none,
+            &pad,
+            &pad_rect,
+            &f,
+            &meta,
+            f.top + 24.0,
+            LegendPlacement::None,
+            &leg,
+            16.0,
+            &LegendObstacles::default(),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn phase1_axes_legend_showcase_renders_png() {
+        use crate::render::axis::{
+            bracket_tiers_height, draw_bracket_tiers, AxisOptions, BracketTierSpec, CategoricalAxis, TickDir,
+        };
+        use crate::render::zaxis::{self, PaletteAxis};
+
+        let (cw, ch) = (1180.0, 740.0);
+        let pt = 566.929_133_858_267_7 / cw;
+        let mut c = Canvas::new(cw, ch, pt);
+        let pad_rect = PadRect::canvas(cw, ch);
+        let pad = pad_rect.text();
+
+        // Main panel frame
+        let (x0, x1, top, bottom) = (155.0, 795.0, 105.0, 485.0);
+        let f = Frame { x0, x1, top, bottom, xmin: 0.0, xmax: 8.0, ymin: 0.0, ymax: 500.0, logx: false, logy: false };
+        let black = Stroke::solid(Color::BLACK, 1.15 * c.line_unit());
+        let grid = dotted_grid(&c);
+
+        // Background bars for the 8 categorical bins
+        let heights = [410.0, 290.0, 230.0, 165.0, 320.0, 240.0, 185.0, 130.0];
+        let bin_w = (x1 - x0) / heights.len() as f64;
+        let bar_col = Color::hex("#3F90DA").unwrap();
+        for (i, &val) in heights.iter().enumerate() {
+            let bx0 = x0 + i as f64 * bin_w + 4.0;
+            let bx1 = x0 + (i + 1) as f64 * bin_w - 4.0;
+            let by = f.py(val);
+            c.root_box(bx0, by, bx1, bottom, bar_col, 0.35);
+            c.rect(bx0, by, bx1 - bx0, bottom - by, None, Some(&Stroke::solid(bar_col, 1.2 * c.line_unit())));
+        }
+
+        // Left Y-axis (standard inward ticks)
+        let ydiv = axis::linear(0.0, 500.0, 505);
+        let left_y = VerticalAxis {
+            x: x0,
+            bottom,
+            top,
+            canvas: (cw, ch),
+            side: Side::Left,
+            divisions: &ydiv,
+            log: false,
+            tick_size: 0.024,
+            label_size: 0.032,
+            label_offset: 0.008,
+            font: 42,
+            grid_to: None,
+        };
+        left_y.draw(&mut c, &pad, &black, &grid);
+        left_y.draw_title(&mut c, &pad, "Events / bin", 0.036, 1.45, None);
+
+        // Secondary Top X-axis with outward ticks and top labels
+        let top_xdiv = axis::linear(0.0, 1000.0, 505);
+        HorizontalAxis {
+            y: top,
+            left: x0,
+            right: x1,
+            pad_w: cw,
+            pad_h: ch,
+            divisions: &top_xdiv,
+            tick_size: 0.022,
+            down: true,
+            labels: true,
+            label_size: 0.030,
+            label_offset: 0.008,
+            font: 42,
+            grid_to: None,
+        }
+        .draw_top_labels_with_options(&mut c, &pad, &black, &grid, AxisOptions::new().tick_dir(TickDir::Out));
+        Latex::new("H_{T} [GeV] (secondary top axis)", pix(0.5 * (x0 + x1)), pix(top - 48.0), 0.032, 42, 22)
+            .draw(&mut c, &pad);
+
+        // Secondary colored Right Y-axis (straddling ticks + crimson spine/labels/title)
+        let crimson = Color::hex("#BD1F01").unwrap();
+        let right_ydiv = axis::linear(0.0, 100.0, 505);
+        let right_y = VerticalAxis {
+            x: x1,
+            bottom,
+            top,
+            canvas: (cw, ch),
+            side: Side::Right,
+            divisions: &right_ydiv,
+            log: false,
+            tick_size: 0.022,
+            label_size: 0.030,
+            label_offset: 0.008,
+            font: 42,
+            grid_to: None,
+        };
+        let right_opts = AxisOptions::new().tick_dir(TickDir::Both).color(crimson);
+        right_y.draw_with_options(&mut c, &pad, &black, &grid, right_opts);
+        right_y.draw_title_with_options(&mut c, &pad, "Acceptance #times Eff. [%]", 0.034, 1.35, right_opts);
+
+        // Rotated categorical X-axis (-45 deg) + 2 bracket tiers underneath
+        let cat_labels: Vec<String> = vec![
+            "SR_{0b}^{low}".into(),
+            "SR_{0b}^{high}".into(),
+            "SR_{1b}^{low}".into(),
+            "SR_{1b}^{high}".into(),
+            "CR_{t#bar{t}}".into(),
+            "CR_{W+jets}".into(),
+            "VR_{Z+jets}".into(),
+            "VR_{QCD}".into(),
+        ];
+        let cat = CategoricalAxis::new(x0, x1, bottom, cat_labels)
+            .angle(-45.0)
+            .label_size(0.030)
+            .tick_len(9.0)
+            .show_bin_edges(true)
+            .show_bin_centers(true);
+        cat.draw(&mut c, pad);
+        let bracket_y = bottom + cat.needed_bottom_margin(pad);
+        let tiers = vec![
+            BracketTierSpec::new(
+                "p_{T}^{miss} [GeV]",
+                vec![
+                    (1, 2, "[250, 400]".into()),
+                    (3, 4, "[400, 600]".into()),
+                    (5, 6, "Control".into()),
+                    (7, 8, "Validation".into()),
+                ],
+            ),
+            BracketTierSpec::new(
+                "Region Category",
+                vec![(1, 4, "Signal Regions (SR)".into()), (5, 8, "Background CR / VR".into())],
+            ),
+        ];
+        let end_y = draw_bracket_tiers(&mut c, x0, x1, 8, &tiers, bracket_y, 0.028, pad);
+        assert!(end_y < ch - 8.0, "brackets should stay cleanly inside canvas height (end_y={end_y}, ch={ch})");
+        assert!((end_y - (bracket_y + bracket_tiers_height(&tiers, 0.028, pad))).abs() < 1e-9);
+
+        // 2-column UnifiedLegend with title, section header, Data error-bar, composite ±1σ, hatch, and marker+edge
+        let leg = UnifiedLegend::new(vec![
+            UnifiedLegendEntry::header("Line & Band Conventions"),
+            UnifiedLegendEntry::data("Data (139 fb^{-1})"),
+            UnifiedLegendEntry::new("Expected #pm 1#sigma")
+                .with_fill(Color::hex("#85D1FB").unwrap(), 0.45)
+                .with_band_lines(Color::hex("#0072B2").unwrap(), 1.5, LineStyle::Dotted)
+                .with_line(Color::hex("#0072B2").unwrap(), 2.2, LineStyle::Dashed),
+            UnifiedLegendEntry::new("Total bkg. unc.")
+                .with_fill(Color(0.86, 0.86, 0.86), 0.40)
+                .with_hatch("///", Color(0.25, 0.25, 0.25), 0.90),
+            UnifiedLegendEntry::new("LEP excluded")
+                .with_fill(Color::hex("#FDE0DD").unwrap(), 0.45)
+                .with_hatch("xx", crimson, 0.85),
+            UnifiedLegendEntry::new("Signal m(#tilde{#chi}) = 250 GeV")
+                .with_line(crimson, 2.2, LineStyle::LongDash)
+                .with_marker(21, 0.95, Color::hex("#FFA90E").unwrap())
+                .with_marker_edge(Color::BLACK),
+            UnifiedLegendEntry::fill_entry("SM t#bar{t} + V", bar_col, 0.35),
+        ])
+        .title("Phase 1 Unified Legend (2-col)")
+        .ncol(2)
+        .font_size(0.026)
+        .bg_alpha(0.94);
+
+        let meta = Meta::from_json(&serde_json::json!({"experiment": "cms"}), "x", "y", false);
+        let placed = place_unified_legend(
+            &mut c,
+            &pad,
+            &pad_rect,
+            &f,
+            &meta,
+            top + 20.0,
+            LegendPlacement::TopRight,
+            &leg,
+            14.0,
+            &LegendObstacles::default(),
+        );
+        assert!(placed.is_some());
+
+        // Reversed discrete log colorbar on the far right (0.5 bright yellow at TOP -> 10 dark purple at BOTTOM)
+        let viridis_r: Vec<Color> = zaxis::viridis().into_iter().rev().collect();
+        PaletteAxis {
+            x1: 995.0,
+            x2: 1030.0,
+            bottom,
+            top,
+            canvas: (cw, ch),
+            colors: &viridis_r,
+            ndivz: 10,
+            hmin: 0.5,
+            hmax: 10.0,
+            log: true,
+            label_size: 0.030,
+            label_offset: 0.008,
+            font: 42,
+            tick_size: 0.022,
+            title: "#sigma_{obs} / #sigma_{SUSY} (reversed)",
+            title_size: 0.034,
+            title_offset: 1.45,
+        }
+        .draw_reversed(&mut c, &pad);
+
+        let png = c.to_png(150.0).expect("render showcase PNG");
+        assert!(png.len() > 2000, "unexpectedly small PNG ({} bytes)", png.len());
+        if let Ok(out_path) = std::env::var("HEP_FIG_VERIFY_PNG") {
+            let p = std::path::Path::new(&out_path);
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(p, &png).unwrap();
         }
     }
 }
