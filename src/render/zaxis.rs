@@ -6,7 +6,7 @@
 //! A map is coloured in levels: its scale is cut into `ndivz` equal steps (equal in log10 on a log scale), and each
 //! step takes a colour spread evenly over the palette.
 
-use super::axis::{self, pixel, Side, VerticalAxis};
+use super::axis::{self, pixel, AxisOptions, Divisions, Side, TickDir, VerticalAxis};
 use super::canvas::{Canvas, Color, Stroke};
 use super::latex::{Latex, Pad};
 
@@ -78,6 +78,63 @@ pub fn paint_boxes(c: &mut Canvas, (x1, x2): (f64, f64), (bottom, top): (f64, f6
     }
 }
 
+/// Inverted colour bar boxes: `ndivz` equal boxes from `top` (`z_min`, level `0`) down to `bottom`
+/// (`z_max`, level `ndivz - 1`) between `x1` and `x2`.
+pub fn paint_boxes_reversed(
+    c: &mut Canvas,
+    (x1, x2): (f64, f64),
+    (bottom, top): (f64, f64),
+    colors: &[Color],
+    ndivz: i32,
+) {
+    let step = (bottom - top) / ndivz as f64;
+    for l in 0..ndivz {
+        let colour = colors[level_index(l, ndivz, colors.len())];
+        let y0 = top + l as f64 * step;
+        c.root_box(x1, y0, x2, y0 + step, colour, 1.0);
+    }
+}
+
+/// Optional rendering extensions for [`PaletteAxis`] (preserving 100% backward-compatible struct literals).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PaletteOptions {
+    /// When `true`, map `z_min` to the TOP of the colorbar and `z_max` to the BOTTOM
+    /// (both colour bands and tick marks/labels, e.g. ATLAS `σ_obs / σ_SUSY` inverted scales).
+    pub reversed: bool,
+    /// Tick orientation along the colorbar axis (default [`TickDir::In`]).
+    pub tick_dir: TickDir,
+}
+
+impl PaletteOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reversed(mut self, reversed: bool) -> Self {
+        self.reversed = reversed;
+        self
+    }
+
+    pub fn tick_dir(mut self, dir: TickDir) -> Self {
+        self.tick_dir = dir;
+        self
+    }
+}
+
+/// Reverse a [`Divisions`] along `[0, 1]` so `at = 0` (`z_min`) moves to `1` (top) and `at = 1`
+/// (`z_max`) moves to `0` (bottom), preserving ascending `at` order for `labels.last()` top checks.
+fn reverse_divisions(mut d: Divisions) -> Divisions {
+    for t in &mut d.ticks {
+        t.at = (1.0 - t.at).clamp(0.0, 1.0);
+    }
+    d.ticks.reverse();
+    for l in &mut d.labels {
+        l.at = (1.0 - l.at).clamp(0.0, 1.0);
+    }
+    d.labels.reverse();
+    d
+}
+
 /// A colour bar beside a frame.
 pub struct PaletteAxis<'a> {
     /// The colour boxes' left and right edges and the frame's bottom and top, canvas pixels.
@@ -105,14 +162,34 @@ pub struct PaletteAxis<'a> {
 impl PaletteAxis<'_> {
     /// The boxes, then the axis (labels on the right, ticks to the left), then the title.
     pub fn draw(&self, c: &mut Canvas, pad: &Pad) {
+        self.draw_with_options(c, pad, PaletteOptions::default());
+    }
+
+    /// Draw an inverted colorbar (`z_min` at TOP, `z_max` at BOTTOM).
+    pub fn draw_reversed(&self, c: &mut Canvas, pad: &Pad) {
+        self.draw_with_options(c, pad, PaletteOptions::default().reversed(true));
+    }
+
+    /// Convenience wrapper selecting standard (`reversed = false`) or inverted (`reversed = true`) colorbar.
+    pub fn draw_with_reversed(&self, c: &mut Canvas, pad: &Pad, reversed: bool) {
+        self.draw_with_options(c, pad, PaletteOptions::default().reversed(reversed));
+    }
+
+    /// Draw the colour bar with [`PaletteOptions`] (optional reversed direction and tick orientation).
+    pub fn draw_with_options(&self, c: &mut Canvas, pad: &Pad, opts: PaletteOptions) {
         let Some((lo, hi)) = scale(self.hmin, self.hmax, self.log) else { return };
         if self.colors.is_empty() || self.ndivz < 1 {
             return;
         }
-        paint_boxes(c, (self.x1, self.x2), (self.bottom, self.top), self.colors, self.ndivz);
+        if opts.reversed {
+            paint_boxes_reversed(c, (self.x1, self.x2), (self.bottom, self.top), self.colors, self.ndivz);
+        } else {
+            paint_boxes(c, (self.x1, self.x2), (self.bottom, self.top), self.colors, self.ndivz);
+        }
         let (w, h) = self.canvas;
-        let divisions =
+        let raw_divisions =
             if self.log { axis::log(lo, hi, 10, (self.bottom - self.top) / h) } else { axis::linear(lo, hi, 510) };
+        let divisions = if opts.reversed { reverse_divisions(raw_divisions) } else { raw_divisions };
         let line = Stroke::solid(Color::BLACK, c.line_unit());
         VerticalAxis {
             x: self.x2,
@@ -128,7 +205,7 @@ impl PaletteAxis<'_> {
             font: self.font,
             grid_to: None,
         }
-        .draw(c, pad, &line, &line);
+        .draw_with_options(c, pad, &line, &line, AxisOptions::default().tick_dir(opts.tick_dir));
         if !self.log && divisions.exponent != 0 {
             let exp_txt = axis::exponent_text(divisions.exponent);
             let exp_size = self.label_size * 0.92;
@@ -224,5 +301,55 @@ mod tests {
         .draw(&mut c_neg, &pad);
         let svg_neg = c_neg.svg();
         assert!(svg_neg.contains(">×<") && svg_neg.contains(">10<") && svg_neg.contains(">−<") && svg_neg.contains(">3<"), "{svg_neg}");
+    }
+
+    #[test]
+    fn reversed_palette_axis_flips_boxes_and_ticks() {
+        let colors: Vec<Color> = viridis().into_iter().rev().collect();
+        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let pal = PaletteAxis {
+            x1: 780.0,
+            x2: 808.0,
+            bottom: 600.0,
+            top: 80.0,
+            canvas: (900.0, 700.0),
+            colors: &colors,
+            ndivz: 10,
+            hmin: 0.5,
+            hmax: 10.0,
+            log: true,
+            label_size: 0.034,
+            label_offset: 0.008,
+            font: 42,
+            tick_size: 0.024,
+            title: "#sigma_{obs} / #sigma_{SUSY}",
+            title_size: 0.038,
+            title_offset: 1.5,
+        };
+
+        // Default draw() and draw_with_options(default) must be byte-identical
+        let mut c_std = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        let mut c_opt = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        pal.draw(&mut c_std, &pad);
+        pal.draw_with_options(&mut c_opt, &pad, PaletteOptions::default());
+        assert_eq!(c_std.svg(), c_opt.svg());
+
+        // Reversed draw places low value ("1") nearer top than high value ("10")
+        let mut c_rev = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        pal.draw_reversed(&mut c_rev, &pad);
+        let svg_std = c_std.svg();
+        let svg_rev = c_rev.svg();
+
+        let text_y = |svg: &str, needle: &str| -> f64 {
+            let ln = svg.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("missing {needle}"));
+            ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap()
+        };
+        // Normal: 1 is below 10 (larger y); Reversed: 1 is above 10 (smaller y)
+        assert!(text_y(&svg_std, ">1</text>") > text_y(&svg_std, ">10</text>"));
+        assert!(text_y(&svg_rev, ">1</text>") < text_y(&svg_rev, ">10</text>"));
+
+        // First painted rect in reversed mode sits at y=top (80.0) with level 0's colour
+        let first_rect = svg_rev.lines().find(|l| l.contains("<rect ") && l.contains("x=\"780.0000\"")).unwrap();
+        assert!(first_rect.contains("y=\"80.0000\""), "expected level-0 box at top y=80: {first_rect}");
     }
 }
