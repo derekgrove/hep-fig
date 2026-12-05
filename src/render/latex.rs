@@ -1068,14 +1068,27 @@ impl Typesetter<'_> {
         let mut width = 0.0f64;
         if let Some(s) = sup {
             let s = self.list(s, &small);
-            let height = if base.is_some() { over } else { 1.5 * s.over };
-            let y = -(0.6 * height + s.under);
+            // Inside nested scripts (e.g. `m_{#tilde{#chi}^{0}_{1}}`), anchor the inner superscript
+            // against the accented glyph's body rather than the padded accent box so `0` hugs `χ`
+            // instead of floating detached above `~`.
+            let height = if st.depth > 0 && matches!(base, Some(Node::Accent(_, _))) {
+                (over - self.em(st) / 3.0).max(0.5 * over)
+            } else if base.is_some() {
+                over
+            } else {
+                1.5 * s.over
+            };
+            let s_under = if st.depth > 0 && s.under <= 1.0 { 0.0 } else { s.under };
+            let y = -(0.6 * height + s_under);
             width = width.max(s.width);
             b.put(s, x, y);
         }
         if let Some(s) = sub {
             let s = self.list(s, &small);
-            let y = under + 0.6 * s.over;
+            // Cap effective subscript ascent so nested subscripts carrying accents + superscripts
+            // (like `m_{#tilde{#chi}^{0}_{1}}`) stay tightly anchored to the base baseline.
+            let eff_over = s.over.min(0.78 * self.em(&small));
+            let y = under + 0.6 * eff_over;
             width = width.max(s.width);
             b.put(s, x, y);
         }
@@ -1104,9 +1117,22 @@ impl Typesetter<'_> {
                 let face = if st.font == Font::Symbol { Face::Serif } else { st.font.face() };
                 let px = self.pad.px(st.size);
                 let (tw, _, below) = ink("~", face, px);
-                // the glyph floats above its baseline: put its ink bottom just above the argument
-                let bottom = if below > 0.0 { -below } else { fonts::extent("~", face, px).descent };
-                let y = top - 0.05 * em + bottom;
+                // Measure unrounded ink bounds so small script sizes don't accumulate whole-pixel
+                // floor/ceil drift that detaches `~` above glyphs like `χ`.
+                let bottom = if below > 0.0 {
+                    -below
+                } else {
+                    fonts::extent("~", face, 1000.0).descent * (px / 1000.0)
+                };
+                let (arg_top, gap) = match b.pieces.as_slice() {
+                    [Piece::Text { text, face: pface, px: ppx, y: py, .. }] if py.abs() < 1e-9 => {
+                        let asc = fonts::extent(text, *pface, 1000.0).ascent * (*ppx / 1000.0);
+                        let g = if *pface == Face::Symbol { 0.02 * em } else { 0.06 * em };
+                        (-asc, g)
+                    }
+                    _ => (top, 0.05 * em),
+                };
+                let y = arg_top - gap + bottom;
                 let x = mid - 0.5 * tw;
                 b.pieces.push(Piece::Text { x, y, text: "~".into(), face, px, color: c, turned: false });
             }
@@ -1346,6 +1372,52 @@ mod tests {
         // Outlined SVG succeeds cleanly with non-zero paths
         let outlined = c.to_svg_outlined().unwrap();
         assert!(outlined.matches("<path").count() >= 5, "expected paths for m, chi, ~, 0, 1, <, 0");
+    }
+
+    #[test]
+    fn nested_accent_in_subscript_stays_tight_at_0_and_45_deg() {
+        let pad = Pad { height: 600.0, ttf_height: 600.0 };
+        let b = Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 0.0, 0.0, 0.027, 42, 22).block(&pad);
+        let find = |s: &str| {
+            b.pieces
+                .iter()
+                .find_map(|p| match p {
+                    Piece::Text { text, x, y, px, .. } if text == s => Some((*x, *y, *px)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing piece {s:?} in {:?}", b.pieces))
+        };
+        let (_, ym, px_m) = find("m");
+        let (x_chi, y_chi, px_chi) = find("χ");
+        let (x_tilde, y_tilde, px_tilde) = find("~");
+        let (_, y_zero, _) = find("0");
+        // Subscript χ should sit tightly near m's baseline (not dropped > 0.55 * px_m below m)
+        assert!(
+            y_chi - ym > 0.15 * px_m && y_chi - ym < 0.50 * px_m,
+            "χ baseline drop ({:.2}) should stay compact relative to m ({px_m:.1})",
+            y_chi - ym
+        );
+        // `~` ink bottom sits right above `χ` ink top (gap < 0.22 * px_chi, never detached)
+        let chi_top = y_chi - 0.463 * px_chi;
+        let tilde_bot = y_tilde - 0.268 * px_tilde;
+        let gap = chi_top - tilde_bot;
+        assert!(
+            gap > 0.0 && gap < 0.22 * px_chi,
+            "tilde-to-chi gap ({gap:.2}) should be tight and non-overlapping (px_chi={px_chi:.1})"
+        );
+        // `~` centered horizontally over `χ` and `0` baseline stays below `χ` top (hugging `χ` shoulder)
+        assert!((x_tilde - x_chi).abs() < 0.4 * px_chi, "tilde x ({x_tilde}) drifted from chi x ({x_chi})");
+        assert!(y_zero > chi_top - 0.05 * px_chi, "superscript 0 baseline ({y_zero:.2}) floated above chi top ({chi_top:.2})");
+
+        // Both angle=0 and angle=45 emit identical local glyph offsets inside the formula block
+        let mut c0 = Canvas::new(300.0, 200.0, 0.5);
+        let mut c45 = Canvas::new(300.0, 200.0, 0.5);
+        Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 150.0, 100.0, 0.027, 42, 22).angle(0.0).draw(&mut c0, &pad);
+        Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 150.0, 100.0, 0.027, 42, 22).angle(45.0).draw(&mut c45, &pad);
+        let svg45 = c45.svg();
+        assert_eq!(svg45.matches("<g transform=\"rotate(-45.0000 150.0000 100.0000)\">").count(), 1);
+        assert!(c0.to_svg_outlined().unwrap().matches("<path").count() >= 5);
+        assert!(c45.to_svg_outlined().unwrap().matches("<path").count() >= 5);
     }
 
     #[test]

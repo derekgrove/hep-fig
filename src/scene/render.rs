@@ -754,6 +754,8 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                 hatch_color,
                 hatch_alpha,
                 edge_color,
+                edge_style,
+                edge_width,
                 center_x,
                 center_y,
                 center_style,
@@ -773,6 +775,11 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                     let hc = hatch_color.unwrap_or_else(|| default_hatch_color(*color));
                     e = e.with_hatch(h, hc, *hatch_alpha);
                 }
+                if let Some(ec) = edge_color {
+                    if !edge_style.is_none() && *edge_width > 0.0 && legend_band_lines.is_none() {
+                        e = e.with_fill_edge(*ec, (*edge_width).clamp(0.9, 2.4));
+                    }
+                }
                 if let Some((bc, bw, bs)) = legend_band_lines {
                     e = e.with_band_lines(*bc, *bw, *bs);
                 }
@@ -787,7 +794,7 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                     other_entries.push(UnifiedLegendEntry::line_entry(lbl, *color, (*width).clamp(1.2, 3.0), *style));
                 }
             }
-            LayerKind::Bars { label, color, pos_color, alpha, hatch, .. } => {
+            LayerKind::Bars { label, color, pos_color, alpha, hatch, edge_color, .. } => {
                 if label.is_empty() {
                     continue;
                 }
@@ -795,6 +802,9 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                 let mut e = UnifiedLegendEntry::fill_entry(label, col, *alpha);
                 if let Some(ref h) = hatch {
                     e = e.with_hatch(h, col, 0.80);
+                }
+                if let Some(ec) = edge_color {
+                    e = e.with_fill_edge(*ec, 1.2);
                 }
                 other_entries.push(e);
             }
@@ -809,13 +819,19 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                 }
                 other_entries.push(e);
             }
-            LayerKind::VSpan { label, color, alpha, hatch, .. } | LayerKind::HSpan { label, color, alpha, hatch, .. } => {
+            LayerKind::VSpan { label, color, alpha, hatch, edge_color, edge_style, .. }
+            | LayerKind::HSpan { label, color, alpha, hatch, edge_color, edge_style, .. } => {
                 if label.is_empty() {
                     continue;
                 }
                 let mut e = UnifiedLegendEntry::fill_entry(label, *color, *alpha);
                 if let Some(ref h) = hatch {
                     e = e.with_hatch(h, default_hatch_color(*color), 0.80);
+                }
+                if let Some(ec) = edge_color {
+                    if !edge_style.is_none() {
+                        e = e.with_fill_edge(*ec, 1.2);
+                    }
                 }
                 other_entries.push(e);
             }
@@ -1410,34 +1426,63 @@ fn draw_multiline_box(
     if lines.len() == 1 {
         let line = lines[0];
         let sz = Latex::new(line, 0.0, 0.0, size, font, align).size(pad);
-        if (bg.is_some() || border.is_some()) && angle.abs() < 1e-3 {
-            let pad_x = 7.0;
-            let pad_y = 4.5;
-            let x0 = match align / 10 {
-                1 => px,
-                3 => px - sz.width,
-                _ => px - 0.5 * sz.width,
-            };
-            let y0 = match align % 10 {
-                1 => py - sz.height(),
-                3 => py,
-                _ => py - 0.5 * sz.height(),
-            };
+        if bg.is_some() || border.is_some() {
             let stroke = border.map(|bc| Stroke::solid(bc, 1.0 * c.line_unit()));
             let (fill_c, fill_a) = match bg {
                 Some((col, a)) => (Some(col), a),
                 None => (None, 0.0),
             };
-            c.rounded_rect(
-                x0 - pad_x,
-                y0 - pad_y,
-                sz.width + 2.0 * pad_x,
-                sz.height() + 2.0 * pad_y,
-                rx,
-                fill_c,
-                fill_a,
-                stroke.as_ref(),
-            );
+            if angle.abs() > 1e-6 {
+                let (ax, ay) = (pix(px).round(), pix(py).round());
+                let dx = match align / 10 {
+                    2 => -(0.5 * sz.width).floor(),
+                    3 => -sz.width,
+                    _ => 0.0,
+                };
+                let dy = match align % 10 {
+                    0 => -sz.under,
+                    2 => 0.5 * (sz.over - sz.under) + 1.0,
+                    3 => sz.over,
+                    _ => 0.0,
+                };
+                let pad_x = 5.0;
+                let pad_y = 2.5;
+                c.begin_rotate(angle, ax, ay);
+                c.rounded_rect(
+                    ax + dx - pad_x,
+                    ay + dy - sz.over - pad_y,
+                    sz.width + 2.0 * pad_x,
+                    sz.height() + 2.0 * pad_y,
+                    rx.min(4.0),
+                    fill_c,
+                    fill_a,
+                    stroke.as_ref(),
+                );
+                c.end_group();
+            } else {
+                let pad_x = 7.0;
+                let pad_y = 4.5;
+                let x0 = match align / 10 {
+                    1 => px,
+                    3 => px - sz.width,
+                    _ => px - 0.5 * sz.width,
+                };
+                let y0 = match align % 10 {
+                    1 => py - sz.height(),
+                    3 => py,
+                    _ => py - 0.5 * sz.height(),
+                };
+                c.rounded_rect(
+                    x0 - pad_x,
+                    y0 - pad_y,
+                    sz.width + 2.0 * pad_x,
+                    sz.height() + 2.0 * pad_y,
+                    rx,
+                    fill_c,
+                    fill_a,
+                    stroke.as_ref(),
+                );
+            }
         }
         let mut ltx = Latex::new(line, pix(px), pix(py), size, font, align).color(color);
         if angle.abs() > 1e-6 {
@@ -1678,13 +1723,73 @@ fn render_panel(
                             }
                         }
                         if let Some(ref txt) = text {
-                            let cx = 0.5 * (px0 + px1);
+                            let strip_w = px1 - px0;
                             let cy = 0.5 * (f.top + f.bottom);
-                            let mut ltx = Latex::new(txt, pix(cx), pix(cy), *text_size, font, 22).color(*text_color);
-                            if text_angle.abs() > 1e-6 {
-                                ltx = ltx.angle(*text_angle);
+                            let tsz = Latex::new(txt, 0.0, 0.0, *text_size, font, 22).size(&pad);
+                            let text_h = tsz.height().max(*text_size * pad.height);
+                            if strip_w < text_h + 4.0 {
+                                // Narrow vertical strip: place label just to the right of `x1 + 4.0`
+                                // with a subtle white pill so it never clips or collides with the left spine.
+                                if text_angle.abs() < 1e-6 {
+                                    let (tx, al) = if px1 + 4.0 + tsz.width + 10.0 <= f.x1 {
+                                        (px1 + 4.0, 12)
+                                    } else {
+                                        ((px0 - 4.0).max(f.x0 + tsz.width + 4.0), 32)
+                                    };
+                                    draw_multiline_box(
+                                        c,
+                                        &pad,
+                                        txt,
+                                        tx,
+                                        cy,
+                                        *text_size,
+                                        font,
+                                        al,
+                                        *text_color,
+                                        0.0,
+                                        Some((Color::WHITE, 0.78)),
+                                        None,
+                                        3.0,
+                                    );
+                                    let bx0 = if al == 12 { tx } else { tx - tsz.width };
+                                    obstacles.push_rect(bx0, cy - 0.5 * text_h, bx0 + tsz.width, cy + 0.5 * text_h, 0.8);
+                                } else {
+                                    let rad = text_angle.to_radians();
+                                    let (ca, sa) = (rad.cos().abs(), rad.sin().abs());
+                                    let hx = 0.5 * (tsz.width * ca + text_h * sa);
+                                    let hy = 0.5 * (tsz.width * sa + text_h * ca);
+                                    let pill_pad = 2.5;
+                                    let cand_cx = px1 + 4.0 + hx + pill_pad;
+                                    let cx = if cand_cx + hx + pill_pad <= f.x1 - 2.0 {
+                                        cand_cx
+                                    } else {
+                                        (px0 - 4.0 - hx - pill_pad).max(f.x0 + hx + pill_pad + 2.0)
+                                    };
+                                    draw_multiline_box(
+                                        c,
+                                        &pad,
+                                        txt,
+                                        cx,
+                                        cy,
+                                        *text_size,
+                                        font,
+                                        22,
+                                        *text_color,
+                                        *text_angle,
+                                        Some((Color::WHITE, 0.78)),
+                                        None,
+                                        3.0,
+                                    );
+                                    obstacles.push_rect(cx - hx - 3.0, cy - hy - 3.0, cx + hx + 3.0, cy + hy + 3.0, 0.8);
+                                }
+                            } else {
+                                let cx = 0.5 * (px0 + px1);
+                                let mut ltx = Latex::new(txt, pix(cx), pix(cy), *text_size, font, 22).color(*text_color);
+                                if text_angle.abs() > 1e-6 {
+                                    ltx = ltx.angle(*text_angle);
+                                }
+                                ltx.draw(c, &pad);
                             }
-                            ltx.draw(c, &pad);
                         }
                         obstacles.push_rect(px0, f.top, px1, f.bottom, 0.5);
                     }
@@ -2276,11 +2381,23 @@ fn render_panel(
                                 if let Some((lx, ly, ang)) =
                                     contour_label_placement(poly, (f.xmin, f.xmax), (f.ymin, f.ymax))
                                 {
-                                    let px = map_x(lx, &f);
-                                    let py = map_y(ly, &f);
+                                    let raw_px = map_x(lx, &f);
+                                    let raw_py = map_y(ly, &f);
                                     let txt = format_num(lvl, label_fmt);
                                     let lsz = 0.024;
                                     let tsz = Latex::new(&txt, 0.0, 0.0, lsz, font, 22).size(&pad);
+                                    let pw = tsz.width + 7.0;
+                                    let ph = tsz.height() + 4.0;
+                                    let rad = ang.to_radians();
+                                    let (ca, sa) = (rad.cos().abs(), rad.sin().abs());
+                                    let eff_pw = pw * ca + ph * sa;
+                                    let eff_ph = pw * sa + ph * ca;
+                                    let x_lo = f.x0 + 0.5 * eff_pw + 4.0;
+                                    let x_hi = f.x1 - 0.5 * eff_pw - 4.0;
+                                    let y_lo = f.top + 0.5 * eff_ph + 4.0;
+                                    let y_hi = f.bottom - 0.5 * eff_ph - 4.0;
+                                    let px = if x_lo <= x_hi { raw_px.clamp(x_lo, x_hi) } else { 0.5 * (f.x0 + f.x1) };
+                                    let py = if y_lo <= y_hi { raw_py.clamp(y_lo, y_hi) } else { 0.5 * (f.top + f.bottom) };
                                     // Draw a contrast-aware rotated pill behind inline contour labels for readability.
                                     let (pill_col, pill_alpha) = if luminance(*color) > 0.65 {
                                         (Color(0.10, 0.12, 0.16), 0.78)
@@ -2289,10 +2406,10 @@ fn render_panel(
                                     };
                                     c.begin_rotate(ang, pix(px), pix(py));
                                     c.rounded_rect(
-                                        pix(px) - 0.5 * tsz.width - 3.5,
-                                        pix(py) - 0.5 * tsz.height() - 2.0,
-                                        tsz.width + 7.0,
-                                        tsz.height() + 4.0,
+                                        pix(px) - 0.5 * pw,
+                                        pix(py) - 0.5 * ph,
+                                        pw,
+                                        ph,
                                         3.0,
                                         Some(pill_col),
                                         pill_alpha,
@@ -2819,10 +2936,23 @@ fn render_panel(
                 TickDir::Out => 9.0,
                 TickDir::Both => 4.5,
             };
-            // Exact pixel offset so colorbar title never drifts on wide 1200px grids!
-            let desired_dx = 54.0 + tick_clear;
+            // Exact pixel offset so colorbar title never drifts on wide 1200px grids or crowds wide discrete ticks!
+            let discrete_max_w = cb
+                .z_levels
+                .as_deref()
+                .filter(|zl| zl.len() >= 2)
+                .map(|zl| {
+                    zl.iter()
+                        .map(|&v| {
+                            let s = axis::format_g(v, 5);
+                            Latex::new(&s, 0.0, 0.0, label_sz, font, 12).size(&pad).width
+                        })
+                        .fold(0.0f64, f64::max)
+                })
+                .unwrap_or(0.0);
+            let desired_dx = (discrete_max_w + 24.0).max(54.0) + tick_clear;
             let title_offset = desired_dx / (1.6 * title_sz * c.width().max(1.0));
-            PaletteAxis {
+            let pal = PaletteAxis {
                 x1: cx1,
                 x2: cx2,
                 bottom: f.bottom,
@@ -2840,8 +2970,17 @@ fn render_panel(
                 title: &cb.title,
                 title_size: title_sz,
                 title_offset,
+            };
+            let popts = PaletteOptions::new().reversed(cb.reversed).tick_dir(cb.tick_dir);
+            if let Some(ref zl) = cb.z_levels {
+                if zl.len() >= 2 {
+                    pal.draw_discrete_levels(c, &pad, zl, popts);
+                } else {
+                    pal.draw_with_options(c, &pad, popts);
+                }
+            } else {
+                pal.draw_with_options(c, &pad, popts);
             }
-            .draw_with_options(c, &pad, PaletteOptions::new().reversed(cb.reversed).tick_dir(cb.tick_dir));
         }
     }
 
@@ -2897,7 +3036,7 @@ fn render_panel(
         .and_then(|l| l.entries.clone())
         .unwrap_or_else(|| auto_entries.clone());
 
-    // Draw panel-interior legend unless disabled or delegated to sidebar.
+    // Draw panel-interior legend AFTER all layers (including vlines/hlines/dividers) unless disabled or delegated to sidebar.
     let explicit_panel_legend = panel.legend.is_some();
     let skip_for_sidebar = sidebar_claims_legend && !explicit_panel_legend;
     if !skip_for_sidebar && !final_entries.is_empty() {
@@ -2921,6 +3060,120 @@ fn render_panel(
             if let Some(t) = lspec.title {
                 leg = leg.title(t);
             }
+
+            // Avoid colliding with measured inside-frame experiment headers (e.g. ATLAS + 139 fb^{-1})
+            // by tightening column/swatch gaps and smoothly scaling font_size (down to 0.72x).
+            let h_size = if pl.is_inset { 0.036 } else { 0.042 };
+            let header_box = crate::plots::compute_header_box_measured(&f, &pad, &panel_meta, header_bot, h_size);
+            let mut eff_inset = 14.0f64;
+            let max_w_budget: Option<f64> = match (lspec.placement, header_box) {
+                (LegendPlacement::TopRight | LegendPlacement::Auto, Some((_, _, hx1, _)))
+                    if !panel_meta.theme.label_loc.is_inside_right() =>
+                {
+                    let avail = (f.x1 - 10.0) - (hx1 + 6.0);
+                    (avail > 110.0).then_some(avail)
+                }
+                (LegendPlacement::TopLeft | LegendPlacement::Auto, Some((hx0, _, _, _)))
+                    if panel_meta.theme.label_loc.is_inside_right() =>
+                {
+                    let avail = (hx0 - 6.0) - (f.x0 + 10.0);
+                    (avail > 110.0).then_some(avail)
+                }
+                (
+                    LegendPlacement::TopRight
+                    | LegendPlacement::TopLeft
+                    | LegendPlacement::BottomRight
+                    | LegendPlacement::BottomLeft
+                    | LegendPlacement::TopCenter
+                    | LegendPlacement::BottomCenter
+                    | LegendPlacement::Auto,
+                    _,
+                ) => Some((fw - 20.0).max(120.0)),
+                _ => None,
+            };
+            if let Some(budget) = max_w_budget {
+                if leg.measure(pad).0 > budget {
+                    eff_inset = 10.0;
+                    if leg.ncol > 1 {
+                        leg.col_gap = 11.0;
+                    }
+                    leg.swatch_w = leg.swatch_w.min(22.0);
+                    leg.swatch_gap = leg.swatch_gap.min(6.0);
+                    let mut cur_w = leg.measure(pad).0;
+                    if cur_w > budget {
+                        let min_fsz = (fsz * 0.72).max(0.017);
+                        for step in 1..=14 {
+                            let frac = 1.0 - (step as f64 / 14.0) * (1.0 - min_fsz / fsz);
+                            leg.font_size = (fsz * frac).max(min_fsz);
+                            if step >= 8 && leg.ncol > 1 {
+                                leg.col_gap = 8.0;
+                            }
+                            cur_w = leg.measure(pad).0;
+                            if cur_w <= budget {
+                                break;
+                            }
+                        }
+                    }
+                    if cur_w > budget && cur_w <= budget + 3.0 {
+                        eff_inset = 8.0;
+                    }
+                }
+            }
+
+            // When a frameless legend has no explicit alpha on a non-heatmap plot and a vertical/horizontal
+            // divider (vline/hline) passes behind it, give the legend a clean opaque white backing so
+            // dividers never strike across legend entries.
+            if !frame && lspec.alpha.is_none() && alpha == 0.0 && !has_heatmap {
+                let (lw, lh) = leg.measure(pad);
+                let has_inside_left = header_box.is_some() && !panel_meta.theme.label_loc.is_inside_right();
+                let has_inside_right = header_box.is_some() && panel_meta.theme.label_loc.is_inside_right();
+                let top_left_y = if has_inside_left { header_bot + 6.0 } else { f.top + 16.0 };
+                let top_right_y = if has_inside_right { header_bot + 6.0 } else { f.top + 16.0 };
+                let bot_y = (f.bottom - eff_inset - lh).max(f.top + 16.0);
+                let center_x = 0.5 * (f.x0 + f.x1) - 0.5 * lw;
+                let est_rect = match lspec.placement {
+                    LegendPlacement::TopRight | LegendPlacement::Auto | LegendPlacement::None => {
+                        Some((f.x1 - eff_inset - lw, top_right_y, f.x1 - eff_inset, top_right_y + lh))
+                    }
+                    LegendPlacement::TopLeft => Some((f.x0 + eff_inset, top_left_y, f.x0 + eff_inset + lw, top_left_y + lh)),
+                    LegendPlacement::BottomRight => Some((f.x1 - eff_inset - lw, bot_y, f.x1 - eff_inset, bot_y + lh)),
+                    LegendPlacement::BottomLeft => Some((f.x0 + eff_inset, bot_y, f.x0 + eff_inset + lw, bot_y + lh)),
+                    LegendPlacement::TopCenter => Some((center_x, f.top + 16.0, center_x + lw, f.top + 16.0 + lh)),
+                    LegendPlacement::BottomCenter => Some((center_x, bot_y, center_x + lw, bot_y + lh)),
+                    LegendPlacement::Anchor(fx, fy) => {
+                        let ax = f.x0 + fx * fw;
+                        let ay = f.bottom - fy * fh;
+                        Some((ax, ay, ax + lw, ay + lh))
+                    }
+                    LegendPlacement::OutsideRight => None,
+                };
+                if let Some((lx0, ly0, lx1, ly1)) = est_rect {
+                    let divider_crosses = panel.layers.iter().any(|l| match &l.kind {
+                        LayerKind::VLine { x, style, width, .. }
+                            if !style.is_none() && *width > 0.0 && x.is_finite() && (!f.logx || *x > 0.0) =>
+                        {
+                            let px = map_x(*x, &f);
+                            px >= lx0 - 2.0 && px <= lx1 + 2.0
+                        }
+                        LayerKind::HLine { y, style, width, axis, .. }
+                            if !style.is_none() && *width > 0.0 && y.is_finite() =>
+                        {
+                            let af = frame_for(*axis);
+                            if af.logy && *y <= 0.0 {
+                                false
+                            } else {
+                                let py = map_y(*y, af);
+                                py >= ly0 - 2.0 && py <= ly1 + 2.0
+                            }
+                        }
+                        _ => false,
+                    });
+                    if divider_crosses {
+                        leg = leg.bg_color(Color::WHITE).bg_alpha(0.92);
+                    }
+                }
+            }
+
             place_unified_legend(
                 c,
                 &pad,
@@ -2930,7 +3183,7 @@ fn render_panel(
                 header_bot,
                 lspec.placement,
                 &leg,
-                14.0,
+                eff_inset,
                 &obstacles,
             );
         }
@@ -3285,13 +3538,24 @@ fn draw_panel_axes(
         let y_opts = AxisOptions::new()
             .tick_dir(panel.y_axis.tick_dir)
             .with_color(panel.y_axis.color);
+        // On tightly stacked shared-x lower pads (`seam_above`), drop a top-most y-tick label
+        // sitting right on `f.top` (within 3 px of the seam) so it doesn't collide with the pad above.
+        let mut ydiv_filtered: Option<Divisions> = None;
+        if pl.seam_above && ydiv.labels.len() >= 3 {
+            let mut d = ydiv.clone();
+            d.labels.retain(|l| (f.bottom - l.at * fh) > f.top + 3.0);
+            if d.labels.len() >= 2 {
+                ydiv_filtered = Some(d);
+            }
+        }
+        let ydiv_draw = ydiv_filtered.as_ref().unwrap_or(ydiv);
         let va = VerticalAxis {
             x: f.x0,
             bottom: f.bottom,
             top: f.top,
             canvas: (ref_dim, ref_dim),
             side: Side::Left,
-            divisions: ydiv,
+            divisions: ydiv_draw,
             log: f.logy,
             tick_size: y_tick_frac,
             label_size: y_label_size,
@@ -3574,5 +3838,243 @@ fn render_figure_chrome(c: &mut Canvas, spec: &FigureSpec, layout: &SolvedLayout
         Latex::new(fn_txt, pix(fx), pix(fy), 0.025, font, 11)
             .color(Color(0.32, 0.32, 0.32))
             .draw(c, &pad);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discrete_reversed_z_levels_colorbar_places_exact_labels() {
+        let spec = FigureSpec::from_json(
+            r##"{
+                "experiment": "atlas",
+                "panels": [{
+                    "x_axis": {"range": [90, 160]},
+                    "y_axis": {"range": [10, 180]},
+                    "colorbar": {
+                        "show": true,
+                        "palette": "viridis_r",
+                        "z_levels": [0.5, 0.75, 1.0, 1.5, 2.0, 10.0],
+                        "reversed": true,
+                        "title": "#sigma_{obs} / #sigma_{SUSY}"
+                    },
+                    "layers": [
+                        {
+                            "kind": "heatmap",
+                            "x_edges": [90, 125, 160],
+                            "y_edges": [10, 95, 180],
+                            "values": [[0.6, 1.2], [1.8, 5.0]]
+                        },
+                        {
+                            "kind": "band",
+                            "label": "ATLAS JHEP 05 (2024) 150",
+                            "polygons": [[[90, 70], [160, 70], [160, 160], [90, 90]]],
+                            "color": "#D3D3D3",
+                            "alpha": 0.9,
+                            "edge_color": "#FF9900",
+                            "edge_width": 2.0
+                        }
+                    ]
+                }]
+            }"##,
+        )
+        .unwrap();
+        let canvas = draw(&spec).unwrap();
+        let svg = canvas.svg();
+        for lbl in [">0.5</text>", ">0.75</text>", ">1</text>", ">1.5</text>", ">2</text>", ">10</text>"] {
+            assert!(svg.contains(lbl), "missing discrete colorbar boundary label {lbl}");
+        }
+        // Reversed: 0.5 sits above 10 (smaller y)
+        let y_of = |needle: &str| -> f64 {
+            let ln = svg.lines().find(|l| l.contains(needle)).unwrap();
+            ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap()
+        };
+        assert!(y_of(">0.5</text>") < y_of(">10</text>"));
+        // Band edge_color must appear as fill_edge stroke on the legend swatch
+        assert!(svg.contains("stroke=\"#ff9900\""), "expected orange fill_edge on band legend swatch");
+    }
+
+    #[test]
+    fn narrow_vspan_places_label_right_of_strip_with_white_pill() {
+        let spec = FigureSpec::from_json(
+            r##"{
+                "experiment": "none",
+                "width": 800,
+                "height": 600,
+                "panels": [{
+                    "x_axis": {"range": [80, 1050]},
+                    "y_axis": {"range": [0, 200]},
+                    "layers": [
+                        {
+                            "kind": "vspan",
+                            "x0": 80,
+                            "x1": 103.5,
+                            "color": "#D8DDE3",
+                            "alpha": 0.6,
+                            "text": "LEP2"
+                        },
+                        {"kind": "curve", "x": [100, 500], "y": [50, 150]}
+                    ]
+                }]
+            }"##,
+        )
+        .unwrap();
+        let lay = solve_layout(&spec);
+        let f = &lay.panels[0].frame;
+        let strip_x1 = f.x0 + ((103.5 - 80.0) / (1050.0 - 80.0)) * (f.x1 - f.x0);
+        let svg = draw(&spec).unwrap().svg();
+        // Translucent white pill drawn for narrow vspan label
+        assert!(svg.contains("fill-opacity=\"0.7800\""), "expected white pill bg_alpha=0.78 for narrow vspan");
+        // Rotated group for LEP2 sits to the right of strip_x1 + 4.0
+        let grp = svg
+            .lines()
+            .find(|l| l.contains("rotate(-90.0000 "))
+            .expect("expected 90-deg rotated LEP2 label");
+        let parts: Vec<&str> = grp.split("rotate(-90.0000 ").nth(1).unwrap().split(')').next().unwrap().split_whitespace().collect();
+        let cx: f64 = parts[0].parse().unwrap();
+        assert!(cx > strip_x1 + 4.0, "narrow vspan label center ({cx:.1}) must sit right of strip x1+4 ({:.1})", strip_x1 + 4.0);
+    }
+
+    #[test]
+    fn atlas_multicolumn_legend_avoids_header_and_masks_vlines() {
+        let spec = FigureSpec::from_json(
+            r##"{
+                "experiment": "atlas",
+                "status": "",
+                "lumi_label": "#sqrt{s} = 13 TeV, 139 fb^{-1}",
+                "extra_lines": ["SR-SF-0J"],
+                "width": 860,
+                "height": 720,
+                "layout": {"kind": "stack_v", "heights": [3.0, 1.0], "shared_x": true},
+                "panels": [
+                    {
+                        "y_axis": {"title": "Events", "range": [0.2, 1e5], "log": true},
+                        "legend": {"pos": "top-right", "ncol": 2},
+                        "layers": [
+                            {
+                                "kind": "hist_stack",
+                                "edges": [100, 150, 200, 250, 280],
+                                "series": [
+                                    {"label": "WW", "values": [20, 15, 10, 5]},
+                                    {"label": "WZ", "values": [10, 8, 6, 3]},
+                                    {"label": "ZZ", "values": [5, 4, 3, 2]}
+                                ]
+                            },
+                            {"kind": "hist", "edges": [100, 150, 200, 250, 280], "values": [5, 4, 3, 2], "label": "m(#tilde{#chi}^{#pm}_{1}, #tilde{#chi}^{0}_{1})=(300,50) GeV"},
+                            {"kind": "hist", "edges": [100, 150, 200, 250, 280], "values": [3, 3, 2, 1], "label": "m(#tilde{#chi}^{#pm}_{1}, #tilde{#ell}^{#pm}, #tilde{#chi}^{0}_{1})=(600,300,1) GeV"},
+                            {"kind": "vline", "x": 220, "style": "dashed", "color": "#888888"}
+                        ]
+                    },
+                    {
+                        "x_axis": {"title": "m_{T2} [GeV]"},
+                        "y_axis": {"title": "Data / SM", "range": [-2.0, 2.0]},
+                        "layers": [
+                            {"kind": "hline", "y": 0.0, "style": "dashed"},
+                            {"kind": "bars", "edges": [100, 150, 200, 250, 280], "values": [0.5, -0.8, 0.3, -0.4]}
+                        ]
+                    }
+                ]
+            }"##,
+        )
+        .unwrap();
+        let lay = solve_layout(&spec);
+        assert!(lay.panels[1].seam_above, "lower shared-x pad must have seam_above=true");
+        let svg = draw(&spec).unwrap().svg();
+        // Divider-masked frameless legend emits white backing rect with opacity 0.92
+        assert!(svg.contains("fill-opacity=\"0.9200\""), "expected white frameless backing over crossing vline");
+        // Lower pad y_range [-2, 2] drops top-most colliding seam label "2" while keeping "-2", "-1", "0", "1"
+        let lower_top = lay.panels[1].frame.top;
+        let seam_two = svg.lines().any(|l| {
+            if !l.contains(">2</text>") {
+                return false;
+            }
+            let y: f64 = l.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+            (y - lower_top).abs() < 12.0
+        });
+        assert!(!seam_two, "lower shared-x pad should drop top-seam y-tick label '2' near y={lower_top:.1}");
+    }
+
+    #[test]
+    fn iso_contour_pills_stay_clamped_inside_frame() {
+        // Construct a 2D field whose level=500 contour runs right along the bottom edge y=0.2
+        let spec = FigureSpec::from_json(
+            r##"{
+                "experiment": "cms",
+                "width": 700,
+                "height": 600,
+                "panels": [{
+                    "x_axis": {"range": [0, 10]},
+                    "y_axis": {"range": [0, 10]},
+                    "layers": [{
+                        "kind": "contours",
+                        "x_centers": [0, 2.5, 5, 7.5, 10],
+                        "y_centers": [0, 0.2, 5, 10],
+                        "values": [
+                            [400, 400, 400, 400, 400],
+                            [500, 500, 500, 500, 500],
+                            [900, 900, 900, 900, 900],
+                            [900, 900, 900, 900, 900]
+                        ],
+                        "levels": [500],
+                        "smooth": false,
+                        "labels": true,
+                        "label_fmt": ".0f",
+                        "color": "#FFFFFF"
+                    }]
+                }]
+            }"##,
+        )
+        .unwrap();
+        let lay = solve_layout(&spec);
+        let f = &lay.panels[0].frame;
+        let svg = draw(&spec).unwrap().svg();
+        let pill_line = svg
+            .lines()
+            .find(|l| l.contains("rx=\"3.0000\""))
+            .expect("expected contour label pill rect");
+        let y: f64 = pill_line.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        let h: f64 = pill_line.split("height=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        assert!(
+            y + h <= f.bottom - 2.0,
+            "contour pill bottom ({:.1}) must stay clamped inside frame.bottom ({:.1})",
+            y + h,
+            f.bottom
+        );
+    }
+
+    #[test]
+    fn forbidden_wedge_defaults_use_lighter_hatch_and_white_pill() {
+        let fig = crate::scene::archetypes::plane2d::compile_json(
+            r##"{
+                "experiment": "atlas",
+                "x_range": [80, 320],
+                "y_range": [60, 300],
+                "regions": [
+                    {"kind": "forbidden_wedge", "slope": 1.0, "intercept": 0.0, "side": "above", "label": "m_{#tilde{#chi}^{0}_{1}} < 0"}
+                ]
+            }"##,
+        )
+        .unwrap();
+        let has_light_wedge = fig.panels[0].layers.iter().any(|l| {
+            matches!(
+                &l.kind,
+                LayerKind::Band { hatch: Some(h), hatch_color: Some(hc), .. }
+                    if h == "/" && *hc == Color::hex("#B5BCC4").unwrap()
+            )
+        });
+        assert!(has_light_wedge, "expected lighter '/' hatch with #B5BCC4 on forbidden_wedge");
+        let has_white_pill = fig.panels[0].layers.iter().any(|l| {
+            matches!(
+                &l.kind,
+                LayerKind::Annotation { bg: Some(bg), bg_alpha, .. }
+                    if *bg == Color::WHITE && (*bg_alpha - 0.80).abs() < 1e-6
+            )
+        });
+        assert!(has_white_pill, "expected white translucent pill bg_alpha=0.80 on forbidden_wedge label");
+        // And rendering produces a rotated pill rect in SVG
+        let svg = draw(&fig).unwrap().svg();
+        assert!(svg.contains("fill-opacity=\"0.8000\""), "expected rendered rotated white pill in SVG");
     }
 }

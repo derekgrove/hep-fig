@@ -1219,10 +1219,40 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
 
     let marker_edge = parse_color_opt(item.get("marker_edge").or_else(|| item.get("marker_edge_color")), theme);
 
+    // Optional filled-box border outline: `"fill_edge"` / `"border"` / `"edge_color"` as
+    // string color, `[color, width]`, or `{color, width}`.
+    let fill_edge = match item
+        .get("fill_edge")
+        .or_else(|| item.get("border"))
+        .or_else(|| item.get("edge_color"))
+    {
+        Some(Value::String(s)) => resolve_color(s, Some(theme)).map(|c| {
+            let w = item
+                .get("fill_edge_width")
+                .or_else(|| item.get("border_width"))
+                .or_else(|| item.get("edge_width"))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.5)
+                .clamp(0.3, 8.0);
+            (c, w)
+        }),
+        Some(Value::Array(arr)) => arr
+            .first()
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)))
+            .map(|c| (c, arr.get(1).and_then(Value::as_f64).unwrap_or(1.5).clamp(0.3, 8.0))),
+        Some(Value::Object(obj)) => parse_color_opt(obj.get("color"), theme).map(|c| {
+            let w = obj.get("width").and_then(Value::as_f64).unwrap_or(1.5).clamp(0.3, 8.0);
+            (c, w)
+        }),
+        _ => None,
+    };
+
     Some(UnifiedLegendEntry {
         label,
         is_header: false,
         fill,
+        fill_edge,
         hatch,
         band_lines,
         line,

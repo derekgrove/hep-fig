@@ -4,7 +4,7 @@
 //! rich display (`_repr_png_`), JSON-driven plot renderers for the full catalogue, schema lookup,
 //! and the shared CLI runner backing the `hep-fig` console script installed via `pip`.
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
@@ -54,12 +54,12 @@ impl PyFigure {
     }
 
     /// Save this figure to `.pdf`, `.png`, or `.svg` (inferred from file extension).
+    /// Accepts `str` or `os.PathLike` (e.g. `pathlib.Path`).
     /// Returns the list of written file paths.
     #[pyo3(signature = (path, dpi = 200.0))]
-    fn save(&self, py: Python<'_>, path: &str, dpi: f64) -> PyResult<Vec<String>> {
-        let p = Path::new(path);
+    fn save(&self, py: Python<'_>, path: PathBuf, dpi: f64) -> PyResult<Vec<String>> {
         let written = py
-            .detach(|| save_pages(&self.pages, p, dpi))
+            .detach(|| save_pages(&self.pages, &path, dpi))
             .map_err(PyValueError::new_err)?;
         Ok(written.into_iter().map(|f| f.to_string_lossy().into_owned()).collect())
     }

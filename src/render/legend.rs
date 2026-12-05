@@ -239,6 +239,8 @@ pub struct UnifiedLegendEntry {
     pub is_header: bool,
     /// Filled swatch box `(color, alpha)`.
     pub fill: Option<(Color, f64)>,
+    /// Optional border outline `(color, width_units)` drawn around a filled/hatched swatch rectangle.
+    pub fill_edge: Option<(Color, f64)>,
     /// Clipped hatch pattern `(pattern, color, alpha)` drawn inside the swatch rectangle.
     /// Supports `"/"`, `"\\"`, `"x"`, `"|"`, `"-"`, `"+"`, `"."`, `"o"` and dense repeats (`"///"`, `"xxx"`).
     pub hatch: Option<(String, Color, f64)>,
@@ -261,6 +263,7 @@ impl UnifiedLegendEntry {
             label: label.into(),
             is_header: false,
             fill: None,
+            fill_edge: None,
             hatch: None,
             band_lines: None,
             line: None,
@@ -297,6 +300,11 @@ impl UnifiedLegendEntry {
 
     pub fn with_fill(mut self, color: Color, alpha: f64) -> Self {
         self.fill = Some((color, alpha));
+        self
+    }
+
+    pub fn with_fill_edge(mut self, color: Color, width: f64) -> Self {
+        self.fill_edge = Some((color, width));
         self
     }
 
@@ -684,6 +692,12 @@ impl UnifiedLegend {
         if let Some((ref pat, col, alpha)) = e.hatch {
             draw_swatch_hatch(c, sx0, sy0, self.swatch_w, 2.0 * hh, pat, col, alpha);
         }
+        if let Some((col, w)) = e.fill_edge {
+            if w > 0.0 {
+                let stroke = Stroke::solid(col, w * c.line_unit());
+                c.rect(sx0, sy0, self.swatch_w, 2.0 * hh, None, Some(&stroke));
+            }
+        }
         if let Some((col, w, ls)) = e.band_lines {
             if !ls.is_none() {
                 let s = ls.stroke(c, col, w);
@@ -958,5 +972,36 @@ mod tests {
         assert_eq!(LegendPlacement::parse(Some("sidebar"), LegendPlacement::Auto), LegendPlacement::OutsideRight);
         assert_eq!(LegendPlacement::parse(Some("bottom-center"), LegendPlacement::Auto), LegendPlacement::BottomCenter);
         assert_eq!(LegendPlacement::parse(Some("none"), LegendPlacement::TopRight), LegendPlacement::None);
+    }
+
+    #[test]
+    fn unified_legend_uses_per_column_widths_and_draws_fill_edge() {
+        let pad = Pad { height: 680.0, ttf_height: 680.0 };
+        let orange = Color::hex("#FF8C00").unwrap();
+        let entries = vec![
+            UnifiedLegendEntry::fill_entry("WZ", Color(0.82, 0.82, 0.82), 1.0).with_fill_edge(orange, 1.8),
+            UnifiedLegendEntry::fill_entry("Very long signal m(#tilde{#chi}_{1}^{0}) = 600 GeV", Color(0.1, 0.4, 0.8), 0.5),
+            UnifiedLegendEntry::fill_entry("ZZ", Color(0.2, 0.7, 0.3), 0.8),
+            UnifiedLegendEntry::fill_entry("Short", Color::RED, 0.8),
+        ];
+        let leg_2col = UnifiedLegend::new(entries.clone()).ncol(2).frame(false).bg_alpha(0.0);
+        let (w_2col, _) = leg_2col.measure(pad);
+        let wide_only = UnifiedLegend::new(vec![entries[1].clone(), entries[1].clone()])
+            .ncol(2)
+            .frame(false)
+            .bg_alpha(0.0);
+        let (w_both_wide, _) = wide_only.measure(pad);
+        assert!(
+            w_2col + 80.0 < w_both_wide,
+            "2-col legend must use tight per-column widths ({w_2col:.1} vs global-max {w_both_wide:.1})"
+        );
+
+        let mut c = Canvas::new(800.0, 500.0, 566.9 / 800.0);
+        leg_2col.draw_at(&mut c, pad, 20.0, 20.0);
+        let svg = c.svg();
+        assert!(
+            svg.contains("stroke=\"#ff8c00\""),
+            "expected orange fill_edge rect stroke on swatch in SVG: {svg}"
+        );
     }
 }
