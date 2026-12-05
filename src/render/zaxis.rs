@@ -135,6 +135,42 @@ fn reverse_divisions(mut d: Divisions) -> Divisions {
     d
 }
 
+/// Format an explicit discrete colorbar boundary level as crisp TLatex text
+/// (e.g. `0.5`, `0.75`, `1`, `1.5`, `2`, `10`, `#minus0.5`, `10^{#minus5}`).
+fn format_discrete_level(v: f64) -> String {
+    if !v.is_finite() {
+        return String::new();
+    }
+    if v == 0.0 || v.abs() < 1e-15 {
+        return "0".into();
+    }
+    let neg = v < 0.0;
+    let raw = axis::format_g(v.abs(), 5);
+    let body = if let Some((mant, exp_s)) = raw.split_once('e') {
+        let exp: i32 = exp_s.parse().unwrap_or(0);
+        let exp_str = if exp < 0 { format!("#minus{}", -exp) } else { exp.to_string() };
+        if mant == "1" {
+            format!("10^{{{exp_str}}}")
+        } else {
+            format!("{mant}#times10^{{{exp_str}}}")
+        }
+    } else {
+        raw
+    };
+    if neg {
+        format!("#minus{body}")
+    } else {
+        body
+    }
+}
+
+/// Colour of discrete band `band` in `0..n_bands`, matching `crate::plots::cmap::color_index_for`.
+fn discrete_band_color(band: usize, n_bands: usize, colors: &[Color]) -> Color {
+    let frac = if n_bands > 1 { band as f64 / (n_bands - 1) as f64 } else { 0.0 };
+    let idx = ((frac * (colors.len() - 1) as f64).round() as usize).min(colors.len() - 1);
+    colors[idx]
+}
+
 /// A colour bar beside a frame.
 pub struct PaletteAxis<'a> {
     /// The colour boxes' left and right edges and the frame's bottom and top, canvas pixels.
@@ -218,6 +254,88 @@ impl PaletteAxis<'_> {
             let exp_y = (self.top - clear).max(exp_size * pad.height + 2.0);
             Latex::new(&exp_txt, pixel(self.x1), pixel(exp_y), exp_size, self.font, 11).draw(c, pad);
         }
+        if !self.title.is_empty() {
+            let x = self.x2 + 1.6 * self.title_size * self.title_offset * w;
+            let y = 0.5 * (self.bottom + self.top);
+            Latex::new(self.title, pixel(x), pixel(y), self.title_size, self.font, 22).angle(90.0).draw(c, pad);
+        }
+    }
+
+    /// Draw a discrete colorbar for explicit non-uniform bin boundaries `levels` (`N >= 2` edges
+    /// defining `N - 1` equal-height colour bands), placing crisp major ticks and formatted numeric
+    /// boundary labels at the exact band edges (honouring `opts.reversed` so `levels[0]` sits at
+    /// the top and `levels[N - 1]` at the bottom when reversed).
+    pub fn draw_discrete_levels(&self, c: &mut Canvas, pad: &Pad, levels: &[f64], opts: PaletteOptions) {
+        if self.colors.is_empty() {
+            return;
+        }
+        if levels.len() < 2 {
+            self.draw_with_options(c, pad, opts);
+            return;
+        }
+        let n_bands = levels.len() - 1;
+        let step = (self.bottom - self.top) / n_bands as f64;
+        for l in 0..n_bands {
+            let colour = discrete_band_color(l, n_bands, self.colors);
+            if opts.reversed {
+                let y0 = self.top + l as f64 * step;
+                c.root_box(self.x1, y0, self.x2, y0 + step, colour, 1.0);
+            } else {
+                let y0 = self.bottom - l as f64 * step;
+                c.root_box(self.x1, y0 - step, self.x2, y0, colour, 1.0);
+            }
+        }
+
+        let ticks: Vec<axis::Tick> = (0..=n_bands)
+            .map(|i| axis::Tick { at: i as f64 / n_bands as f64, rank: 0 })
+            .collect();
+        let band_h = (self.bottom - self.top).abs() / n_bands as f64;
+        let min_gap = (self.label_size * pad.height * 1.05).max(10.0);
+        let stride = if band_h > 0.0 && band_h < min_gap {
+            (min_gap / band_h).ceil() as usize
+        } else {
+            1
+        }
+        .max(1);
+        let mut labels = Vec::with_capacity(levels.len());
+        for (i, &val) in levels.iter().enumerate() {
+            let keep = i == 0
+                || i == n_bands
+                || (i % stride == 0 && (n_bands - i) >= stride.div_ceil(2));
+            if keep {
+                labels.push(axis::Label {
+                    at: i as f64 / n_bands as f64,
+                    text: format_discrete_level(val),
+                });
+            }
+        }
+        let raw_divisions = Divisions {
+            ticks,
+            labels,
+            exponent: 0,
+            low: levels[0],
+            high: levels[n_bands],
+        };
+        let divisions = if opts.reversed { reverse_divisions(raw_divisions) } else { raw_divisions };
+
+        let line = Stroke::solid(Color::BLACK, c.line_unit());
+        VerticalAxis {
+            x: self.x2,
+            bottom: self.bottom,
+            top: self.top,
+            canvas: self.canvas,
+            side: Side::Right,
+            divisions: &divisions,
+            log: false,
+            tick_size: self.tick_size,
+            label_size: self.label_size,
+            label_offset: self.label_offset,
+            font: self.font,
+            grid_to: None,
+        }
+        .draw_with_options(c, pad, &line, &line, AxisOptions::default().tick_dir(opts.tick_dir));
+
+        let (w, _) = self.canvas;
         if !self.title.is_empty() {
             let x = self.x2 + 1.6 * self.title_size * self.title_offset * w;
             let y = 0.5 * (self.bottom + self.top);
@@ -351,5 +469,73 @@ mod tests {
         // First painted rect in reversed mode sits at y=top (80.0) with level 0's colour
         let first_rect = svg_rev.lines().find(|l| l.contains("<rect ") && l.contains("x=\"780.0000\"")).unwrap();
         assert!(first_rect.contains("y=\"80.0000\""), "expected level-0 box at top y=80: {first_rect}");
+    }
+
+    #[test]
+    fn discrete_levels_places_exact_boundary_ticks_normal_and_reversed() {
+        let levels = [0.5, 0.75, 1.0, 1.5, 2.0, 10.0];
+        let colors = crate::plots::cmap::quantize_colors(&viridis(), 5);
+        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let bottom = 580.0;
+        let top = 80.0;
+        let pal = PaletteAxis {
+            x1: 780.0,
+            x2: 808.0,
+            bottom,
+            top,
+            canvas: (900.0, 700.0),
+            colors: &colors,
+            ndivz: 5,
+            hmin: 0.5,
+            hmax: 10.0,
+            log: false,
+            label_size: 0.034,
+            label_offset: 0.008,
+            font: 42,
+            tick_size: 0.022,
+            title: "#sigma_{obs} / #sigma_{SUSY}",
+            title_size: 0.038,
+            title_offset: 1.5,
+        };
+
+        let text_y = |svg: &str, txt: &str| -> f64 {
+            let needle = format!(">{txt}</text>");
+            let ln = svg.lines().find(|l| l.contains(&needle)).unwrap_or_else(|| panic!("missing {needle} in {svg}"));
+            ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap()
+        };
+
+        // Normal orientation: 0.5 at bottom (580), 0.75 at 480, 1 at 380, 1.5 at 280, 2 at 180, 10 at top (80).
+        let mut c_norm = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        pal.draw_discrete_levels(&mut c_norm, &pad, &levels, PaletteOptions::new());
+        let svg_norm = c_norm.svg();
+        let expected_labels = ["0.5", "0.75", "1", "1.5", "2", "10"];
+        // VerticalAxis draws middle-aligned (align=12) text shifted by ~+0.5*ascent from tick y;
+        // consecutive boundary labels must be spaced by exact band height (100px)!
+        let ys_norm: Vec<f64> = expected_labels.iter().map(|lbl| text_y(&svg_norm, lbl)).collect();
+        for w in ys_norm.windows(2) {
+            assert!(
+                ((w[0] - w[1]) - 100.0).abs() <= 2.0,
+                "normal discrete boundary spacing should be 100px: {ys_norm:?}"
+            );
+        }
+        assert!(!svg_norm.contains(">4</text>") && !svg_norm.contains(">6</text>"), "no spurious linear ticks");
+
+        // Reversed orientation: 0.5 at top (80), 0.75 at 180, 1 at 280, 1.5 at 380, 2 at 480, 10 at bottom (580).
+        let mut c_rev = Canvas::new(900.0, 700.0, 566.9 / 900.0);
+        pal.draw_discrete_levels(&mut c_rev, &pad, &levels, PaletteOptions::new().reversed(true));
+        let svg_rev = c_rev.svg();
+        let ys_rev: Vec<f64> = expected_labels.iter().map(|lbl| text_y(&svg_rev, lbl)).collect();
+        for w in ys_rev.windows(2) {
+            assert!(
+                ((w[1] - w[0]) - 100.0).abs() <= 2.0,
+                "reversed discrete boundary spacing should be 100px downward: {ys_rev:?}"
+            );
+        }
+        assert!(ys_rev[0] < ys_rev[5], "0.5 must be above 10 when reversed: {ys_rev:?}");
+        // Verify 5 discrete colour rects painted from top=80 with height=100 each
+        let rects: Vec<&str> = svg_rev.lines().filter(|l| l.contains("<rect ") && l.contains("x=\"780.0000\"")).collect();
+        assert_eq!(rects.len(), 5, "expected 5 discrete colour bands");
+        assert!(rects[0].contains("y=\"80.0000\"") && rects[0].contains("height=\"100.0000\""), "{}", rects[0]);
+        assert!(rects[4].contains("y=\"480.0000\"") && rects[4].contains("height=\"100.0000\""), "{}", rects[4]);
     }
 }

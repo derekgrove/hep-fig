@@ -30,6 +30,9 @@ pub struct PanelLayout {
     pub show_header: bool,
     /// Colorbar box horizontal span `(x1, x2)` in canvas pixels when `has_colorbar == true`.
     pub colorbar_x: Option<(f64, f64)>,
+    /// True for lower pads in a tightly stacked `StackV` `shared_x` layout where a y-tick label
+    /// right on `frame.top` would collide with the panel directly above.
+    pub seam_above: bool,
 }
 
 /// Complete solved canvas and panel geometry for a [`FigureSpec`].
@@ -206,9 +209,130 @@ fn measure_left_margin(panel: &PanelSpec, pad: Pad, font: u16, avail_w: f64, inc
     margin.clamp(56.0, 0.42 * avail_w)
 }
 
-/// Compute required right margin for a panel (colorbar, y2_axis, outside-right legend, or clean pad).
-fn measure_right_margin(panel: &PanelSpec, has_sidebar: bool, pad: Pad, font: u16) -> f64 {
-    if panel_has_colorbar(panel) {
+/// Measure how many pixels rotated categorical x-axis labels extend past `frame.x1`.
+fn categorical_right_overhang(panel: &PanelSpec, frame_w: f64, pad: Pad, font: u16) -> f64 {
+    let n = panel.x_axis.categories.len();
+    if n == 0 || frame_w <= 1.0 {
+        return 0.0;
+    }
+    let cat = build_categorical_x_axis(panel, 0.0, frame_w, 0.0, pad, font);
+    let size = cat.effective_label_size(pad);
+    if size <= 0.0 {
+        return 0.0;
+    }
+    let mut ang = (cat.angle + 180.0).rem_euclid(360.0) - 180.0;
+    if ang <= -180.0 {
+        ang += 360.0;
+    }
+    let align: u8 = if ang.abs() < 1e-3 {
+        21
+    } else if ang > 0.0 {
+        32
+    } else {
+        12
+    };
+    let rad = ang.to_radians();
+    let (s, c) = (rad.sin(), rad.cos());
+    let bin_w = frame_w / n as f64;
+    let mut max_overhang = 0.0f64;
+    for (k, lbl) in panel.x_axis.categories.iter().enumerate() {
+        if lbl.is_empty() {
+            continue;
+        }
+        let sz = Latex::new(lbl, 0.0, 0.0, size, font, align).size(&pad);
+        let dx = match align / 10 {
+            2 => -(0.5 * sz.width).floor(),
+            3 => -sz.width,
+            _ => 0.0,
+        };
+        let dy = match align % 10 {
+            0 => -sz.under,
+            2 => 0.5 * (sz.over - sz.under) + 1.0,
+            3 => sz.over,
+            _ => 0.0,
+        };
+        let xs = [dx, dx + sz.width];
+        let ys = [dy - sz.over, dy + sz.under];
+        let mut max_sx = f64::NEG_INFINITY;
+        for lx in xs {
+            for ly in ys {
+                // SVG rotate(-ang): x' = lx * cos(ang) + ly * sin(ang)
+                max_sx = max_sx.max(lx * c + ly * s);
+            }
+        }
+        let dist_to_right = (n as f64 - 0.5 - k as f64) * bin_w;
+        max_overhang = max_overhang.max(max_sx - dist_to_right);
+    }
+    max_overhang.max(0.0)
+}
+
+/// Estimate the largest x-value shown on a numeric x-axis for right-margin tick clearance.
+fn estimated_max_x(panel: &PanelSpec) -> Option<f64> {
+    if let Some((_, hi)) = panel.x_axis.range {
+        return Some(hi);
+    }
+    let mut hi = f64::NEG_INFINITY;
+    for layer in &panel.layers {
+        match &layer.kind {
+            LayerKind::HistStack { edges: Some(e), .. }
+            | LayerKind::Hist { edges: Some(e), .. }
+            | LayerKind::Data { edges: Some(e), .. }
+            | LayerKind::Bars { edges: Some(e), .. } => {
+                if let Some(&v) = e.last() {
+                    if v.is_finite() {
+                        hi = hi.max(v);
+                    }
+                }
+            }
+            LayerKind::Data { x: Some(xv), .. } | LayerKind::Bars { x: Some(xv), .. } => {
+                for &v in xv {
+                    if v.is_finite() {
+                        hi = hi.max(v);
+                    }
+                }
+            }
+            LayerKind::Curve { segments, .. } => {
+                for seg in segments {
+                    for &(xv, _) in seg {
+                        if xv.is_finite() {
+                            hi = hi.max(xv);
+                        }
+                    }
+                }
+            }
+            LayerKind::Band { x, x_hi, polygons, .. } => {
+                for &v in x.iter().chain(x_hi.iter()) {
+                    if v.is_finite() {
+                        hi = hi.max(v);
+                    }
+                }
+                for ring in polygons {
+                    for &(xv, _) in ring {
+                        if xv.is_finite() {
+                            hi = hi.max(xv);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    hi.is_finite().then_some(hi)
+}
+
+/// Compute required right margin for a panel (colorbar, y2_axis, outside-right legend,
+/// rotated categorical tail overhang, or wide rightmost numeric x-tick clearance).
+#[allow(clippy::too_many_arguments)]
+fn measure_right_margin(
+    panel: &PanelSpec,
+    has_sidebar: bool,
+    draw_x: bool,
+    left_m: f64,
+    avail_w: f64,
+    pad: Pad,
+    font: u16,
+) -> f64 {
+    let base = if panel_has_colorbar(panel) {
         let has_title = panel.colorbar.as_ref().is_some_and(|c| !c.title.is_empty());
         let tick_clear = panel
             .colorbar
@@ -221,26 +345,55 @@ fn measure_right_margin(panel: &PanelSpec, has_sidebar: bool, pad: Pad, font: u1
             10.0
         };
         // 12 px gap + 22 px bar + 48 px tick labels + tick_clear + title_w
-        return 12.0 + 22.0 + 48.0 + tick_clear + title_w;
-    }
-    if let Some(ref y2) = panel.y2_axis {
+        12.0 + 22.0 + 48.0 + tick_clear + title_w
+    } else if let Some(ref y2) = panel.y2_axis {
         let tick_clear = tick_outward_px(y2.tick_dir, 10.0);
         let title_w = if !y2.title.is_empty() {
             Latex::new(&y2.title, 0.0, 0.0, 0.038, font, 22).size(&pad).height().max(20.0) + 18.0
         } else {
             12.0
         };
-        return 54.0 + tick_clear + title_w;
-    }
-    if !has_sidebar
+        54.0 + tick_clear + title_w
+    } else if !has_sidebar
         && panel
             .legend
             .as_ref()
             .is_some_and(|l| l.placement == LegendPlacement::OutsideRight)
     {
-        return 185.0;
+        185.0
+    } else if draw_x && panel.x_axis.categories.is_empty() && !has_sidebar {
+        // Reserve half the rightmost numeric x-tick label width + >=14px breathing room from the canvas edge.
+        let lsz = panel.x_axis.label_size.unwrap_or(0.036);
+        let sample = if panel.x_axis.log {
+            "10^{2}".to_string()
+        } else if let Some(hi) = estimated_max_x(panel) {
+            crate::render::axis::format_g(hi, 4)
+        } else {
+            "1200".to_string()
+        };
+        let half_w = 0.5 * Latex::new(&sample, 0.0, 0.0, lsz, font, 21).size(&pad).width;
+        (half_w + 14.0).max(28.0)
+    } else {
+        24.0
+    };
+
+    if draw_x && !panel.x_axis.categories.is_empty() {
+        let mut right = base;
+        let cap = (0.30 * avail_w).max(base);
+        for _ in 0..2 {
+            let est_fw = (avail_w - left_m - right).max(120.0);
+            let ov = categorical_right_overhang(panel, est_fw, pad, font);
+            let needed = if ov > 0.0 {
+                if has_sidebar { (ov + 6.0 - 12.0).max(0.0) } else { ov + 14.0 }
+            } else {
+                0.0
+            };
+            right = base.max(needed).min(cap);
+        }
+        return right;
     }
-    24.0
+
+    base
 }
 
 /// Vertical pixels reserved directly above `frame.top` for a secondary top `x2_axis`
@@ -465,7 +618,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
             let p = &spec.panels[idx];
             let draw_x = p.x_axis.show_labels.unwrap_or(true);
             let left_m = measure_left_margin(p, fig_pad, font, plot_region_right, draw_x);
-            let right_m = measure_right_margin(p, has_sidebar, fig_pad, font);
+            let right_m = measure_right_margin(p, has_sidebar, draw_x, left_m, plot_region_right, fig_pad, font);
             let x0 = left_m;
             let x1 = (plot_region_right - right_m).max(x0 + 120.0);
             let top_m = measure_top_margin(spec, idx, first_main_idx, fig_pad, font);
@@ -510,6 +663,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                 title_y,
                 show_header: panel_shows_header(spec, idx, first_main_idx),
                 colorbar_x: cb_x,
+                seam_above: false,
             });
         }
         LayoutKind::StackV => {
@@ -523,7 +677,19 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                 let p = &spec.panels[idx];
                 let draw_x = p.x_axis.show_labels.unwrap_or(!shared_x || pos + 1 == n_main);
                 max_left = max_left.max(measure_left_margin(p, fig_pad, font, plot_region_right, draw_x));
-                max_right = max_right.max(measure_right_margin(p, has_sidebar, fig_pad, font));
+            }
+            for (pos, &idx) in main_indices.iter().enumerate() {
+                let p = &spec.panels[idx];
+                let draw_x = p.x_axis.show_labels.unwrap_or(!shared_x || pos + 1 == n_main);
+                max_right = max_right.max(measure_right_margin(
+                    p,
+                    has_sidebar,
+                    draw_x,
+                    max_left,
+                    plot_region_right,
+                    fig_pad,
+                    font,
+                ));
             }
             let x0 = max_left;
             let x1 = (plot_region_right - max_right).max(x0 + 120.0);
@@ -630,6 +796,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                     title_y,
                     show_header: panel_shows_header(spec, idx, first_main_idx),
                     colorbar_x: cb_x,
+                    seam_above: pos > 0 && shared_x && (gap + pad_tops[pos]) < 24.0,
                 });
 
                 cur_y = pad_y1 + gap;
@@ -664,8 +831,26 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                 let p = &spec.panels[idx];
                 let draw_x = p.x_axis.show_labels.unwrap_or(true);
                 col_left[c_col] = col_left[c_col].max(measure_left_margin(p, fig_pad, font, cell_w, draw_x));
-                col_right[c_col] = col_right[c_col].max(measure_right_margin(p, has_sidebar, fig_pad, font));
                 row_top[r] = row_top[r].max(measure_top_margin(spec, idx, first_main_idx, fig_pad, font));
+            }
+            for (pos, &idx) in main_indices.iter().enumerate() {
+                let r = pos / grid_cols;
+                let c_col = pos % grid_cols;
+                if r >= grid_rows {
+                    break;
+                }
+                let p = &spec.panels[idx];
+                let draw_x = p.x_axis.show_labels.unwrap_or(true);
+                let cell_has_sb = has_sidebar && c_col + 1 == grid_cols;
+                col_right[c_col] = col_right[c_col].max(measure_right_margin(
+                    p,
+                    cell_has_sb,
+                    draw_x,
+                    col_left[c_col],
+                    cell_w,
+                    fig_pad,
+                    font,
+                ));
             }
             for (pos, &idx) in main_indices.iter().enumerate() {
                 let r = pos / grid_cols;
@@ -758,6 +943,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                     title_y,
                     show_header: panel_shows_header(spec, idx, first_main_idx),
                     colorbar_x: cb_x,
+                    seam_above: false,
                 });
             }
 
@@ -842,6 +1028,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
             title_y,
             show_header: panel_shows_header(spec, idx, first_main_idx),
             colorbar_x: cb_x,
+            seam_above: false,
         });
     }
 
@@ -863,7 +1050,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
         fig_pad,
         suptitle_pos,
         fig_header_y,
-        fig_header_span: (first_frame_x0, if has_sidebar { width - 14.0 } else { last_frame_x1 }),
+        fig_header_span: (first_frame_x0, last_frame_x1),
         footnote_pos,
         sidebar_rect,
         panels,
@@ -885,4 +1072,91 @@ fn compute_panel_title_y(
         y -= 30.0;
     }
     Some(y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotated_categorical_right_margin_reserves_tail_overhang() {
+        let spec = FigureSpec::from_json(
+            r#"{
+                "experiment": "atlas",
+                "width": 960,
+                "height": 500,
+                "panels": [{
+                    "x_axis": {
+                        "categories": ["SR-BDT1", "SR-BDT2", "SR-C1C1-LM", "SR-Wh-LM", "SR-Wh-HM"],
+                        "label_angle": -30
+                    },
+                    "y_axis": {"title": "Rel. unc."},
+                    "layers": [{"kind": "hist", "values": [0.2, 0.3, 0.4, 0.3, 0.35]}]
+                }]
+            }"#,
+        )
+        .unwrap();
+        let lay = solve_layout(&spec);
+        let p = &lay.panels[0];
+        let right_margin = lay.width - p.frame.x1;
+        let overhang = categorical_right_overhang(&spec.panels[0], p.frame.x1 - p.frame.x0, lay.fig_pad, spec.theme.font);
+        assert!(
+            right_margin >= overhang + 10.0,
+            "right margin ({right_margin:.1}) must clear rotated tail overhang ({overhang:.1})"
+        );
+    }
+
+    #[test]
+    fn numeric_right_margin_leaves_breathing_room_for_wide_ticks() {
+        let spec = FigureSpec::from_json(
+            r#"{
+                "experiment": "cms",
+                "width": 860,
+                "height": 720,
+                "panels": [{
+                    "x_axis": {"title": "p_{T}^{miss} [GeV]", "range": [200, 1400]},
+                    "y_axis": {"title": "Events"},
+                    "layers": [{"kind": "curve", "x": [200, 1400], "y": [10, 1]}]
+                }]
+            }"#,
+        )
+        .unwrap();
+        let lay = solve_layout(&spec);
+        let right_margin = lay.width - lay.panels[0].frame.x1;
+        let tick_half = 0.5 * Latex::new("1400", 0.0, 0.0, 0.036, spec.theme.font, 21).size(&lay.fig_pad).width;
+        assert!(
+            right_margin >= tick_half + 12.0,
+            "right margin ({right_margin:.1}) must clear rightmost '1400' half-width ({tick_half:.1}) by >=12px"
+        );
+    }
+
+    #[test]
+    fn header_right_aligns_to_plot_frame_right_spine_with_sidebar() {
+        let spec = FigureSpec::from_json(
+            r##"{
+                "experiment": "none",
+                "header_left": "#bf{CMS + ATLAS}",
+                "header_right": "95% CL (13 TeV)",
+                "sidebar": {
+                    "side": "right",
+                    "width_frac": 0.34,
+                    "blocks": [{"kind": "note", "text": "Summary"}]
+                },
+                "panels": [{
+                    "x_axis": {"range": [80, 550]},
+                    "y_axis": {"range": [0, 500]},
+                    "layers": [{"kind": "curve", "x": [100, 400], "y": [100, 300]}]
+                }]
+            }"##,
+        )
+        .unwrap();
+        let lay = solve_layout(&spec);
+        assert!(lay.sidebar_rect.is_some());
+        assert!(
+            (lay.fig_header_span.1 - lay.panels[0].frame.x1).abs() < 1e-6,
+            "header_right ({}) must align to plot frame right spine ({}), not canvas/sidebar edge",
+            lay.fig_header_span.1,
+            lay.panels[0].frame.x1
+        );
+    }
 }

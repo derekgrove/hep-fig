@@ -84,7 +84,7 @@ pub const SCHEMA: &str = r##"{
     "regions": [
       {"kind": "vspan", "x0": 80, "x1": 103.5, "color": "#BFC5CC", "alpha": 0.55, "text": "LEP2"},
       {"kind": "hspan", "y0": 0, "y1": 20, "color": "#E5E7EB", "alpha": 0.5},
-      {"kind": "forbidden_wedge", "slope": 1.0, "intercept": 0.0, "side": "above", "hatch": "///", "color": "#EAECEE", "label": "m(#tilde{#chi}^{0}_{1}) > m(#tilde{#chi}^{0}_{2})"}
+      {"kind": "forbidden_wedge", "slope": 1.0, "intercept": 0.0, "side": "above", "hatch": "/", "color": "#EAECEE", "label": "m(#tilde{#chi}^{0}_{1}) > m(#tilde{#chi}^{0}_{2})"}
     ],
     "vlines": ["number | {x, label, color, style, width}"],
     "hlines": ["number | {y, label, color, style, width}"],
@@ -704,11 +704,11 @@ fn compile_forbidden_wedge(
     band.insert("zorder".into(), src.get("zorder").cloned().unwrap_or_else(|| json!(1.5)));
     band.insert("polygons".into(), Value::Array(vec![Value::Array(poly_json)]));
     band.insert("color".into(), src.get("color").cloned().unwrap_or_else(|| json!("#EAECEE")));
-    band.insert("alpha".into(), src.get("alpha").cloned().unwrap_or_else(|| json!(0.62)));
-    band.insert("hatch".into(), src.get("hatch").cloned().unwrap_or_else(|| json!("///")));
+    band.insert("alpha".into(), src.get("alpha").cloned().unwrap_or_else(|| json!(0.55)));
+    band.insert("hatch".into(), src.get("hatch").cloned().unwrap_or_else(|| json!("/")));
     band.insert(
         "hatch_color".into(),
-        src.get("hatch_color").cloned().unwrap_or_else(|| json!("#9AA0A6")),
+        src.get("hatch_color").cloned().unwrap_or_else(|| json!("#B5BCC4")),
     );
     band.insert(
         "edge_color".into(),
@@ -740,21 +740,35 @@ fn compile_forbidden_wedge(
         ) {
             (tx, ty)
         } else if bnd.len() >= 2 {
-            let (p0, p1) = (bnd[0], bnd[1]);
+            let (p0, p1) = if bnd[0].0 <= bnd[1].0 { (bnd[0], bnd[1]) } else { (bnd[1], bnd[0]) };
             let mx = if log_x && p0.0 > 0.0 && p1.0 > 0.0 {
                 (p0.0 * p1.0).sqrt()
             } else {
                 0.5 * (p0.0 + p1.0)
             };
             let my_line = slope * mx + intercept;
-            let my = if log_y && ymin > 0.0 && ymax > ymin && my_line > 0.0 {
+            if log_y && ymin > 0.0 && ymax > ymin && my_line > 0.0 {
                 let factor = (ymax / ymin).powf(0.032);
-                if above { my_line * factor } else { my_line / factor }
+                let my = if above { my_line * factor } else { my_line / factor };
+                (mx, my)
+            } else if !log_x && (xmax - xmin).abs() > 1e-9 && (ymax - ymin).abs() > 1e-9 {
+                // Offset perpendicularly into the wedge in normalized plot space so steep diagonals
+                // keep uniform visual clearance from the dashed boundary line.
+                let span_x = (xmax - xmin).abs();
+                let span_y = (ymax - ymin).abs();
+                let du = (p1.0 - p0.0) / span_x;
+                let dv = (p1.1 - p0.1) / span_y;
+                let len = du.hypot(dv).max(1e-9);
+                let sign = if above { 1.0 } else { -1.0 };
+                let perp = 0.024;
+                let nx = (mx - sign * perp * (dv / len) * span_x).clamp(xmin + 0.02 * span_x, xmax - 0.02 * span_x);
+                let ny = (my_line + sign * perp * (du / len) * span_y).clamp(ymin + 0.02 * span_y, ymax - 0.02 * span_y);
+                (nx, ny)
             } else {
                 let dy = 0.028 * (ymax - ymin).abs();
-                if above { my_line + dy } else { my_line - dy }
-            };
-            (mx, my)
+                let my = if above { my_line + dy } else { my_line - dy };
+                (mx, my)
+            }
         } else {
             (0.5 * (xmin + xmax), 0.5 * (ymin + ymax))
         };
@@ -772,6 +786,8 @@ fn compile_forbidden_wedge(
         );
         ann.insert("size".into(), src.get("text_size").cloned().unwrap_or_else(|| json!(0.027)));
         ann.insert("align".into(), json!(if above { "bottom-center" } else { "top-center" }));
+        ann.insert("bg".into(), src.get("bg").cloned().unwrap_or_else(|| json!("#FFFFFF")));
+        ann.insert("bg_alpha".into(), src.get("bg_alpha").cloned().unwrap_or_else(|| json!(0.80)));
         ann.insert("clip".into(), json!(true));
         layers.push(Value::Object(ann));
     }
