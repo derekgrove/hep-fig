@@ -411,17 +411,41 @@ pub fn x2_top_reserve(panel: &PanelSpec, pad: Pad, font: u16) -> f64 {
 }
 
 /// Compute required top margin above `frame.top` for a panel (x2_axis, panel title, above-frame stamp).
-fn measure_top_margin(spec: &FigureSpec, panel_idx: usize, first_main_idx: usize, pad: Pad, font: u16) -> f64 {
+fn measure_top_margin(
+    spec: &FigureSpec,
+    panel_idx: usize,
+    first_main_idx: usize,
+    is_top_row: bool,
+    pad: Pad,
+    font: u16,
+) -> f64 {
     let p = &spec.panels[panel_idx];
-    let mut top = 12.0 + x2_top_reserve(p, pad, font);
+    let x2_res = x2_top_reserve(p, pad, font);
     let has_stamp = panel_needs_above_header(spec, panel_idx, first_main_idx);
+    let title_h = p.title.as_ref().map_or(0.0, |title| {
+        Latex::new(title, 0.0, 0.0, 0.038, font, 22).size(&pad).height().max(18.0) + 10.0
+    });
+    let has_fig_header = is_top_row && (spec.header_left.is_some() || spec.header_right.is_some());
+
+    if has_fig_header {
+        // Figure-level `header_left`/`header_right` already reserves its own exact hugging
+        // clearance above `top_frame_top`. Only add top margin when the top panel itself carries
+        // additional above-frame chrome (x2_axis, panel title, or explicit per-panel stamp).
+        let mut extra = x2_res + title_h;
+        if has_stamp {
+            extra += 30.0;
+        }
+        if extra > 0.0 {
+            extra += 4.0;
+        }
+        return extra;
+    }
+
+    let mut top = 12.0 + x2_res;
     if has_stamp {
         top += 30.0;
     }
-    if let Some(ref title) = p.title {
-        let th = Latex::new(title, 0.0, 0.0, 0.038, font, 22).size(&pad).height();
-        top += th.max(18.0) + 10.0;
-    }
+    top += title_h;
     // Always leave at least 26 px for linear y-axis ×10^n exponent or top tick overhang on top rows.
     top.max(26.0)
 }
@@ -540,32 +564,52 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
     let mut fig_pad = make_fig_pad(width, height);
 
     // 2. Measure global top chrome (suptitle + figure-level header) and bottom chrome (footnote).
-    let mut top_chrome = 10.0;
-    let mut suptitle_y: Option<f64> = None;
-    if let Some(ref sup) = spec.suptitle {
-        let sz = Latex::new(sup, 0.0, 0.0, 0.042, font, 23).size(&fig_pad);
-        suptitle_y = Some(top_chrome + 2.0);
-        top_chrome += sz.height().max(22.0) + 10.0;
-    }
+    let has_fig_header = spec.header_left.is_some() || spec.header_right.is_some();
+    let measure_top_chrome = |pad: Pad| -> (f64, Option<f64>, f64, Option<f64>) {
+        let mut tc = 10.0;
+        let mut sup_y: Option<f64> = None;
+        let mut sup_w = 0.0;
+        if let Some(ref sup) = spec.suptitle {
+            let sup_font = if font == 42 && !sup.contains("#bf") && !sup.contains("#it") { 62 } else { font };
+            let sz = Latex::new(sup, 0.0, 0.0, 0.042, sup_font, 23).size(&pad);
+            sup_w = sz.width;
+            sup_y = Some(tc + 2.0);
+            // Keep a tight, cohesive rhythm between suptitle and figure-level header.
+            tc += sz.height().max(22.0) + if has_fig_header { 8.0 } else { 10.0 };
+        }
 
-    let mut fig_header_y: Option<f64> = None;
-    if spec.header_left.is_some() || spec.header_right.is_some() {
-        let hl = spec.header_left.as_deref().unwrap_or("");
-        let hr = spec.header_right.as_deref().unwrap_or("");
-        let h_left = if hl.is_empty() {
-            0.0
-        } else {
-            Latex::new(hl, 0.0, 0.0, 0.036, font, 11).size(&fig_pad).height()
-        };
-        let h_right = if hr.is_empty() {
-            0.0
-        } else {
-            Latex::new(hr, 0.0, 0.0, 0.034, font, 31).size(&fig_pad).height()
-        };
-        let hh = h_left.max(h_right).max(20.0);
-        fig_header_y = Some(top_chrome + hh - 2.0);
-        top_chrome += hh + 8.0;
-    }
+        let mut hdr_y: Option<f64> = None;
+        if has_fig_header {
+            let hl = spec.header_left.as_deref().unwrap_or("");
+            let hr = spec.header_right.as_deref().unwrap_or("");
+            let sz_l = if hl.is_empty() {
+                None
+            } else {
+                Some(Latex::new(hl, 0.0, 0.0, 0.036, font, 11).size(&pad))
+            };
+            let sz_r = if hr.is_empty() {
+                None
+            } else {
+                Some(Latex::new(hr, 0.0, 0.0, 0.034, font, 31).size(&pad))
+            };
+            let over = sz_l
+                .as_ref()
+                .map_or(0.0, |s| s.over)
+                .max(sz_r.as_ref().map_or(0.0, |s| s.over))
+                .max(16.0);
+            let under = sz_l
+                .as_ref()
+                .map_or(0.0, |s| s.under)
+                .max(sz_r.as_ref().map_or(0.0, |s| s.under));
+            // Hug the top frame border cleanly (~4.5 px below lowest descender, >=8.5 px baseline-to-frame),
+            // matching CMS/mplhep above-frame header rhythm.
+            let hug_gap = (under + 4.5).max(8.5);
+            hdr_y = Some(tc + over);
+            tc += over + hug_gap;
+        }
+        (tc, sup_y, sup_w, hdr_y)
+    };
+    let (mut top_chrome, mut suptitle_y, mut suptitle_w, mut fig_header_y) = measure_top_chrome(fig_pad);
 
     let mut bottom_chrome = 8.0;
     let mut footnote_h = 0.0;
@@ -601,6 +645,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
         if needed_h > height {
             height = needed_h.ceil();
             fig_pad = make_fig_pad(width, height);
+            (top_chrome, suptitle_y, suptitle_w, fig_header_y) = measure_top_chrome(fig_pad);
         }
     }
 
@@ -621,7 +666,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
             let right_m = measure_right_margin(p, has_sidebar, draw_x, left_m, plot_region_right, fig_pad, font);
             let x0 = left_m;
             let x1 = (plot_region_right - right_m).max(x0 + 120.0);
-            let top_m = measure_top_margin(spec, idx, first_main_idx, fig_pad, font);
+            let top_m = measure_top_margin(spec, idx, first_main_idx, true, fig_pad, font);
             let (bot_m, cat_m, brk_h, brk_fs) = if draw_x {
                 measure_bottom_margin(p, x1 - x0, fig_pad, font)
             } else {
@@ -720,7 +765,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                 pad_draw_x.push(draw_x);
 
                 let tm = if pos == 0 {
-                    measure_top_margin(spec, idx, first_main_idx, fig_pad, font)
+                    measure_top_margin(spec, idx, first_main_idx, true, fig_pad, font)
                 } else {
                     let mut m = 0.0;
                     if let Some(ref title) = p.title {
@@ -820,6 +865,9 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
             let mut col_left = vec![64.0f64; grid_cols];
             let mut col_right = vec![24.0f64; grid_cols];
             let mut row_top = vec![26.0f64; grid_rows];
+            if has_fig_header {
+                row_top[0] = 0.0;
+            }
             let mut row_bot = vec![44.0f64; grid_rows];
 
             for (pos, &idx) in main_indices.iter().enumerate() {
@@ -831,7 +879,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                 let p = &spec.panels[idx];
                 let draw_x = p.x_axis.show_labels.unwrap_or(true);
                 col_left[c_col] = col_left[c_col].max(measure_left_margin(p, fig_pad, font, cell_w, draw_x));
-                row_top[r] = row_top[r].max(measure_top_margin(spec, idx, first_main_idx, fig_pad, font));
+                row_top[r] = row_top[r].max(measure_top_margin(spec, idx, first_main_idx, r == 0, fig_pad, font));
             }
             for (pos, &idx) in main_indices.iter().enumerate() {
                 let r = pos / grid_cols;
@@ -1033,7 +1081,15 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
     }
 
     let panels: Vec<PanelLayout> = panel_layouts.into_iter().map(|opt| opt.expect("every panel solved")).collect();
-    let suptitle_pos = suptitle_y.map(|y| (0.5 * width, y));
+    let suptitle_pos = suptitle_y.map(|y| {
+        // Center suptitle over the plot frame span (so sidebar plots stay visually centered above
+        // the plot frame and headers), clamped gently within the canvas bounds so wide titles never clip.
+        let frame_cx = 0.5 * (first_frame_x0 + last_frame_x1);
+        let half_w = 0.5 * suptitle_w;
+        let lo = (half_w + 12.0).min(0.5 * width);
+        let hi = (width - half_w - 12.0).max(0.5 * width);
+        (frame_cx.clamp(lo, hi), y)
+    });
     let footnote_pos = spec.footnote.as_ref().map(|_| (first_frame_x0, height - 8.0 - 0.15 * footnote_h));
     let sidebar_rect = sidebar_x_span.map(|(sx, sw)| PadRect {
         x: sx,
@@ -1157,6 +1213,72 @@ mod tests {
             "header_right ({}) must align to plot frame right spine ({}), not canvas/sidebar edge",
             lay.fig_header_span.1,
             lay.panels[0].frame.x1
+        );
+    }
+
+    #[test]
+    fn figure_header_hugs_top_frame_tightly_and_suptitle_centers_on_plot() {
+        let spec = FigureSpec::from_json(
+            r##"{
+                "experiment": "none",
+                "width": 1360,
+                "height": 740,
+                "suptitle": "pp #rightarrow #tilde{#chi}_{1}^{#pm} #tilde{#chi}_{2}^{0} (Wino-bino)",
+                "header_left": "#bf{CMS + ATLAS}  SUSY Survey",
+                "header_right": "95% CL (#sqrt{s} = 13 TeV, Run 2)",
+                "sidebar": {
+                    "side": "right",
+                    "width_frac": 0.38,
+                    "blocks": [{"kind": "note", "text": "Summary"}]
+                },
+                "panels": [{
+                    "x_axis": {"range": [80, 500]},
+                    "y_axis": {"range": [0, 100]},
+                    "layers": [{"kind": "curve", "x": [100, 300], "y": [10, 80]}]
+                }]
+            }"##,
+        )
+        .unwrap();
+        let lay = solve_layout(&spec);
+        let f = &lay.panels[0].frame;
+        let hy = lay.fig_header_y.expect("fig_header_y set");
+        let gap = f.top - hy;
+        assert!(
+            (8.0..=14.0).contains(&gap),
+            "figure header baseline ({hy:.1}) should hug top frame ({:.1}) within 8..14px, got {gap:.1}px",
+            f.top
+        );
+        let (sup_x, _) = lay.suptitle_pos.expect("suptitle_pos set");
+        let frame_cx = 0.5 * (f.x0 + f.x1);
+        assert!(
+            (sup_x - frame_cx).abs() < 1.0,
+            "suptitle x ({sup_x:.1}) should center over plot frame ({frame_cx:.1}), not canvas midpoint ({:.1})",
+            0.5 * lay.width
+        );
+    }
+
+    #[test]
+    fn figure_header_hugs_top_row_in_grid_without_panel_titles() {
+        let spec = FigureSpec::from_json(
+            r##"{
+                "experiment": "none",
+                "header_left": "#bf{CMS + ATLAS}",
+                "header_right": "138 fb^{-1} (13 TeV)",
+                "layout": {"kind": "grid", "rows": 1, "cols": 2},
+                "panels": [
+                    {"x_axis": {"range": [0, 10]}, "y_axis": {"range": [0, 10]}, "layers": [{"kind": "curve", "x": [1, 9], "y": [1, 9]}]},
+                    {"x_axis": {"range": [0, 10]}, "y_axis": {"range": [0, 10]}, "layers": [{"kind": "curve", "x": [1, 9], "y": [9, 1]}]}
+                ]
+            }"##,
+        )
+        .unwrap();
+        let lay = solve_layout(&spec);
+        let hy = lay.fig_header_y.expect("fig_header_y set");
+        let gap = lay.panels[0].frame.top - hy;
+        assert!(
+            (8.0..=14.0).contains(&gap),
+            "grid figure header baseline ({hy:.1}) should hug top frame ({:.1}) within 8..14px, got {gap:.1}px",
+            lay.panels[0].frame.top
         );
     }
 }

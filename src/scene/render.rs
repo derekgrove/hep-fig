@@ -3578,7 +3578,13 @@ fn draw_panel_axes(
         if !f.logy && ydiv.exponent != 0 {
             let exp_txt = axis::exponent_text(ydiv.exponent);
             let exp_size = 0.032;
-            let stamp_above = pl.show_header && matches!(panel_label_loc(spec, panel), LabelLoc::AboveLeft | LabelLoc::Split);
+            let fig_hdr_hugs_top = spec.header_left.is_some()
+                && !pl.is_inset
+                && panel.title.is_none()
+                && panel.x2_axis.is_none();
+            let stamp_above = (pl.show_header
+                && matches!(panel_label_loc(spec, panel), LabelLoc::AboveLeft | LabelLoc::Split))
+                || fig_hdr_hugs_top;
             if stamp_above {
                 let y = (f.top - 12.0).max(exp_size * pad.height + 2.0);
                 Latex::new(&exp_txt, pix(f.x0 - 8.0), pix(y), exp_size, font, 31).draw(c, pad);

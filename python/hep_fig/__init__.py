@@ -70,7 +70,7 @@ try:
 
     Figure.register(RenderedFigure)
 except ImportError:
-    __version__ = "1.0.0-dev"
+    __version__ = "1.0.1-dev"
 
     class RenderedFigure:  # type: ignore[no-redef]
         """Placeholder when the native Rust extension ``hep_fig._native`` is not built."""
