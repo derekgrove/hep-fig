@@ -67,14 +67,19 @@ impl Face {
             Face::Sans => "font-family=\"TeX Gyre Heros\"",
             Face::SansBold => "font-family=\"TeX Gyre Heros\" font-weight=\"bold\"",
             Face::SansItalic => "font-family=\"TeX Gyre Heros\" font-style=\"italic\"",
-            Face::SansBoldItalic => "font-family=\"TeX Gyre Heros\" font-weight=\"bold\" font-style=\"italic\"",
+            Face::SansBoldItalic => {
+                "font-family=\"TeX Gyre Heros\" font-weight=\"bold\" font-style=\"italic\""
+            }
             Face::Serif | Face::Symbol => "font-family=\"TeX Gyre Termes\"",
         }
     }
 
     /// Whether this is a Helvetica face (whose `<` and `>` are drawn from Liberation Sans).
     pub fn is_sans(self) -> bool {
-        matches!(self, Face::Sans | Face::SansBold | Face::SansItalic | Face::SansBoldItalic)
+        matches!(
+            self,
+            Face::Sans | Face::SansBold | Face::SansItalic | Face::SansBoldItalic
+        )
     }
 
     fn index(self) -> usize {
@@ -192,7 +197,11 @@ fn root_fonts() -> &'static [Layout; 6] {
                 _ => continue,
             };
             let n = |k: usize| f.get(k).and_then(|v| v.parse::<i64>().ok());
-            let ch = |k: usize| f.get(k).and_then(|v| v.parse::<u32>().ok()).and_then(char::from_u32);
+            let ch = |k: usize| {
+                f.get(k)
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .and_then(char::from_u32)
+            };
             match f.get(1) {
                 Some(&"upm") => t[i].upm = n(2).unwrap_or(1000),
                 Some(&"glyph3") => t[i].glyph3 = n(2).unwrap_or(0),
@@ -287,8 +296,16 @@ fn afm_tables() -> &'static [HashMap<char, Metric>; 6] {
 fn ttf_faces() -> &'static [ttf_parser::Face<'static>; 6] {
     static FACES: OnceLock<[ttf_parser::Face<'static>; 6]> = OnceLock::new();
     FACES.get_or_init(|| {
-        let face = |data: &'static [u8]| ttf_parser::Face::parse(data, 0).expect("an embedded font");
-        [face(SANS), face(SANS_BOLD), face(SANS_ITALIC), face(SERIF), face(SANS_BOLD_ITALIC), face(ANGLES)]
+        let face =
+            |data: &'static [u8]| ttf_parser::Face::parse(data, 0).expect("an embedded font");
+        [
+            face(SANS),
+            face(SANS_BOLD),
+            face(SANS_ITALIC),
+            face(SERIF),
+            face(SANS_BOLD_ITALIC),
+            face(ANGLES),
+        ]
     })
 }
 
@@ -324,7 +341,14 @@ fn face_glyph_metric(f: &ttf_parser::Face<'_>, g: ttf_parser::GlyphId) -> Metric
     let u = f.units_per_em() as f64;
     (
         f.glyph_hor_advance(g).unwrap_or(0) as f64 / u,
-        f.glyph_bounding_box(g).map(|b| (b.x_min as f64 / u, b.y_min as f64 / u, b.x_max as f64 / u, b.y_max as f64 / u)),
+        f.glyph_bounding_box(g).map(|b| {
+            (
+                b.x_min as f64 / u,
+                b.y_min as f64 / u,
+                b.x_max as f64 / u,
+                b.y_max as f64 / u,
+            )
+        }),
     )
 }
 
@@ -333,7 +357,10 @@ fn metric(c: char, face: Face) -> Metric {
     let l = &root_fonts()[face.index()];
     if let Some((adv, bbox)) = l.glyphs.get(&c) {
         let u = l.upm as f64;
-        return (*adv as f64 / u, bbox.map(|(a, b, c2, d)| (a as f64 / u, b as f64 / u, c2 as f64 / u, d as f64 / u)));
+        return (
+            *adv as f64 / u,
+            bbox.map(|(a, b, c2, d)| (a as f64 / u, b as f64 / u, c2 as f64 / u, d as f64 / u)),
+        );
     }
     if let Some(m) = afm_tables()[face.index()].get(&c) {
         return *m;
@@ -362,10 +389,13 @@ pub fn symbol_shift(c: char, face: Face) -> f64 {
     }
     let f = &ttf_faces()[3];
     let drawn = if let Some(g) = f.glyph_index(c) {
-        f.glyph_hor_advance(g).map_or(0.0, |a| a as f64 / f.units_per_em() as f64)
+        f.glyph_hor_advance(g)
+            .map_or(0.0, |a| a as f64 / f.units_per_em() as f64)
     } else {
         let lib = liberation_face();
-        lib.glyph_index(c).and_then(|g| lib.glyph_hor_advance(g)).map_or(0.0, |a| a as f64 / lib.units_per_em() as f64)
+        lib.glyph_index(c)
+            .and_then(|g| lib.glyph_hor_advance(g))
+            .map_or(0.0, |a| a as f64 / lib.units_per_em() as f64)
     };
     0.5 * (advance(c, face) - drawn)
 }
@@ -403,7 +433,10 @@ pub fn extent(text: &str, face: Face, px: f64) -> Extent {
     let glyph = |c: char| -> Glyph {
         l.glyphs.get(&c).copied().unwrap_or_else(|| {
             let (adv, bbox) = metric(c, face);
-            (units(adv), bbox.map(|(a, b, c2, d)| (units(a), units(b), units(c2), units(d))))
+            (
+                units(adv),
+                bbox.map(|(a, b, c2, d)| (units(a), units(b), units(c2), units(d))),
+            )
         })
     };
     let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
@@ -418,7 +451,12 @@ pub fn extent(text: &str, face: Face, px: f64) -> Extent {
         let (adv, bbox) = glyph(c);
         // an empty glyph (a blank) has the control box (0, 0, 0, 0), wherever it is
         let (a, b, cx, d) = bbox.map_or((0, 0, 0, 0), |(a, b, c2, d)| {
-            (pen + mulfix(a, scale), mulfix(b, scale), pen + mulfix(c2, scale), mulfix(d, scale))
+            (
+                pen + mulfix(a, scale),
+                mulfix(b, scale),
+                pen + mulfix(c2, scale),
+                mulfix(d, scale),
+            )
         });
         x0 = x0.min(a);
         y0 = y0.min(b);
@@ -429,12 +467,20 @@ pub fn extent(text: &str, face: Face, px: f64) -> Extent {
     // TTF::PrepareString: trailing blanks count the whole-pixel advance of glyph 3 of the font file (quotedbl in
     // FreeSans and FreeSerif, space in symbol.ttf), not the blank's
     let blanks = text.chars().rev().take_while(|&c| c == ' ').count() as i64;
-    let glyph3 = if l.glyph3 > 0 { l.glyph3 } else { units(advance(' ', face)) };
+    let glyph3 = if l.glyph3 > 0 {
+        l.glyph3
+    } else {
+        units(advance(' ', face))
+    };
     let trailing = blanks * (mulfix(glyph3, scale) >> 6);
     // ft_glyph_bbox_pixels: the box grown to whole pixels
     let (x0, y0) = (x0.div_euclid(64), y0.div_euclid(64));
     let (x1, y1) = ((x1 + 63).div_euclid(64), (y1 + 63).div_euclid(64));
-    Extent { width: (x1 + (-x0).max(0) + trailing) as f64, ascent: y1 as f64, descent: y0.abs() as f64 }
+    Extent {
+        width: (x1 + (-x0).max(0) + trailing) as f64,
+        ascent: y1 as f64,
+        descent: y0.abs() as f64,
+    }
 }
 
 /// The fonts as the SVG renderers look them up.
@@ -442,7 +488,14 @@ pub fn database() -> Arc<usvg::fontdb::Database> {
     static DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     DB.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
-        for data in [SANS, SANS_BOLD, SANS_ITALIC, SERIF, ANGLES, SANS_BOLD_ITALIC] {
+        for data in [
+            SANS,
+            SANS_BOLD,
+            SANS_ITALIC,
+            SERIF,
+            ANGLES,
+            SANS_BOLD_ITALIC,
+        ] {
             db.load_font_data(data.to_vec());
         }
         db.set_sans_serif_family("TeX Gyre Heros");
@@ -469,11 +522,16 @@ mod tests {
         // the drawing fonts have the same widths
         let f = &ttf_faces()[0];
         let g = f.glyph_index('M').unwrap();
-        assert!((f.glyph_hor_advance(g).unwrap() as f64 / f.units_per_em() as f64 - 0.833).abs() < 0.001);
+        assert!(
+            (f.glyph_hor_advance(g).unwrap() as f64 / f.units_per_em() as f64 - 0.833).abs()
+                < 0.001
+        );
         let e = extent("10", Face::Sans, 16.0);
-        assert!(e.width > 16.0 && e.width < 19.0 && e.ascent == 12.0, "{e:?}");
+        assert!(
+            e.width > 16.0 && e.width < 19.0 && e.ascent == 12.0,
+            "{e:?}"
+        );
         // a trailing blank counts glyph 3 (quotedbl, 333/1000) in whole pixels: 15 px -> 5
         assert_eq!(extent(" ", Face::Sans, 15.0).width, 5.0);
-
     }
 }

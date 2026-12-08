@@ -30,8 +30,8 @@ mod zscore;
 
 pub use points::{points, points_with_label, points_with_theme, write_points, Series};
 pub use yield_tables::{
-    write_yield_tables, yield_tables, yield_tables_with_options, yield_tables_with_preset, yield_tables_with_signals,
-    TableLabels,
+    write_yield_tables, yield_tables, yield_tables_with_options, yield_tables_with_preset,
+    yield_tables_with_signals, TableLabels,
 };
 
 use std::cell::RefCell;
@@ -79,7 +79,10 @@ impl Table {
     fn parse(text: &str, into: &mut Table) -> Result<(), String> {
         let v: toml::Value = text.parse().map_err(|e| format!("not valid TOML: {e}"))?;
         if let Some(f) = v.get("fallback").and_then(|f| f.as_array()) {
-            into.fallback = f.iter().filter_map(|c| c.as_str().and_then(Color::hex)).collect();
+            into.fallback = f
+                .iter()
+                .filter_map(|c| c.as_str().and_then(Color::hex))
+                .collect();
         }
         if let Some(p) = v.get("process").and_then(|p| p.as_table()) {
             for (name, e) in p {
@@ -87,7 +90,8 @@ impl Table {
                     into.labels.insert(name.clone(), l.to_string());
                 }
                 if let Some(c) = e.get("color").and_then(|c| c.as_str()) {
-                    let c = Color::hex(c).ok_or(format!("process {name}: color '{c}' is not #rrggbb"))?;
+                    let c = Color::hex(c)
+                        .ok_or(format!("process {name}: color '{c}' is not #rrggbb"))?;
                     into.colors.insert(name.clone(), c);
                 }
             }
@@ -118,8 +122,13 @@ pub struct Ku {
 
 impl Ku {
     pub fn new() -> Ku {
-        let mut table = Table { labels: HashMap::new(), colors: HashMap::new(), fallback: Vec::new() };
-        Table::parse(include_str!("processes.toml"), &mut table).expect("the built-in process table");
+        let mut table = Table {
+            labels: HashMap::new(),
+            colors: HashMap::new(),
+            fallback: Vec::new(),
+        };
+        Table::parse(include_str!("processes.toml"), &mut table)
+            .expect("the built-in process table");
         Ku {
             table,
             assigned: RefCell::new((0, HashMap::new())),
@@ -147,7 +156,12 @@ impl Ku {
     }
 
     /// Colour for a process in [`Preset::Generic`] mode: explicit `--processes` colour wins, else the active theme palette.
-    pub(super) fn generic_color(&self, process: &str, theme: crate::plots::Theme, idx: usize) -> Color {
+    pub(super) fn generic_color(
+        &self,
+        process: &str,
+        theme: crate::plots::Theme,
+        idx: usize,
+    ) -> Color {
         if let Some(&c) = self.user_colors.get(process) {
             return c;
         }
@@ -162,19 +176,32 @@ impl Ku {
         if let Some(c) = a.1.get(process) {
             return *c;
         }
-        let c = self.table.fallback.get(a.0 % self.table.fallback.len().max(1)).copied().unwrap_or(Color::BLACK);
+        let c = self
+            .table
+            .fallback
+            .get(a.0 % self.table.fallback.len().max(1))
+            .copied()
+            .unwrap_or(Color::BLACK);
         a.0 += 1;
         a.1.insert(process.to_string(), c);
         c
     }
 
     fn label(&self, process: &str) -> String {
-        self.table.labels.get(process).cloned().unwrap_or_else(|| process.to_string())
+        self.table
+            .labels
+            .get(process)
+            .cloned()
+            .unwrap_or_else(|| process.to_string())
     }
 
     /// The framework's title of a process (`m_Title`), if it has a non-empty one.
     fn title(&self, process: &str) -> Option<String> {
-        self.table.labels.get(process).filter(|l| !l.is_empty()).cloned()
+        self.table
+            .labels
+            .get(process)
+            .filter(|l| !l.is_empty())
+            .cloned()
     }
 
     /// A signal's axis label in significance plots: a `--processes` label, else the built-in title, else the name.
@@ -182,7 +209,11 @@ impl Ku {
         if let Some(l) = self.user_labels.get(signal) {
             return l.clone();
         }
-        self.table.labels.get(signal).cloned().unwrap_or_else(|| signal.to_string())
+        self.table
+            .labels
+            .get(signal)
+            .cloned()
+            .unwrap_or_else(|| signal.to_string())
     }
 
     /// A row label in 2D yield tables: a `--processes` label, else the built-in title, else the name.
@@ -226,7 +257,12 @@ impl PadBox {
         self.bottom - ndc * self.height()
     }
     fn frame(&self, top_margin: f64, bottom_margin: f64) -> Frame {
-        Frame { x0: LEFT * W, x1: (1.0 - RIGHT) * W, top: self.y(1.0 - top_margin), bottom: self.y(bottom_margin) }
+        Frame {
+            x0: LEFT * W,
+            x1: (1.0 - RIGHT) * W,
+            top: self.y(1.0 - top_margin),
+            bottom: self.y(bottom_margin),
+        }
     }
 }
 
@@ -237,7 +273,11 @@ fn thin(color: Color) -> Stroke {
 }
 
 fn dotted() -> Stroke {
-    Stroke { color: Color::BLACK, width: LINE_UNIT, dash: Some(vec![1.0 / PT, 2.0 / PT]) }
+    Stroke {
+        color: Color::BLACK,
+        width: LINE_UNIT,
+        dash: Some(vec![1.0 / PT, 2.0 / PT]),
+    }
 }
 
 /// Hatch the rectangle [x0, x1] x [y0, y1] with ROOT's style 3354, as `TPad::PaintHatches` does:
@@ -290,7 +330,15 @@ fn point(c: &mut Canvas, f: &Frame, xl: f64, xh: f64, y: f64, ylo: f64, yhi: f64
 
 /// A set name as a file name: letters, digits, `-` and `.` kept, everything else `_`.
 fn file_name(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect()
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// The x-axis tick labels for `n` bins (`docs/cleanroom/bins_and_brackets.md` section 8): vertical beyond 30 bins,
@@ -329,7 +377,12 @@ fn bracket_marks(tiers: &[bins::Tier], tick_labels: &[String]) -> Vec<Mark> {
     let clearance = if !ticks_drawn {
         0.005
     } else if vertical {
-        let longest = tick_labels.iter().map(|l| l.len()).max().unwrap_or(0).max(1) as f64;
+        let longest = tick_labels
+            .iter()
+            .map(|l| l.len())
+            .max()
+            .unwrap_or(0)
+            .max(1) as f64;
         (0.005 + tick_size * 0.55 * longest + 0.01).min(0.175)
     } else {
         (0.005 + tick_size * 1.01 + 0.001).min(0.175)
@@ -354,10 +407,17 @@ fn bracket_marks(tiers: &[bins::Tier], tick_labels: &[String]) -> Vec<Mark> {
                     Mark::Line(x1, bar, x1, end),
                     Mark::Line(x2, bar, x2, end),
                 ]);
-                let padding = if b.text.contains(['^', '_']) { 0.13 * height } else { 0.08 * height };
+                let padding = if b.text.contains(['^', '_']) {
+                    0.13 * height
+                } else {
+                    0.08 * height
+                };
                 let by_width = (0.65 * (x2 - x1)).clamp(0.02, 0.1) + 0.004 * t as f64;
                 let by_bin = (0.8 * bin).clamp(0.04, 0.1);
-                let size = (bar - lower - 2.0 * padding).max(0.02).min(by_width.max(by_bin)).min(0.1);
+                let size = (bar - lower - 2.0 * padding)
+                    .max(0.02)
+                    .min(by_width.max(by_bin))
+                    .min(0.1);
                 ((bar + lower) / 2.0 - 0.001, size)
             };
             marks.push(Mark::Text(b.text.clone(), xc, y, size, 22));
@@ -388,11 +448,23 @@ fn draw_brackets(c: &mut Canvas, pad: &PadBox, tiers: &[bins::Tier], tick_labels
 fn linear_ticks(lo: f64, hi: f64, n1: i32, n2: i32) -> (Vec<f64>, Vec<f64>) {
     let axis = linear(lo, hi, 100 * n2 + n1);
     let labelled = axis.labels.len();
-    let step = if labelled > 1 { (axis.high - axis.low) / (labelled - 1) as f64 } else { hi - lo };
+    let step = if labelled > 1 {
+        (axis.high - axis.low) / (labelled - 1) as f64
+    } else {
+        hi - lo
+    };
     let slack = 1e-9 * (hi - lo);
     let inside = |v: &f64| *v >= lo - slack && *v <= hi + slack;
-    let majors = (0..labelled).map(|i| axis.low + i as f64 * step).filter(inside).collect();
-    let minors = axis.ticks.iter().map(|t| lo + t.at * (hi - lo)).filter(inside).collect();
+    let majors = (0..labelled)
+        .map(|i| axis.low + i as f64 * step)
+        .filter(inside)
+        .collect();
+    let minors = axis
+        .ticks
+        .iter()
+        .map(|t| lo + t.at * (hi - lo))
+        .filter(inside)
+        .collect();
     (majors, minors)
 }
 
@@ -416,13 +488,20 @@ impl Style for Ku {
 
     fn stack_path(&self, group: &str, fit: &str, ext: &str) -> PathBuf {
         // PlottingTools.h: pdfs/<SanitizeString(group)>/can_stack_shapes_<fit>_<group>.pdf
-        let clean: String = group.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+        let clean: String = group
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
         PathBuf::from(&clean).join(format!("can_stack_shapes_{fit}_{clean}.{ext}"))
     }
 
     fn add_processes(&mut self, path: &Path) -> Result<(), String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut mine = Table { labels: HashMap::new(), colors: HashMap::new(), fallback: Vec::new() };
+        let mut mine = Table {
+            labels: HashMap::new(),
+            colors: HashMap::new(),
+            fallback: Vec::new(),
+        };
         Table::parse(&text, &mut mine).map_err(|e| format!("{}: {e}", path.display()))?;
         self.user_labels.extend(mine.labels.clone());
         self.user_colors.extend(mine.colors.clone());
@@ -446,14 +525,25 @@ impl Style for Ku {
     }
 
     fn cutflow2d_path(&self, group: &str, mode: &str, ext: &str) -> PathBuf {
-        PathBuf::from(format!("{}_Cutflow2D_{mode}.{ext}", group.replace([' ', '/'], "_")))
+        PathBuf::from(format!(
+            "{}_Cutflow2D_{mode}.{ext}",
+            group.replace([' ', '/'], "_")
+        ))
     }
 
-    fn impacts(&self, impacts: &crate::impacts::Impacts, options: &ImpactsOptions) -> Result<Vec<Figure>, String> {
+    fn impacts(
+        &self,
+        impacts: &crate::impacts::Impacts,
+        options: &ImpactsOptions,
+    ) -> Result<Vec<Figure>, String> {
         impacts::draw(self, impacts, options)
     }
 
-    fn limits_with(&self, limits: &crate::limits::Limits, options: &LimitsOptions) -> Result<Vec<Figure>, String> {
+    fn limits_with(
+        &self,
+        limits: &crate::limits::Limits,
+        options: &LimitsOptions,
+    ) -> Result<Vec<Figure>, String> {
         limits::draw(self, limits, options)
     }
 
@@ -490,10 +580,16 @@ mod tests {
     fn ratio_axis_like_root() {
         // the reference 0J High-PTISR Mid-RISR fit_b ratio pad: range 0.4671..1.6641 gives 0.5, 1, 1.5
         let (maj, min) = linear_ticks(0.4671, 1.6641, 5, 5);
-        assert_eq!(maj.iter().map(|v| number(*v)).collect::<Vec<_>>(), ["0.5", "1", "1.5"]);
+        assert_eq!(
+            maj.iter().map(|v| number(*v)).collect::<Vec<_>>(),
+            ["0.5", "1", "1.5"]
+        );
         assert!(min.len() == 12, "{min:?}");
         let (maj, _) = linear_ticks(0.55, 1.48, 5, 5);
-        assert_eq!(maj.iter().map(|v| number(*v)).collect::<Vec<_>>(), ["0.6", "0.8", "1", "1.2", "1.4"]);
+        assert_eq!(
+            maj.iter().map(|v| number(*v)).collect::<Vec<_>>(),
+            ["0.6", "0.8", "1", "1.2", "1.4"]
+        );
     }
 
     #[test]
@@ -502,7 +598,8 @@ mod tests {
         assert_eq!(ku.significance_label("sig_m300"), "sig_m300");
         assert_eq!(ku.cutflow_label("ttbar"), "t #bar{t} + X");
         assert_eq!(ku.cutflow_label("sig_m300"), "sig_m300");
-        ku.user_labels.insert("sig_m300".into(), "Signal (m = 300 GeV)".into());
+        ku.user_labels
+            .insert("sig_m300".into(), "Signal (m = 300 GeV)".into());
         assert_eq!(ku.significance_label("sig_m300"), "Signal (m = 300 GeV)");
         assert_eq!(ku.cutflow_label("sig_m300"), "Signal (m = 300 GeV)");
     }
@@ -529,7 +626,13 @@ mod tests {
             text: text.into(),
             caption: caption.into(),
         };
-        spans.iter().map(|tier| bins::Tier { variable: "tier", brackets: tier.iter().map(bracket).collect() }).collect()
+        spans
+            .iter()
+            .map(|tier| bins::Tier {
+                variable: "tier",
+                brackets: tier.iter().map(bracket).collect(),
+            })
+            .collect()
     }
 
     fn assert_marks(got: &[Mark], want: &[Mark]) {
@@ -551,10 +654,16 @@ mod tests {
 
     #[test]
     fn brackets_spec_section_9() {
-        let text = |s: &str, x: f64, y: f64, size: f64, align: u8| Mark::Text(s.into(), x, y, size, align);
+        let text =
+            |s: &str, x: f64, y: f64, size: f64, align: u8| Mark::Text(s.into(), x, y, size, align);
         // all_ticks_same: the innermost tier is quiet when the tick labels are not drawn
         let t = tiers(&[
-            &[(1, 1, "[0,10]", "M_{#perp}"), (2, 2, " > 10", ""), (3, 3, "[0,10]", ""), (4, 4, " > 10", "")],
+            &[
+                (1, 1, "[0,10]", "M_{#perp}"),
+                (2, 2, " > 10", ""),
+                (3, 3, "[0,10]", ""),
+                (4, 4, " > 10", ""),
+            ],
             &[(1, 2, "[0.8,0.9]", "R_{ISR}"), (3, 4, "[0.9,1]", "")],
         ]);
         let ticks = vec!["#it{l}^{#pm}#it{l}^{#pm}".to_string(); 4];
@@ -599,8 +708,16 @@ mod tests {
             })
             .collect();
         let t = tiers(&[&mperp, &risr]);
-        let ticks: Vec<String> =
-            (0..32).map(|i| if i % 2 == 0 { "e^{+}e^{-}" } else { "#mu^{+}#mu^{-}" }.to_string()).collect();
+        let ticks: Vec<String> = (0..32)
+            .map(|i| {
+                if i % 2 == 0 {
+                    "e^{+}e^{-}"
+                } else {
+                    "#mu^{+}#mu^{-}"
+                }
+                .to_string()
+            })
+            .collect();
         let marks = bracket_marks(&t, &ticks);
         assert_eq!(marks.len(), 16 * 4 + 1 + 4 * 4 + 1);
         assert_marks(
@@ -631,7 +748,14 @@ mod tests {
     fn hatch_lines_where_root_puts_them() {
         // Run2_3L_Silver fit_b, ROOT's PDF (points, y up): in the ratio pad (rows 336..638.4, 303 whole pixels)
         // the band of the bin 345.827..371.339 has a hatch line from (371.339, 84.0656) to (357.914, 70.6681).
-        let ratio = PadBox { top: 0.5 * H, bottom: 0.95 * H, text: Pad { height: 0.45 * H, ttf_height: 302.0 } };
+        let ratio = PadBox {
+            top: 0.5 * H,
+            bottom: 0.95 * H,
+            text: Pad {
+                height: 0.45 * H,
+                ttf_height: 302.0,
+            },
+        };
         let px = |x: f64, y: f64| (x / PT, (H * PT - y) / PT);
         let (lo, hi) = (px(345.827, 70.6681), px(371.339, 120.0));
         let mut c = Canvas::new(W, H, PT);
@@ -639,7 +763,13 @@ mod tests {
         let near = |a: f64, b: f64| (a - b).abs() * PT < 2e-3;
         let (p, q) = (px(371.339, 84.0656), px(357.914, 70.6681));
         let found = c.svg().lines().any(|l| {
-            let v: Vec<f64> = l.split('"').skip(1).step_by(2).take(4).filter_map(|t| t.parse().ok()).collect();
+            let v: Vec<f64> = l
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .take(4)
+                .filter_map(|t| t.parse().ok())
+                .collect();
             v.len() == 4 && near(v[0], p.0) && near(v[1], p.1) && near(v[2], q.0) && near(v[3], q.1)
         });
         assert!(found, "{}", c.svg());

@@ -13,8 +13,9 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex};
 
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_header_above, draw_ref_lines, json_f64_vec, place_legend,
-    redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
+    draw_annotations, draw_axes_with_grid, draw_header_above, draw_ref_lines, json_f64_vec,
+    place_legend, redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem,
+    H, W,
 };
 
 pub const SCHEMA: &str = r#"{
@@ -61,31 +62,72 @@ impl NllSpec {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         let meta = Meta::from_json(&v, "#mu", "#minus2 #Delta ln L", false);
         let theme = meta.theme;
-        let arr = v.get("curves").and_then(Value::as_array).ok_or("missing \"curves\" array")?;
+        let arr = v
+            .get("curves")
+            .and_then(Value::as_array)
+            .ok_or("missing \"curves\" array")?;
         if arr.is_empty() {
             return Err("\"curves\" must contain at least one curve".into());
         }
-        let default_styles = [LineStyle::Solid, LineStyle::Dashed, LineStyle::Dotted, LineStyle::DashDot];
+        let default_styles = [
+            LineStyle::Solid,
+            LineStyle::Dashed,
+            LineStyle::Dotted,
+            LineStyle::DashDot,
+        ];
         let mut curves = Vec::new();
         for (i, item) in arr.iter().enumerate() {
-            let label = item.get("label").and_then(Value::as_str).unwrap_or("Scan").to_string();
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Scan")
+                .to_string();
             let x = json_f64_vec(item, "x")?;
             let y = json_f64_vec(item, "y")?;
             if x.len() < 2 || x.len() != y.len() {
-                return Err(format!("curve \"{label}\": x and y must have equal length >= 2"));
+                return Err(format!(
+                    "curve \"{label}\": x and y must have equal length >= 2"
+                ));
             }
             let color = if i == 0 && item.get("color").is_none() {
                 Color::BLACK
             } else {
-                theme.parse_color(item.get("color").and_then(Value::as_str), i.saturating_sub(1))
+                theme.parse_color(
+                    item.get("color").and_then(Value::as_str),
+                    i.saturating_sub(1),
+                )
             };
-            let style = LineStyle::parse(item.get("style").and_then(Value::as_str), default_styles[i % default_styles.len()]);
-            curves.push(NllCurve { label, x, y, color, style });
+            let style = LineStyle::parse(
+                item.get("style").and_then(Value::as_str),
+                default_styles[i % default_styles.len()],
+            );
+            curves.push(NllCurve {
+                label,
+                x,
+                y,
+                color,
+                style,
+            });
         }
-        let show_cl_lines = v.get("show_cl_lines").and_then(Value::as_bool).unwrap_or(true);
-        let best_fit_label = v.get("best_fit_label").and_then(Value::as_str).map(String::from);
-        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopCenter);
-        Ok(NllSpec { meta, curves, show_cl_lines, best_fit_label, legend_pos })
+        let show_cl_lines = v
+            .get("show_cl_lines")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let best_fit_label = v
+            .get("best_fit_label")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let legend_pos = LegendPos::parse(
+            v.get("legend_pos").and_then(Value::as_str),
+            LegendPos::TopCenter,
+        );
+        Ok(NllSpec {
+            meta,
+            curves,
+            show_cl_lines,
+            best_fit_label,
+            legend_pos,
+        })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -101,7 +143,9 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
             .iter()
             .flat_map(|c| c.x.iter().copied())
             .filter(|v| v.is_finite())
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            })
     });
     let (ymin, ymax) = spec.meta.y_range.unwrap_or_else(|| {
         let raw_hi = spec
@@ -110,7 +154,9 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
             .flat_map(|c| c.y.iter().copied())
             .filter(|v| v.is_finite())
             .fold(0.0f64, f64::max);
-        let hi = raw_hi.min(10.0).max(if spec.show_cl_lines { 6.5 } else { 1.0 });
+        let hi = raw_hi
+            .min(10.0)
+            .max(if spec.show_cl_lines { 6.5 } else { 1.0 });
         (0.0, hi)
     });
 
@@ -124,8 +170,25 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
     let f = pad_rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
 
     let theme = spec.meta.theme;
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
-    draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
+    draw_axes_with_grid(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.x_title,
+        &spec.meta.y_title,
+        true,
+        theme,
+        spec.meta.grid,
+    );
 
     let mut obstacles = LegendObstacles::with_prefer(&[
         LegendPos::TopCenter,
@@ -148,21 +211,47 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
             }
         }
     }
-    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &f,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
 
     for curve in &spec.curves {
         let mut order: Vec<usize> = (0..curve.x.len()).collect();
         order.sort_by(|&a, &b| curve.x[a].total_cmp(&curve.x[b]));
-        let pts: Vec<(f64, f64)> = order.iter().map(|&i| (f.px(curve.x[i]), f.py(curve.y[i]))).collect();
+        let pts: Vec<(f64, f64)> = order
+            .iter()
+            .map(|&i| (f.px(curve.x[i]), f.py(curve.y[i])))
+            .collect();
         let s = curve.style.stroke(&c, curve.color, 2.8);
         c.polyline(&pts, &s);
         obstacles.push_polyline(pts, 1.0);
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
 
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
     draw_header_above(&mut c, &pad, &f, &spec.meta, 0.042);
 
     let items: Vec<RichLegendItem> = spec

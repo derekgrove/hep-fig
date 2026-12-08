@@ -13,7 +13,12 @@ const EDGE: f64 = 1e-4;
 
 /// The polylines of the line through `x`, `y` clipped to the frame (xmin, ymin, xmax, ymax), appended to `out`:
 /// each stretch inside the frame is one polyline, cut where it crosses an edge.
-pub fn clipped_polylines(x: &[f64], y: &[f64], frame: (f64, f64, f64, f64), out: &mut Vec<Vec<(f64, f64)>>) {
+pub fn clipped_polylines(
+    x: &[f64],
+    y: &[f64],
+    frame: (f64, f64, f64, f64),
+    out: &mut Vec<Vec<(f64, f64)>>,
+) {
     let (xmin, ymin, xmax, ymax) = frame;
     let (ex, ey) = (EDGE * (xmax - xmin).abs(), EDGE * (ymax - ymin).abs());
     // points a hair outside are moved onto the edge
@@ -26,8 +31,11 @@ pub fn clipped_polylines(x: &[f64], y: &[f64], frame: (f64, f64, f64, f64), out:
             v
         }
     };
-    let pts: Vec<(f64, f64)> =
-        x.iter().zip(y).map(|(&a, &b)| (snap(a, xmin, xmax, ex), snap(b, ymin, ymax, ey))).collect();
+    let pts: Vec<(f64, f64)> = x
+        .iter()
+        .zip(y)
+        .map(|(&a, &b)| (snap(a, xmin, xmax, ex), snap(b, ymin, ymax, ey)))
+        .collect();
     let mut run: Vec<(f64, f64)> = Vec::new();
     let mut flush = |run: &mut Vec<(f64, f64)>| {
         if run.len() >= 2 {
@@ -82,7 +90,10 @@ fn spline(pts: &[(f64, f64)], closed: bool) -> Vec<(f64, f64)> {
         } else if i < 0 {
             (2.0 * pts[0].0 - pts[1].0, 2.0 * pts[0].1 - pts[1].1)
         } else if i as usize >= n {
-            (2.0 * pts[n - 1].0 - pts[n - 2].0, 2.0 * pts[n - 1].1 - pts[n - 2].1)
+            (
+                2.0 * pts[n - 1].0 - pts[n - 2].0,
+                2.0 * pts[n - 1].1 - pts[n - 2].1,
+            )
         } else {
             pts[i as usize]
         }
@@ -157,7 +168,10 @@ pub fn smooth_curve(x: &[f64], y: &[f64], frame: (f64, f64, f64, f64)) -> Vec<Ve
                 }
             }
         };
-        let (xs, ys): (Vec<f64>, Vec<f64>) = line.iter().map(|&(a, b)| (x0 + a * sx, y0 + b * sy)).unzip();
+        let (xs, ys): (Vec<f64>, Vec<f64>) = line
+            .iter()
+            .map(|&(a, b)| (x0 + a * sx, y0 + b * sy))
+            .unzip();
         clipped_polylines(&xs, &ys, frame, &mut out);
     }
     out
@@ -170,16 +184,28 @@ mod tests {
     #[test]
     fn clipping_splits_at_the_edges() {
         let mut out = Vec::new();
-        clipped_polylines(&[0.5, 0.5, 0.5, 2.0, 0.5], &[0.2, 0.5, 0.8, 0.8, 0.9], (0.0, 0.0, 1.0, 1.0), &mut out);
+        clipped_polylines(
+            &[0.5, 0.5, 0.5, 2.0, 0.5],
+            &[0.2, 0.5, 0.8, 0.8, 0.9],
+            (0.0, 0.0, 1.0, 1.0),
+            &mut out,
+        );
         // the run up to the exit, then the re-entering segment alone
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].len(), 4);
         assert_eq!(out[0][3], (1.0, 0.8));
-        assert!((out[1][0].0 - 1.0).abs() < 1e-12 && (out[1][0].1 - (0.8 + 0.1 / 1.5)).abs() < 1e-12);
+        assert!(
+            (out[1][0].0 - 1.0).abs() < 1e-12 && (out[1][0].1 - (0.8 + 0.1 / 1.5)).abs() < 1e-12
+        );
         assert_eq!(out[1][1], (0.5, 0.9));
         // a point a hair outside counts as on the edge: one polyline
         let mut out = Vec::new();
-        clipped_polylines(&[0.2, 1.00001, 0.2], &[0.5, 0.5, 0.6], (0.0, 0.0, 1.0, 1.0), &mut out);
+        clipped_polylines(
+            &[0.2, 1.00001, 0.2],
+            &[0.5, 0.5, 0.6],
+            (0.0, 0.0, 1.0, 1.0),
+            &mut out,
+        );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0][1], (1.0, 0.5));
         // all outside
@@ -196,12 +222,19 @@ mod tests {
         assert_eq!(lines.len(), 1);
         let pts: Vec<(f64, f64)> = lines.concat();
         for (&a, &b) in x.iter().zip(&y) {
-            assert!(pts.iter().any(|p| (p.0 - a).abs() < 1e-9 && (p.1 - b).abs() < 1e-9), "{a} {b}");
+            assert!(
+                pts.iter()
+                    .any(|p| (p.0 - a).abs() < 1e-9 && (p.1 - b).abs() < 1e-9),
+                "{a} {b}"
+            );
         }
         assert!(pts.len() > 10);
         // smooth: no sharp turn between neighbouring samples
         for w in pts.windows(3) {
-            let (u, v) = ((w[1].0 - w[0].0, w[1].1 - w[0].1), (w[2].0 - w[1].0, w[2].1 - w[1].1));
+            let (u, v) = (
+                (w[1].0 - w[0].0, w[1].1 - w[0].1),
+                (w[2].0 - w[1].0, w[2].1 - w[1].1),
+            );
             let cos = (u.0 * v.0 + u.1 * v.1) / ((u.0.hypot(u.1)) * (v.0.hypot(v.1)));
             assert!(cos > 0.8, "{w:?}");
         }
@@ -216,7 +249,9 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|l| l.iter().all(|p| p.1 <= 1.0 + 1e-12)));
         // a closed loop comes back to its start smoothly
-        let a: Vec<f64> = (0..8).map(|k| k as f64 * std::f64::consts::PI / 4.0).collect();
+        let a: Vec<f64> = (0..8)
+            .map(|k| k as f64 * std::f64::consts::PI / 4.0)
+            .collect();
         let mut x: Vec<f64> = a.iter().map(|t| 100.0 * t.cos()).collect();
         let mut y: Vec<f64> = a.iter().map(|t| 0.01 * t.sin()).collect();
         x.push(x[0]);
@@ -229,6 +264,9 @@ mod tests {
         let top = l.iter().map(|p| p.1).fold(f64::MIN, f64::max);
         assert!(top > 0.0099 && top < 0.0106, "{top}");
         // two points: a straight line
-        assert_eq!(smooth_curve(&[0.0, 1.0], &[0.0, 1.0], (-1.0, -1.0, 2.0, 2.0)), vec![vec![(0.0, 0.0), (1.0, 1.0)]]);
+        assert_eq!(
+            smooth_curve(&[0.0, 1.0], &[0.0, 1.0], (-1.0, -1.0, 2.0, 2.0)),
+            vec![vec![(0.0, 0.0), (1.0, 1.0)]]
+        );
     }
 }

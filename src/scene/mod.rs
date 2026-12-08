@@ -11,7 +11,10 @@ pub mod spec;
 
 pub use layout::{solve_layout, PanelLayout, SolvedLayout};
 pub use render::draw;
-pub use spec::{FigureSpec, Layer, LayerKind, LayoutKind, LayoutSpec, PanelSpec, SidebarBlock, SidebarSpec, SCHEMA};
+pub use spec::{
+    FigureSpec, Layer, LayerKind, LayoutKind, LayoutSpec, PanelSpec, SidebarBlock, SidebarSpec,
+    SCHEMA,
+};
 
 use crate::render::Canvas;
 
@@ -39,7 +42,8 @@ mod tests {
     #[test]
     fn showcase_1_three_pad_yield_ratio_significance_with_categories_and_brackets() {
         let cats = [
-            "SR1a", "SR1b", "SR1c", "SR2a", "SR2b", "SR2c", "SR3a", "SR3b", "SR3c", "SR4a", "SR4b", "SR4c",
+            "SR1a", "SR1b", "SR1c", "SR2a", "SR2b", "SR2c", "SR3a", "SR3b", "SR3c", "SR4a", "SR4b",
+            "SR4c",
         ];
         let spec_json = json!({
             "experiment": "cms",
@@ -166,14 +170,26 @@ mod tests {
         assert!((layout.panels[0].frame.x1 - layout.panels[2].frame.x1).abs() < 1e-6);
         assert!(layout.panels[0].frame.bottom < layout.panels[1].frame.top);
         assert!(layout.panels[1].frame.bottom < layout.panels[2].frame.top);
-        assert!(!layout.panels[0].draw_x_labels && !layout.panels[1].draw_x_labels && layout.panels[2].draw_x_labels);
+        assert!(
+            !layout.panels[0].draw_x_labels
+                && !layout.panels[1].draw_x_labels
+                && layout.panels[2].draw_x_labels
+        );
         assert!(layout.panels[2].cat_axis_margin > 20.0 && layout.panels[2].brackets_height > 30.0);
-        assert!(layout.panels[2].frame.bottom + layout.panels[2].cat_axis_margin + layout.panels[2].brackets_height <= layout.height);
+        assert!(
+            layout.panels[2].frame.bottom
+                + layout.panels[2].cat_axis_margin
+                + layout.panels[2].brackets_height
+                <= layout.height
+        );
 
         let canvas = draw(&spec).expect("render 3-pad figure");
         let svg = canvas.svg();
         // Verify off-scale crimson triangle marker & hatched clipPaths exist
-        assert!(svg.contains("#bd1f01"), "expected off-scale red triangle / signal curve");
+        assert!(
+            svg.contains("#bd1f01"),
+            "expected off-scale red triangle / signal curve"
+        );
         assert!(svg.contains("<clipPath"), "expected vector hatch clipPaths");
         let png = canvas.to_png(150.0).expect("PNG render");
         assert!(png.len() > 10_000);
@@ -349,10 +365,16 @@ mod tests {
         let layout = solve_layout(&spec);
         assert!(layout.sidebar_rect.is_some());
         let sr = layout.sidebar_rect.unwrap();
-        assert!(sr.x > layout.panels[0].frame.x1, "sidebar must clear main frame");
+        assert!(
+            sr.x > layout.panels[0].frame.x1,
+            "sidebar must clear main frame"
+        );
         assert!(layout.panels[1].is_inset);
         assert!(layout.panels[1].pad_rect.x >= layout.panels[0].frame.x0);
-        assert!(layout.panels[1].pad_rect.x + layout.panels[1].pad_rect.w <= layout.panels[0].frame.x1 + 1.0);
+        assert!(
+            layout.panels[1].pad_rect.x + layout.panels[1].pad_rect.w
+                <= layout.panels[0].frame.x1 + 1.0
+        );
 
         let canvas = draw(&spec).expect("render 2D overlay + sidebar + inset");
         let svg = canvas.svg();
@@ -390,7 +412,9 @@ mod tests {
                 let x = 200.0 + 60.0 * ix as f64;
                 let y = 50.0 + 45.0 * iy as f64;
                 if y < x - 80.0 {
-                    let eff = 0.45 * (-((x - 500.0) / 260.0).powi(2) - ((y - 180.0) / 180.0).powi(2)).exp() + 0.03;
+                    let eff = 0.45
+                        * (-((x - 500.0) / 260.0).powi(2) - ((y - 180.0) / 180.0).powi(2)).exp()
+                        + 0.03;
                     scatter.push(json!([x, y, eff]));
                 }
             }
@@ -535,7 +559,10 @@ mod tests {
 
         let canvas = draw(&spec).expect("render 1x2 grid");
         let svg = canvas.svg();
-        assert!(svg.contains("data:image/png;base64,"), "expected auto-rasterized 64x64 Delaunay heatmap");
+        assert!(
+            svg.contains("data:image/png;base64,"),
+            "expected auto-rasterized 64x64 Delaunay heatmap"
+        );
         assert!(svg.contains("Benchmark"), "expected callout box text");
         let png = canvas.to_png(150.0).expect("PNG render");
         assert!(png.len() > 15_000);
@@ -632,7 +659,12 @@ mod tests {
         assert!(FigureSpec::from_json("{}").is_err());
         assert!(FigureSpec::from_json(r#"{"panels": []}"#).is_err());
         assert!(FigureSpec::from_json(r#"{"panels": [{"layers": [{"kind": "bogus"}]}]}"#).is_err());
-        assert!(FigureSpec::from_json(r#"{"layout": {"kind": "invalid"}, "panels": [{}]}"#).is_err());
-        assert!(FigureSpec::from_json(r#"{"panels": [{"inset": {"parent": 0, "rect": [0,0,0.5,0.5]}}]}"#).is_err());
+        assert!(
+            FigureSpec::from_json(r#"{"layout": {"kind": "invalid"}, "panels": [{}]}"#).is_err()
+        );
+        assert!(FigureSpec::from_json(
+            r#"{"panels": [{"inset": {"parent": 0, "rect": [0,0,0.5,0.5]}}]}"#
+        )
+        .is_err());
     }
 }

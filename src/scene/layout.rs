@@ -88,7 +88,14 @@ pub fn resolve_cat_angle(panel: &PanelSpec, frame_w: f64, pad: Pad, font: u16) -
 }
 
 /// Build a [`CategoricalAxis`] configured consistently for both layout measurement and final drawing.
-pub fn build_categorical_x_axis(panel: &PanelSpec, x0: f64, x1: f64, y: f64, pad: Pad, font: u16) -> CategoricalAxis {
+pub fn build_categorical_x_axis(
+    panel: &PanelSpec,
+    x0: f64,
+    x1: f64,
+    y: f64,
+    pad: Pad,
+    font: u16,
+) -> CategoricalAxis {
     let angle = resolve_cat_angle(panel, (x1 - x0).abs(), pad, font);
     let label_size = panel.x_axis.label_size.unwrap_or(0.032);
     let mut axis = CategoricalAxis::new(x0, x1, y, panel.x_axis.categories.clone())
@@ -105,7 +112,10 @@ pub fn build_categorical_x_axis(panel: &PanelSpec, x0: f64, x1: f64, y: f64, pad
 
 /// Determine whether a panel should display a colorbar.
 pub fn panel_has_colorbar(panel: &PanelSpec) -> bool {
-    let has_heatmap = panel.layers.iter().any(|l| matches!(l.kind, LayerKind::Heatmap { .. }));
+    let has_heatmap = panel
+        .layers
+        .iter()
+        .any(|l| matches!(l.kind, LayerKind::Heatmap { .. }));
     match &panel.colorbar {
         Some(cb) => cb.show && (has_heatmap || cb.z_range.is_some()),
         None => has_heatmap,
@@ -130,7 +140,11 @@ pub fn panel_shows_header(spec: &FigureSpec, panel_idx: usize, first_main_idx: u
 
 /// Resolve the effective [`LabelLoc`] for a panel's header.
 pub fn panel_label_loc(spec: &FigureSpec, panel: &PanelSpec) -> LabelLoc {
-    panel.header.as_ref().and_then(|h| h.label_loc).unwrap_or(spec.theme.label_loc)
+    panel
+        .header
+        .as_ref()
+        .and_then(|h| h.label_loc)
+        .unwrap_or(spec.theme.label_loc)
 }
 
 /// Determine whether a panel needs space above `frame.top` for an experiment stamp or lumi label.
@@ -168,7 +182,13 @@ fn tick_outward_px(dir: TickDir, tick_len: f64) -> f64 {
 }
 
 /// Compute required left margin for a panel (y-tick labels / y-categories + y-title + bracket caption clearance).
-fn measure_left_margin(panel: &PanelSpec, pad: Pad, font: u16, avail_w: f64, include_brackets: bool) -> f64 {
+fn measure_left_margin(
+    panel: &PanelSpec,
+    pad: Pad,
+    font: u16,
+    avail_w: f64,
+    include_brackets: bool,
+) -> f64 {
     let tick_clear = tick_outward_px(panel.y_axis.tick_dir, 10.0);
     let mut margin = if !panel.y_axis.categories.is_empty() {
         let sz = panel.y_axis.label_size.unwrap_or(0.032);
@@ -186,7 +206,9 @@ fn measure_left_margin(panel: &PanelSpec, pad: Pad, font: u16, avail_w: f64, inc
     };
 
     if !panel.y_axis.title.is_empty() {
-        let th = Latex::new(&panel.y_axis.title, 0.0, 0.0, 0.040, font, 22).size(&pad).height();
+        let th = Latex::new(&panel.y_axis.title, 0.0, 0.0, 0.040, font, 22)
+            .size(&pad)
+            .height();
         margin += th.max(20.0) + 18.0;
     } else {
         margin += 12.0;
@@ -199,7 +221,11 @@ fn measure_left_margin(panel: &PanelSpec, pad: Pad, font: u16, avail_w: f64, inc
             .brackets
             .iter()
             .filter(|b| !b.caption.is_empty())
-            .map(|b| Latex::new(&b.caption, 0.0, 0.0, bsz, font, 32).size(&pad).width)
+            .map(|b| {
+                Latex::new(&b.caption, 0.0, 0.0, bsz, font, 32)
+                    .size(&pad)
+                    .width
+            })
             .fold(0.0f64, f64::max);
         if max_cap_w > 0.0 {
             margin = margin.max((max_cap_w + 18.0).min(138.0));
@@ -300,7 +326,9 @@ fn estimated_max_x(panel: &PanelSpec) -> Option<f64> {
                     }
                 }
             }
-            LayerKind::Band { x, x_hi, polygons, .. } => {
+            LayerKind::Band {
+                x, x_hi, polygons, ..
+            } => {
                 for &v in x.iter().chain(x_hi.iter()) {
                     if v.is_finite() {
                         hi = hi.max(v);
@@ -340,7 +368,11 @@ fn measure_right_margin(
             .map_or(0.0, |c| tick_outward_px(c.tick_dir, 9.0));
         let title_w = if has_title {
             let t = panel.colorbar.as_ref().map_or("", |c| c.title.as_str());
-            Latex::new(t, 0.0, 0.0, 0.036, font, 22).size(&pad).height().max(20.0) + 18.0
+            Latex::new(t, 0.0, 0.0, 0.036, font, 22)
+                .size(&pad)
+                .height()
+                .max(20.0)
+                + 18.0
         } else {
             10.0
         };
@@ -349,7 +381,11 @@ fn measure_right_margin(
     } else if let Some(ref y2) = panel.y2_axis {
         let tick_clear = tick_outward_px(y2.tick_dir, 10.0);
         let title_w = if !y2.title.is_empty() {
-            Latex::new(&y2.title, 0.0, 0.0, 0.038, font, 22).size(&pad).height().max(20.0) + 18.0
+            Latex::new(&y2.title, 0.0, 0.0, 0.038, font, 22)
+                .size(&pad)
+                .height()
+                .max(20.0)
+                + 18.0
         } else {
             12.0
         };
@@ -371,7 +407,10 @@ fn measure_right_margin(
         } else {
             "1200".to_string()
         };
-        let half_w = 0.5 * Latex::new(&sample, 0.0, 0.0, lsz, font, 21).size(&pad).width;
+        let half_w = 0.5
+            * Latex::new(&sample, 0.0, 0.0, lsz, font, 21)
+                .size(&pad)
+                .width;
         (half_w + 14.0).max(28.0)
     } else {
         24.0
@@ -384,7 +423,11 @@ fn measure_right_margin(
             let est_fw = (avail_w - left_m - right).max(120.0);
             let ov = categorical_right_overhang(panel, est_fw, pad, font);
             let needed = if ov > 0.0 {
-                if has_sidebar { (ov + 6.0 - 12.0).max(0.0) } else { ov + 14.0 }
+                if has_sidebar {
+                    (ov + 6.0 - 12.0).max(0.0)
+                } else {
+                    ov + 14.0
+                }
             } else {
                 0.0
             };
@@ -404,7 +447,9 @@ pub fn x2_top_reserve(panel: &PanelSpec, pad: Pad, font: u16) -> f64 {
     };
     let mut h = 30.0 + tick_outward_px(x2.tick_dir, 9.0);
     if !x2.title.is_empty() {
-        let th = Latex::new(&x2.title, 0.0, 0.0, 0.036, font, 22).size(&pad).height();
+        let th = Latex::new(&x2.title, 0.0, 0.0, 0.036, font, 22)
+            .size(&pad)
+            .height();
         h += th.max(18.0) + 10.0;
     }
     h
@@ -423,7 +468,11 @@ fn measure_top_margin(
     let x2_res = x2_top_reserve(p, pad, font);
     let has_stamp = panel_needs_above_header(spec, panel_idx, first_main_idx);
     let title_h = p.title.as_ref().map_or(0.0, |title| {
-        Latex::new(title, 0.0, 0.0, 0.038, font, 22).size(&pad).height().max(18.0) + 10.0
+        Latex::new(title, 0.0, 0.0, 0.038, font, 22)
+            .size(&pad)
+            .height()
+            .max(18.0)
+            + 10.0
     });
     let has_fig_header = is_top_row && (spec.header_left.is_some() || spec.header_right.is_some());
 
@@ -452,7 +501,12 @@ fn measure_top_margin(
 
 /// Compute required bottom margin below `frame.bottom` for a panel that draws x labels.
 /// Returns `(total_bottom_px, cat_axis_margin, brackets_height, bracket_font_size)`.
-fn measure_bottom_margin(panel: &PanelSpec, est_frame_w: f64, pad: Pad, font: u16) -> (f64, f64, f64, f64) {
+fn measure_bottom_margin(
+    panel: &PanelSpec,
+    est_frame_w: f64,
+    pad: Pad,
+    font: u16,
+) -> (f64, f64, f64, f64) {
     let bracket_font_size = 0.028;
     let mut cat_margin = 0.0;
     let mut brackets_h = 0.0;
@@ -461,18 +515,27 @@ fn measure_bottom_margin(panel: &PanelSpec, est_frame_w: f64, pad: Pad, font: u1
         cat_margin = cat.needed_bottom_margin(pad);
         let mut h = cat_margin;
         if !panel.x_axis.brackets.is_empty() {
-            brackets_h = bracket_tiers_height_with_font(&panel.x_axis.brackets, bracket_font_size, font, pad);
+            brackets_h = bracket_tiers_height_with_font(
+                &panel.x_axis.brackets,
+                bracket_font_size,
+                font,
+                pad,
+            );
             h += brackets_h + 4.0;
         }
         h
     } else {
         let tick_clear = tick_outward_px(panel.x_axis.tick_dir, 10.0);
-        let label_h = Latex::new("10^{#minus2}", 0.0, 0.0, 0.036, font, 21).size(&pad).height();
+        let label_h = Latex::new("10^{#minus2}", 0.0, 0.0, 0.036, font, 21)
+            .size(&pad)
+            .height();
         tick_clear + label_h.max(20.0) + 12.0
     };
 
     if !panel.x_axis.title.is_empty() {
-        let th = Latex::new(&panel.x_axis.title, 0.0, 0.0, 0.040, font, 22).size(&pad).height();
+        let th = Latex::new(&panel.x_axis.title, 0.0, 0.0, 0.040, font, 22)
+            .size(&pad)
+            .height();
         bottom += th.max(20.0) + 12.0;
     } else {
         bottom += 8.0;
@@ -559,7 +622,10 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
     let font = spec.theme.font;
     let make_fig_pad = |w: f64, h: f64| -> Pad {
         let ph = w.min(h).clamp(540.0, 680.0);
-        Pad { height: ph, ttf_height: ph.trunc() }
+        Pad {
+            height: ph,
+            ttf_height: ph.trunc(),
+        }
     };
     let mut fig_pad = make_fig_pad(width, height);
 
@@ -570,7 +636,11 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
         let mut sup_y: Option<f64> = None;
         let mut sup_w = 0.0;
         if let Some(ref sup) = spec.suptitle {
-            let sup_font = if font == 42 && !sup.contains("#bf") && !sup.contains("#it") { 62 } else { font };
+            let sup_font = if font == 42 && !sup.contains("#bf") && !sup.contains("#it") {
+                62
+            } else {
+                font
+            };
             let sz = Latex::new(sup, 0.0, 0.0, 0.042, sup_font, 23).size(&pad);
             sup_w = sz.width;
             sup_y = Some(tc + 2.0);
@@ -609,7 +679,8 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
         }
         (tc, sup_y, sup_w, hdr_y)
     };
-    let (mut top_chrome, mut suptitle_y, mut suptitle_w, mut fig_header_y) = measure_top_chrome(fig_pad);
+    let (mut top_chrome, mut suptitle_y, mut suptitle_w, mut fig_header_y) =
+        measure_top_chrome(fig_pad);
 
     let mut bottom_chrome = 8.0;
     let mut footnote_h = 0.0;
@@ -663,7 +734,15 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
             let p = &spec.panels[idx];
             let draw_x = p.x_axis.show_labels.unwrap_or(true);
             let left_m = measure_left_margin(p, fig_pad, font, plot_region_right, draw_x);
-            let right_m = measure_right_margin(p, has_sidebar, draw_x, left_m, plot_region_right, fig_pad, font);
+            let right_m = measure_right_margin(
+                p,
+                has_sidebar,
+                draw_x,
+                left_m,
+                plot_region_right,
+                fig_pad,
+                font,
+            );
             let x0 = left_m;
             let x1 = (plot_region_right - right_m).max(x0 + 120.0);
             let top_m = measure_top_margin(spec, idx, first_main_idx, true, fig_pad, font);
@@ -685,7 +764,12 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
 
             panel_layouts[idx] = Some(PanelLayout {
                 panel_idx: idx,
-                pad_rect: PadRect { x: 0.0, y: top_chrome, w: plot_region_right, h: height - top_chrome - bottom_chrome },
+                pad_rect: PadRect {
+                    x: 0.0,
+                    y: top_chrome,
+                    w: plot_region_right,
+                    h: height - top_chrome - bottom_chrome,
+                },
                 frame: Frame {
                     x0,
                     x1,
@@ -720,12 +804,24 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
             let mut max_right = 24.0f64;
             for (pos, &idx) in main_indices.iter().enumerate() {
                 let p = &spec.panels[idx];
-                let draw_x = p.x_axis.show_labels.unwrap_or(!shared_x || pos + 1 == n_main);
-                max_left = max_left.max(measure_left_margin(p, fig_pad, font, plot_region_right, draw_x));
+                let draw_x = p
+                    .x_axis
+                    .show_labels
+                    .unwrap_or(!shared_x || pos + 1 == n_main);
+                max_left = max_left.max(measure_left_margin(
+                    p,
+                    fig_pad,
+                    font,
+                    plot_region_right,
+                    draw_x,
+                ));
             }
             for (pos, &idx) in main_indices.iter().enumerate() {
                 let p = &spec.panels[idx];
-                let draw_x = p.x_axis.show_labels.unwrap_or(!shared_x || pos + 1 == n_main);
+                let draw_x = p
+                    .x_axis
+                    .show_labels
+                    .unwrap_or(!shared_x || pos + 1 == n_main);
                 max_right = max_right.max(measure_right_margin(
                     p,
                     has_sidebar,
@@ -741,7 +837,9 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
 
             // Relative heights for each stacked panel.
             let weights: Vec<f64> = if !spec.layout.heights.is_empty() {
-                (0..n_main).map(|i| *spec.layout.heights.get(i).unwrap_or(&1.0)).collect()
+                (0..n_main)
+                    .map(|i| *spec.layout.heights.get(i).unwrap_or(&1.0))
+                    .collect()
             } else if n_main == 1 {
                 vec![1.0]
             } else {
@@ -761,7 +859,10 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
 
             for (pos, &idx) in main_indices.iter().enumerate() {
                 let p = &spec.panels[idx];
-                let draw_x = p.x_axis.show_labels.unwrap_or(!shared_x || pos + 1 == n_main);
+                let draw_x = p
+                    .x_axis
+                    .show_labels
+                    .unwrap_or(!shared_x || pos + 1 == n_main);
                 pad_draw_x.push(draw_x);
 
                 let tm = if pos == 0 {
@@ -769,7 +870,9 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                 } else {
                     let mut m = 0.0;
                     if let Some(ref title) = p.title {
-                        let th = Latex::new(title, 0.0, 0.0, 0.034, font, 22).size(&fig_pad).height();
+                        let th = Latex::new(title, 0.0, 0.0, 0.034, font, 22)
+                            .size(&fig_pad)
+                            .height();
                         m += th.max(16.0) + 6.0;
                     }
                     if p.x2_axis.is_some() {
@@ -793,7 +896,8 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
             let total_chrome_v: f64 = pad_tops.iter().sum::<f64>()
                 + pad_bots.iter().sum::<f64>()
                 + gap * (n_main.saturating_sub(1)) as f64;
-            let avail_frames_h = (height - top_chrome - bottom_chrome - total_chrome_v).max(80.0 * n_main as f64);
+            let avail_frames_h =
+                (height - top_chrome - bottom_chrome - total_chrome_v).max(80.0 * n_main as f64);
 
             let mut cur_y = top_chrome;
             first_frame_x0 = x0;
@@ -814,11 +918,17 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                 }
                 let has_cb = panel_has_colorbar(p);
                 let cb_x = has_cb.then_some((x1 + 12.0, x1 + 34.0));
-                let title_y = compute_panel_title_y(spec, idx, first_main_idx, f_top, fig_pad, font);
+                let title_y =
+                    compute_panel_title_y(spec, idx, first_main_idx, f_top, fig_pad, font);
 
                 panel_layouts[idx] = Some(PanelLayout {
                     panel_idx: idx,
-                    pad_rect: PadRect { x: 0.0, y: pad_y0, w: plot_region_right, h: (pad_y1 - pad_y0).max(1.0) },
+                    pad_rect: PadRect {
+                        x: 0.0,
+                        y: pad_y0,
+                        w: plot_region_right,
+                        h: (pad_y1 - pad_y0).max(1.0),
+                    },
                     frame: Frame {
                         x0,
                         x1,
@@ -850,12 +960,15 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
         LayoutKind::Grid => {
             let col_gap = resolve_gap(spec.layout.col_gap, width, 16.0);
             let row_gap = resolve_gap(spec.layout.row_gap, height, 18.0);
-            let cell_w = ((plot_region_right - col_gap * (grid_cols.saturating_sub(1)) as f64) / grid_cols as f64)
+            let cell_w = ((plot_region_right - col_gap * (grid_cols.saturating_sub(1)) as f64)
+                / grid_cols as f64)
                 .max(160.0);
 
             // Row weights (optional `layout.heights`).
             let row_weights: Vec<f64> = if !spec.layout.heights.is_empty() {
-                (0..grid_rows).map(|r| *spec.layout.heights.get(r).unwrap_or(&1.0)).collect()
+                (0..grid_rows)
+                    .map(|r| *spec.layout.heights.get(r).unwrap_or(&1.0))
+                    .collect()
             } else {
                 vec![1.0; grid_rows]
             };
@@ -878,8 +991,16 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                 }
                 let p = &spec.panels[idx];
                 let draw_x = p.x_axis.show_labels.unwrap_or(true);
-                col_left[c_col] = col_left[c_col].max(measure_left_margin(p, fig_pad, font, cell_w, draw_x));
-                row_top[r] = row_top[r].max(measure_top_margin(spec, idx, first_main_idx, r == 0, fig_pad, font));
+                col_left[c_col] =
+                    col_left[c_col].max(measure_left_margin(p, fig_pad, font, cell_w, draw_x));
+                row_top[r] = row_top[r].max(measure_top_margin(
+                    spec,
+                    idx,
+                    first_main_idx,
+                    r == 0,
+                    fig_pad,
+                    font,
+                ));
             }
             for (pos, &idx) in main_indices.iter().enumerate() {
                 let r = pos / grid_cols;
@@ -920,7 +1041,8 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
             let total_row_chrome: f64 = row_top.iter().sum::<f64>()
                 + row_bot.iter().sum::<f64>()
                 + row_gap * (grid_rows.saturating_sub(1)) as f64;
-            let avail_frames_h = (height - top_chrome - bottom_chrome - total_row_chrome).max(100.0 * grid_rows as f64);
+            let avail_frames_h = (height - top_chrome - bottom_chrome - total_row_chrome)
+                .max(100.0 * grid_rows as f64);
 
             let mut row_y0s = Vec::with_capacity(grid_rows);
             let mut row_fh = Vec::with_capacity(grid_rows);
@@ -959,7 +1081,8 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
                 };
                 let has_cb = panel_has_colorbar(p);
                 let cb_x = has_cb.then_some((x1 + 12.0, x1 + 34.0));
-                let title_y = compute_panel_title_y(spec, idx, first_main_idx, f_top, fig_pad, font);
+                let title_y =
+                    compute_panel_title_y(spec, idx, first_main_idx, f_top, fig_pad, font);
 
                 min_x0 = min_x0.min(x0);
                 max_x1 = max_x1.max(x1);
@@ -968,7 +1091,12 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
 
                 panel_layouts[idx] = Some(PanelLayout {
                     panel_idx: idx,
-                    pad_rect: PadRect { x: cell_x0, y: pad_y0, w: cell_w, h: pad_h },
+                    pad_rect: PadRect {
+                        x: cell_x0,
+                        y: pad_y0,
+                        w: cell_w,
+                        h: pad_h,
+                    },
                     frame: Frame {
                         x0,
                         x1,
@@ -1031,9 +1159,16 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
         let box_y = parent_f.bottom - (fy + fh) * ph;
 
         let inset_pad_h = (fig_pad.height * 0.68).clamp(320.0, 460.0);
-        let inset_pad = Pad { height: inset_pad_h, ttf_height: inset_pad_h.trunc() };
+        let inset_pad = Pad {
+            height: inset_pad_h,
+            ttf_height: inset_pad_h.trunc(),
+        };
         let draw_x = p.x_axis.show_labels.unwrap_or(true);
-        let in_left = if p.y_axis.title.is_empty() { 38.0 } else { 54.0 };
+        let in_left = if p.y_axis.title.is_empty() {
+            38.0
+        } else {
+            54.0
+        };
         let in_right = if panel_has_colorbar(p) { 78.0 } else { 10.0 };
         let in_top = if p.title.is_some() { 24.0 } else { 10.0 };
         let in_bot = if !draw_x {
@@ -1053,7 +1188,12 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
 
         panel_layouts[idx] = Some(PanelLayout {
             panel_idx: idx,
-            pad_rect: PadRect { x: box_x, y: box_y, w: box_w, h: box_h },
+            pad_rect: PadRect {
+                x: box_x,
+                y: box_y,
+                w: box_w,
+                h: box_h,
+            },
             frame: Frame {
                 x0: ix0,
                 x1: ix1,
@@ -1080,7 +1220,10 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
         });
     }
 
-    let panels: Vec<PanelLayout> = panel_layouts.into_iter().map(|opt| opt.expect("every panel solved")).collect();
+    let panels: Vec<PanelLayout> = panel_layouts
+        .into_iter()
+        .map(|opt| opt.expect("every panel solved"))
+        .collect();
     let suptitle_pos = suptitle_y.map(|y| {
         // Center suptitle over the plot frame span (so sidebar plots stay visually centered above
         // the plot frame and headers), clamped gently within the canvas bounds so wide titles never clip.
@@ -1090,7 +1233,10 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
         let hi = (width - half_w - 12.0).max(0.5 * width);
         (frame_cx.clamp(lo, hi), y)
     });
-    let footnote_pos = spec.footnote.as_ref().map(|_| (first_frame_x0, height - 8.0 - 0.15 * footnote_h));
+    let footnote_pos = spec
+        .footnote
+        .as_ref()
+        .map(|_| (first_frame_x0, height - 8.0 - 0.15 * footnote_h));
     let sidebar_rect = sidebar_x_span.map(|(sx, sw)| PadRect {
         x: sx,
         y: top_frame_top,
@@ -1155,7 +1301,12 @@ mod tests {
         let lay = solve_layout(&spec);
         let p = &lay.panels[0];
         let right_margin = lay.width - p.frame.x1;
-        let overhang = categorical_right_overhang(&spec.panels[0], p.frame.x1 - p.frame.x0, lay.fig_pad, spec.theme.font);
+        let overhang = categorical_right_overhang(
+            &spec.panels[0],
+            p.frame.x1 - p.frame.x0,
+            lay.fig_pad,
+            spec.theme.font,
+        );
         assert!(
             right_margin >= overhang + 10.0,
             "right margin ({right_margin:.1}) must clear rotated tail overhang ({overhang:.1})"
@@ -1179,7 +1330,10 @@ mod tests {
         .unwrap();
         let lay = solve_layout(&spec);
         let right_margin = lay.width - lay.panels[0].frame.x1;
-        let tick_half = 0.5 * Latex::new("1400", 0.0, 0.0, 0.036, spec.theme.font, 21).size(&lay.fig_pad).width;
+        let tick_half = 0.5
+            * Latex::new("1400", 0.0, 0.0, 0.036, spec.theme.font, 21)
+                .size(&lay.fig_pad)
+                .width;
         assert!(
             right_margin >= tick_half + 12.0,
             "right margin ({right_margin:.1}) must clear rightmost '1400' half-width ({tick_half:.1}) by >=12px"

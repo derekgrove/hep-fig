@@ -66,7 +66,12 @@ pub struct Plotted {
 /// The number that starts at byte `at` of `s`, as its length: an optional sign, then digits, a point and digits,
 /// or else digits alone.
 fn number_at(s: &[u8], at: usize) -> Option<usize> {
-    let digits = |from: usize| s[from.min(s.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let digits = |from: usize| {
+        s[from.min(s.len())..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count()
+    };
     let start = at + usize::from(matches!(s.get(at), Some(b'+' | b'-')));
     let whole = digits(start);
     if s.get(start + whole) == Some(&b'.') {
@@ -131,8 +136,10 @@ pub fn parse_datacard(text: &str) -> (HashMap<String, f64>, HashMap<String, bool
             continue;
         }
         let pieces = rest.iter().flat_map(|w| w.split('/')).map(str::trim);
-        let mut candidates: Vec<f64> =
-            pieces.filter(|p| !matches!(*p, "-" | "0" | "0.0" | "1" | "1.0")).filter_map(first_number).collect();
+        let mut candidates: Vec<f64> = pieces
+            .filter(|p| !matches!(*p, "-" | "0" | "0.0" | "1" | "1.0"))
+            .filter_map(first_number)
+            .collect();
         if candidates.is_empty() {
             candidates = all_numbers(line);
         }
@@ -145,19 +152,38 @@ pub fn parse_datacard(text: &str) -> (HashMap<String, f64>, HashMap<String, bool
 
 /// The plotted value of a parameter (`custom_impacts.md` section 3): rate parameters and shape or non-Gaussian
 /// parameters as fitted; in absolute mode a Gaussian parameter with lnN value k > 0 as k^θ.
-fn plot_value(p: &Param, lnn: &HashMap<String, f64>, shape: &HashMap<String, bool>, absolute: bool) -> Plotted {
+fn plot_value(
+    p: &Param,
+    lnn: &HashMap<String, f64>,
+    shape: &HashMap<String, bool>,
+    absolute: bool,
+) -> Plotted {
     let [lo, best, hi] = p.fit;
     let (below, above) = ((best - lo).max(0.0), (hi - best).max(0.0));
     let kind = p.kind.to_lowercase();
-    let make = |y, down, up, reading| Plotted { name: p.name.clone(), y, below: down, above: up, reading };
+    let make = |y, down, up, reading| Plotted {
+        name: p.name.clone(),
+        y,
+        below: down,
+        above: up,
+        reading,
+    };
     if kind == "unconstrained" || kind == "rateparam" {
         return make(best, below, above, Reading::AsFitted);
     }
-    let k = lnn.get(&p.name).copied().filter(|_| absolute && kind == "gaussian");
+    let k = lnn
+        .get(&p.name)
+        .copied()
+        .filter(|_| absolute && kind == "gaussian");
     match k {
         Some(k) if k > 0.0 && shape.get(&p.name) != Some(&true) => {
             let v = k.powf(best);
-            make(v, (v - k.powf(best - below)).max(0.0), (k.powf(best + above) - v).max(0.0), Reading::Factor)
+            make(
+                v,
+                (v - k.powf(best - below)).max(0.0),
+                (k.powf(best + above) - v).max(0.0),
+                Reading::Factor,
+            )
         }
         _ => make(best, below, above, Reading::Theta),
     }
@@ -203,8 +229,12 @@ const SUB_TOKENS: [(&str, &str); 9] = [
 ];
 
 /// Per-era kappa categories and their labels.
-const CATEGORIES: [(&str, &str); 4] =
-    [("Btag", "B-tag"), ("PTISR", "p_{T}^{ISR}"), ("OSOF", "OSOF"), ("SameSign", "SS")];
+const CATEGORIES: [(&str, &str); 4] = [
+    ("Btag", "B-tag"),
+    ("PTISR", "p_{T}^{ISR}"),
+    ("OSOF", "OSOF"),
+    ("SameSign", "SS"),
+];
 
 fn lookup<'t>(table: &[(&str, &'t str)], key: &str) -> Option<&'t str> {
     table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
@@ -238,7 +268,11 @@ fn era_label(name: &str, d: char, rest: &str) -> String {
     let category = parts.next().unwrap_or_default();
     let subs: Vec<&str> = parts.collect();
     if matches!(category, "IDISO" | "SIP3D") && !subs.is_empty() {
-        let lepton = if subs.iter().any(|t| t.contains("Elec")) { "e" } else { "#mu" };
+        let lepton = if subs.iter().any(|t| t.contains("Elec")) {
+            "e"
+        } else {
+            "#mu"
+        };
         return format!("#kappa_{{{category}}}^{{Run-{d},{lepton}}}");
     }
     if category == "4L" && subs.first() == Some(&"LepHemi") {
@@ -247,7 +281,10 @@ fn era_label(name: &str, d: char, rest: &str) -> String {
     let Some(label) = lookup(&CATEGORIES, category) else {
         return name.to_string();
     };
-    let written: Vec<&str> = subs.iter().map(|t| lookup(&SUB_TOKENS, t).unwrap_or(t)).collect();
+    let written: Vec<&str> = subs
+        .iter()
+        .map(|t| lookup(&SUB_TOKENS, t).unwrap_or(t))
+        .collect();
     let mut upper = format!("Run-{d}");
     if !written.join(",").is_empty() {
         upper = format!("{upper},{}", written.join(","));
@@ -270,13 +307,19 @@ pub fn display_label(name: &str) -> String {
     }
     for (prefix, lepton) in [("tnp_el", "e"), ("tnp_mu", "#mu")] {
         if let Some(step) = name.strip_prefix(prefix).filter(|s| !s.is_empty()) {
-            return lookup(&TNP_STEPS, step)
-                .map_or_else(|| name.to_string(), |d| format!("#kappa_{{TnP {lepton}}}^{{{d}}}"));
+            return lookup(&TNP_STEPS, step).map_or_else(
+                || name.to_string(),
+                |d| format!("#kappa_{{TnP {lepton}}}^{{{d}}}"),
+            );
         }
     }
     if let Some(rest) = name.strip_prefix("scale_") {
         if !rest.is_empty() && rest.chars().all(|c| c.is_alphanumeric() || c == '_') {
-            return format!("#theta_{{{}}}", rest.replace("diboson", "di-boson").replace("triboson", "tri-boson"));
+            return format!(
+                "#theta_{{{}}}",
+                rest.replace("diboson", "di-boson")
+                    .replace("triboson", "tri-boson")
+            );
         }
     }
     match era(name) {
@@ -317,19 +360,24 @@ pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Ve
     let absolute = !o.pulls && o.datacard.is_some();
     let (lnn, shape) = match (&o.datacard, absolute) {
         (Some(card), true) => {
-            let text = std::fs::read_to_string(card).map_err(|e| format!("{}: {e}", card.display()))?;
+            let text =
+                std::fs::read_to_string(card).map_err(|e| format!("{}: {e}", card.display()))?;
             parse_datacard(&text)
         }
         _ => (HashMap::new(), HashMap::new()),
     };
-    let wanted = |g: &str| o.groups.is_empty() || o.groups.iter().any(|w| crate::groups::wildcard(w, g));
+    let wanted =
+        |g: &str| o.groups.is_empty() || o.groups.iter().any(|w| crate::groups::wildcard(w, g));
     let mut figures = Vec::new();
     for (name, subs, by_name) in GROUPS.iter().filter(|g| wanted(g.0)) {
         let entries = group_entries(impacts, subs, *by_name, &lnn, &shape, absolute);
         if entries.is_empty() {
             continue;
         }
-        figures.push(Figure { name: (*name).into(), pages: vec![draw_group(&entries, o)] });
+        figures.push(Figure {
+            name: (*name).into(),
+            pages: vec![draw_group(&entries, o)],
+        });
     }
     if figures.is_empty() {
         return Err("no nuisance group has parameters in this file".into());
@@ -352,13 +400,29 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
     let pad = PadRect::canvas(cw, ch);
     let text = pad.text();
     let f32v = |v: f64| v as f32 as f64;
-    let f = pad.frame(f32v(0.08), f32v(0.04), f32v(0.2), f32v(0.06), 0.5, nf + 0.5, ymin, ymax);
+    let f = pad.frame(
+        f32v(0.08),
+        f32v(0.04),
+        f32v(0.2),
+        f32v(0.06),
+        0.5,
+        nf + 0.5,
+        ymin,
+        ymax,
+    );
     let unit = c.line_unit();
     let black = Stroke::solid(Color::BLACK, unit);
 
     // frame: filled white and outlined
     c.root_box(f.x0, f.top, f.x1, f.bottom, Color::WHITE, 1.0);
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        None,
+        Some(&black),
+    );
     // the empty histogram ("HIST"): its zero contents as a line, kept inside the frame
     let y0 = f.py(0.0f64.clamp(ymin, ymax));
     let mut hist = vec![(f.x0, y0)];
@@ -370,7 +434,10 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
     c.polyline(&hist, &Stroke::solid(Color(0.0, 0.0, 0.6), unit));
 
     // x axis: the vertical bin labels, then a tick at every bin edge
-    let labels: Vec<String> = entries.iter().map(|e| shorten(&display_label(&e.name), 45)).collect();
+    let labels: Vec<String> = entries
+        .iter()
+        .map(|e| shorten(&display_label(&e.name), 45))
+        .collect();
     let label_size = f32v(x_label_size(n));
     let x_axis = |c: &mut Canvas, with_labels: bool| {
         c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
@@ -378,14 +445,29 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
             let y = pix(f.bottom + 3.0 * f32v(0.005) * (f.bottom - f.top));
             for (i, l) in labels.iter().enumerate() {
                 if latex_ok(l) {
-                    Latex::new(l, pix(f.px(i as f64 + 1.0)), y, label_size * 0.66666, 42, 32).angle(90.0).draw(c, &text);
+                    Latex::new(
+                        l,
+                        pix(f.px(i as f64 + 1.0)),
+                        y,
+                        label_size * 0.66666,
+                        42,
+                        32,
+                    )
+                    .angle(90.0)
+                    .draw(c, &text);
                 }
             }
         }
         let tick = f32v(0.03) * (f.x1 - f.x0) / cw * ch;
         for t in axis::label_ticks(n) {
             let x = f.x0 + t.at * (f.x1 - f.x0);
-            c.line(x, f.bottom - tick * 0.5f64.powi(t.rank as i32), x, f.bottom, &black);
+            c.line(
+                x,
+                f.bottom - tick * 0.5f64.powi(t.rank as i32),
+                x,
+                f.bottom,
+                &black,
+            );
         }
     };
     x_axis(&mut c, true);
@@ -410,7 +492,10 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
     };
     y_axis(&mut c, f32v(0.03));
     // entries is never empty here, so pulls == 0 and pulls == n exclude each other
-    let pulls = entries.iter().filter(|e| e.reading == Reading::Theta).count();
+    let pulls = entries
+        .iter()
+        .filter(|e| e.reading == Reading::Theta)
+        .count();
     let ytitle = if pulls == 0 {
         "post-fit scale factor #pm uncertainty"
     } else if pulls == n {
@@ -419,13 +504,29 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
         "value (mix of pulls and absolute scale factors)"
     };
     let title_x = f.x0 - 1.6 * f32v(0.037) * f32v(0.92) * cw;
-    Latex::new(ytitle, pix(title_x), pix(0.5 * (f.top + f.bottom)), f32v(0.037), 42, 22).angle(90.0).draw(&mut c, &text);
+    Latex::new(
+        ytitle,
+        pix(title_x),
+        pix(0.5 * (f.top + f.bottom)),
+        f32v(0.037),
+        42,
+        22,
+    )
+    .angle(90.0)
+    .draw(&mut c, &text);
 
     // the points
     let points: Vec<Point> = entries
         .iter()
         .enumerate()
-        .map(|(i, e)| Point { x: (i + 1) as f64, y: e.y, exl: 0.0, exh: 0.0, eyl: e.below, eyh: e.above })
+        .map(|(i, e)| Point {
+            x: (i + 1) as f64,
+            y: e.y,
+            exl: 0.0,
+            exh: 0.0,
+            eyl: e.below,
+            eyh: e.above,
+        })
         .collect();
     let look = Look {
         marker_style: 20,
@@ -437,11 +538,25 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
     };
     graph::asymm_errors(&mut c, &f, &points, &look);
     // reference lines (TLine, style 7: 5 pt dashes), clipped to the pad
-    let dashed = Stroke { color: Color::BLACK, width: unit, dash: Some(vec![5.0 / pt, 5.0 / pt]) };
-    let (pad_ymin, pad_ymax) = (ymin - f32v(0.2) * (ymax - ymin) / (1.0 - f32v(0.2) - f32v(0.06)), ymax + f32v(0.06) * (ymax - ymin) / (1.0 - f32v(0.2) - f32v(0.06)));
-    let (pad_xmin, pad_xmax) = (0.5 - f32v(0.08) * nf / (1.0 - f32v(0.08) - f32v(0.04)), nf + 0.5 + f32v(0.04) * nf / (1.0 - f32v(0.08) - f32v(0.04)));
+    let dashed = Stroke {
+        color: Color::BLACK,
+        width: unit,
+        dash: Some(vec![5.0 / pt, 5.0 / pt]),
+    };
+    let (pad_ymin, pad_ymax) = (
+        ymin - f32v(0.2) * (ymax - ymin) / (1.0 - f32v(0.2) - f32v(0.06)),
+        ymax + f32v(0.06) * (ymax - ymin) / (1.0 - f32v(0.2) - f32v(0.06)),
+    );
+    let (pad_xmin, pad_xmax) = (
+        0.5 - f32v(0.08) * nf / (1.0 - f32v(0.08) - f32v(0.04)),
+        nf + 0.5 + f32v(0.04) * nf / (1.0 - f32v(0.08) - f32v(0.04)),
+    );
     let reference = |c: &mut Canvas, y: f64| {
-        if let Some((a, b)) = clip((0.5, y), (nf + 0.5, y), (pad_xmin, pad_ymin, pad_xmax, pad_ymax)) {
+        if let Some((a, b)) = clip(
+            (0.5, y),
+            (nf + 0.5, y),
+            (pad_xmin, pad_ymin, pad_xmax, pad_ymax),
+        ) {
             c.line(f.px(a.0), f.py(a.1), f.px(b.0), f.py(b.1), &dashed);
         }
     };
@@ -456,8 +571,20 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
         .map(|e| e.format_stamp(&options.cms_label))
         .unwrap_or_else(|| "#bf{#it{CMS}} Preliminary".into());
     if !exp_lbl.is_empty() {
-        let font = if options.experiment == Some(crate::plots::Experiment::Lhcb) { 132 } else { 42 };
-        Latex::new(&exp_lbl, pix(pad.x(0.07)), pix(pad.y(0.96)), f32v(0.036), font, 11).draw(&mut c, &text);
+        let font = if options.experiment == Some(crate::plots::Experiment::Lhcb) {
+            132
+        } else {
+            42
+        };
+        Latex::new(
+            &exp_lbl,
+            pix(pad.x(0.07)),
+            pix(pad.y(0.96)),
+            f32v(0.036),
+            font,
+            11,
+        )
+        .draw(&mut c, &text);
     }
     draw_name_column(&mut c, &pad, &text, entries, &labels);
     // RedrawAxis: the axes again, without labels
@@ -490,26 +617,44 @@ fn group_entries(
         // a name's impact is the first chosen parameter's of that name
         let mut impact: HashMap<&str, f64> = HashMap::new();
         for p in &chosen {
-            impact.entry(p.name.as_str()).or_insert_with(|| p.impact("r").unwrap_or(0.0));
+            impact
+                .entry(p.name.as_str())
+                .or_insert_with(|| p.impact("r").unwrap_or(0.0));
         }
         chosen.sort_by(|a, b| impact[b.name.as_str()].total_cmp(&impact[a.name.as_str()]));
     }
-    chosen.into_iter().map(|p| plot_value(p, lnn, shape, absolute)).collect()
+    chosen
+        .into_iter()
+        .map(|p| plot_value(p, lnn, shape, absolute))
+        .collect()
 }
 
 /// The y range of a group figure (`custom_impacts.md` section 6): the points with their errors, widened by 12% of
 /// the span each side, or by 0.2 |top| + 0.5 when the span is nil.
 fn y_range(entries: &[Plotted]) -> (f64, f64) {
-    let lo = entries.iter().map(|e| e.y - e.below).fold(f64::INFINITY, f64::min);
-    let hi = entries.iter().map(|e| e.y + e.above).fold(f64::NEG_INFINITY, f64::max);
-    let margin = if (lo - hi).abs() <= 1e-9 * lo.abs().max(hi.abs()) { 0.2 * hi.abs() + 0.5 } else { 0.12 * (hi - lo) };
+    let lo = entries
+        .iter()
+        .map(|e| e.y - e.below)
+        .fold(f64::INFINITY, f64::min);
+    let hi = entries
+        .iter()
+        .map(|e| e.y + e.above)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let margin = if (lo - hi).abs() <= 1e-9 * lo.abs().max(hi.abs()) {
+        0.2 * hi.abs() + 0.5
+    } else {
+        0.12 * (hi - lo)
+    };
     (lo - margin, hi + margin)
 }
 
 /// The TCanvas size requested for `n` points.
 fn canvas_request(n: usize) -> (f64, f64) {
     let n = n as f64;
-    ((20.0 * n + 600.0).max(1000.0), (20.0 * n + 200.0).max(600.0))
+    (
+        (20.0 * n + 600.0).max(1000.0),
+        (20.0 * n + 200.0).max(600.0),
+    )
 }
 
 /// The x label size for `n` points: 0.065 up to 10, then shrinking, never below 0.015.
@@ -521,14 +666,32 @@ fn x_label_size(n: usize) -> f64 {
 }
 
 /// The raw names in a column at the left edge, when any shown label is shorter than its raw name.
-fn draw_name_column(c: &mut Canvas, pad: &PadRect, text: &Pad, entries: &[Plotted], labels: &[String]) {
-    if !entries.iter().zip(labels).any(|(e, l)| l.chars().count() < e.name.chars().count()) {
+fn draw_name_column(
+    c: &mut Canvas,
+    pad: &PadRect,
+    text: &Pad,
+    entries: &[Plotted],
+    labels: &[String],
+) {
+    if !entries
+        .iter()
+        .zip(labels)
+        .any(|(e, l)| l.chars().count() < e.name.chars().count())
+    {
         return;
     }
     let n = entries.len() as f64;
     for (i, e) in entries.iter().enumerate() {
         let y = 0.12 + 0.78 * (n - i as f64 - 0.5) / (n + 1.0);
-        Latex::new(&e.name, pix(pad.x(0.01)), pix(pad.y(y)), 0.023f32 as f64, 42, 13).draw(c, text);
+        Latex::new(
+            &e.name,
+            pix(pad.x(0.01)),
+            pix(pad.y(y)),
+            0.023f32 as f64,
+            42,
+            13,
+        )
+        .draw(c, text);
     }
 }
 
@@ -566,17 +729,38 @@ scale_x rateParam b1 p 1 [0,5]
 
     #[test]
     fn labels_like_the_macro() {
-        assert_eq!(display_label("scale_FAKES_Run2_HFMuon"), "#theta_{Fakes}^{Run-2,HF#mu}");
-        assert_eq!(display_label("Run2_PTISR_2L_1J"), "#kappa^{Run-2,2L,1J}_{p_{T}^{ISR}}");
-        assert_eq!(display_label("Run2_Btag_2L_1J_PTISR"), "#kappa_{B-tag}^{Run-2,2L,1J,PTISR}");
-        assert_eq!(display_label("tnp_muNOT_Prompt_ISOID"), "#kappa_{TnP #mu}^{not Prompt ISOID}");
-        assert_eq!(display_label("Run2_IDISO_Muon"), "#kappa_{IDISO}^{Run-2,#mu}");
-        assert_eq!(display_label("Run2_4L_LepHemi"), "#kappa_{LepHemi}^{Run-2,4L}");
+        assert_eq!(
+            display_label("scale_FAKES_Run2_HFMuon"),
+            "#theta_{Fakes}^{Run-2,HF#mu}"
+        );
+        assert_eq!(
+            display_label("Run2_PTISR_2L_1J"),
+            "#kappa^{Run-2,2L,1J}_{p_{T}^{ISR}}"
+        );
+        assert_eq!(
+            display_label("Run2_Btag_2L_1J_PTISR"),
+            "#kappa_{B-tag}^{Run-2,2L,1J,PTISR}"
+        );
+        assert_eq!(
+            display_label("tnp_muNOT_Prompt_ISOID"),
+            "#kappa_{TnP #mu}^{not Prompt ISOID}"
+        );
+        assert_eq!(
+            display_label("Run2_IDISO_Muon"),
+            "#kappa_{IDISO}^{Run-2,#mu}"
+        );
+        assert_eq!(
+            display_label("Run2_4L_LepHemi"),
+            "#kappa_{LepHemi}^{Run-2,4L}"
+        );
         assert_eq!(display_label("scale_diboson"), "#theta_{di-boson}");
         assert_eq!(display_label("scale_triboson"), "#kappa_{tri-boson}");
         assert_eq!(display_label("tnp_elSomething"), "tnp_elSomething");
         assert_eq!(display_label("weird"), "weird");
-        assert_eq!(shorten(&"x".repeat(50), 45), format!("{}...", "x".repeat(42)));
+        assert_eq!(
+            shorten(&"x".repeat(50), 45),
+            format!("{}...", "x".repeat(42))
+        );
     }
 
     #[test]
@@ -651,8 +835,14 @@ scale_x rateParam b1 p 1 [0,5]
         ] {
             assert_eq!(shape_of(text), want, "{text:?}");
         }
-        assert_eq!(parse_datacard("A_lnN_x gauss 1.5").0.get("A_lnN_x"), Some(&1.5));
-        assert_eq!(parse_datacard("shapes * b f.root a b").1.get("shapes"), Some(&true));
+        assert_eq!(
+            parse_datacard("A_lnN_x gauss 1.5").0.get("A_lnN_x"),
+            Some(&1.5)
+        );
+        assert_eq!(
+            parse_datacard("shapes * b f.root a b").1.get("shapes"),
+            Some(&true)
+        );
     }
 
     fn param(name: &str, kind: &str, fit: [f64; 3], impact_r: Option<f64>) -> Param {
@@ -669,28 +859,171 @@ scale_x rateParam b1 p 1 [0,5]
 
     #[test]
     fn plot_values_spec_section_3() {
-        let lnn: HashMap<String, f64> =
-            [("G", 1.2), ("H", 0.8), ("N", -1.5), ("O", 1.0), ("S", 1.3), ("U", 1.1), ("Z", 0.0)]
-                .map(|(k, v)| (k.to_string(), v))
-                .into();
-        let shape: HashMap<String, bool> = [("G2".to_string(), false), ("S".to_string(), true)].into();
+        let lnn: HashMap<String, f64> = [
+            ("G", 1.2),
+            ("H", 0.8),
+            ("N", -1.5),
+            ("O", 1.0),
+            ("S", 1.3),
+            ("U", 1.1),
+            ("Z", 0.0),
+        ]
+        .map(|(k, v)| (k.to_string(), v))
+        .into();
+        let shape: HashMap<String, bool> =
+            [("G2".to_string(), false), ("S".to_string(), true)].into();
         let near = |a: f64, b: f64| (a - b).abs() < 1e-11;
         for (name, kind, fit, absolute, value, lo, hi, mode) in [
-            ("G", "Gaussian", [0.4, 1.2, 1.9], true, 1.244564747204, 0.168910990271, 0.169418836965, Reading::Factor),
-            ("G", "gaussian", [-0.3, 0.2, 0.2], true, 1.037137289337, 0.090364808338, 0.0, Reading::Factor),
-            ("G", "Gaussian", [1.0, 0.5, 0.0], true, 1.09544511501, 0.0, 0.0, Reading::Factor),
-            ("G", "Gaussian", [0.4, 1.2, 1.9], false, 1.2, 0.8, 0.7, Reading::Theta),
-            ("G", "Unconstrained", [-0.3, 0.2, 0.2], true, 0.2, 0.5, 0.0, Reading::AsFitted),
-            ("G", "Poisson", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Reading::Theta),
-            ("H", "Gaussian", [0.4, 1.2, 1.9], true, 0.765081999832, 0.0, 0.0, Reading::Factor),
-            ("U", "Gaussian", [0.4, 1.2, 1.9], true, 1.121169364141, 0.082309245887, 0.077352888299, Reading::Factor),
-            ("O", "Gaussian", [-0.3, 0.2, 0.2], true, 1.0, 0.0, 0.0, Reading::Factor),
-            ("Z", "Gaussian", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Reading::Theta),
-            ("N", "gaussian", [-0.3, 0.2, 0.2], true, 0.2, 0.5, 0.0, Reading::Theta),
-            ("S", "Gaussian", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Reading::Theta),
-            ("S", "Unconstrained", [1.0, 0.5, 0.0], true, 0.5, 0.0, 0.0, Reading::AsFitted),
-            ("X", "Gaussian", [0.4, 1.2, 1.9], true, 1.2, 0.8, 0.7, Reading::Theta),
-            ("G2", "Gaussian", [-0.3, 0.2, 0.2], true, 0.2, 0.5, 0.0, Reading::Theta),
+            (
+                "G",
+                "Gaussian",
+                [0.4, 1.2, 1.9],
+                true,
+                1.244564747204,
+                0.168910990271,
+                0.169418836965,
+                Reading::Factor,
+            ),
+            (
+                "G",
+                "gaussian",
+                [-0.3, 0.2, 0.2],
+                true,
+                1.037137289337,
+                0.090364808338,
+                0.0,
+                Reading::Factor,
+            ),
+            (
+                "G",
+                "Gaussian",
+                [1.0, 0.5, 0.0],
+                true,
+                1.09544511501,
+                0.0,
+                0.0,
+                Reading::Factor,
+            ),
+            (
+                "G",
+                "Gaussian",
+                [0.4, 1.2, 1.9],
+                false,
+                1.2,
+                0.8,
+                0.7,
+                Reading::Theta,
+            ),
+            (
+                "G",
+                "Unconstrained",
+                [-0.3, 0.2, 0.2],
+                true,
+                0.2,
+                0.5,
+                0.0,
+                Reading::AsFitted,
+            ),
+            (
+                "G",
+                "Poisson",
+                [0.4, 1.2, 1.9],
+                true,
+                1.2,
+                0.8,
+                0.7,
+                Reading::Theta,
+            ),
+            (
+                "H",
+                "Gaussian",
+                [0.4, 1.2, 1.9],
+                true,
+                0.765081999832,
+                0.0,
+                0.0,
+                Reading::Factor,
+            ),
+            (
+                "U",
+                "Gaussian",
+                [0.4, 1.2, 1.9],
+                true,
+                1.121169364141,
+                0.082309245887,
+                0.077352888299,
+                Reading::Factor,
+            ),
+            (
+                "O",
+                "Gaussian",
+                [-0.3, 0.2, 0.2],
+                true,
+                1.0,
+                0.0,
+                0.0,
+                Reading::Factor,
+            ),
+            (
+                "Z",
+                "Gaussian",
+                [0.4, 1.2, 1.9],
+                true,
+                1.2,
+                0.8,
+                0.7,
+                Reading::Theta,
+            ),
+            (
+                "N",
+                "gaussian",
+                [-0.3, 0.2, 0.2],
+                true,
+                0.2,
+                0.5,
+                0.0,
+                Reading::Theta,
+            ),
+            (
+                "S",
+                "Gaussian",
+                [0.4, 1.2, 1.9],
+                true,
+                1.2,
+                0.8,
+                0.7,
+                Reading::Theta,
+            ),
+            (
+                "S",
+                "Unconstrained",
+                [1.0, 0.5, 0.0],
+                true,
+                0.5,
+                0.0,
+                0.0,
+                Reading::AsFitted,
+            ),
+            (
+                "X",
+                "Gaussian",
+                [0.4, 1.2, 1.9],
+                true,
+                1.2,
+                0.8,
+                0.7,
+                Reading::Theta,
+            ),
+            (
+                "G2",
+                "Gaussian",
+                [-0.3, 0.2, 0.2],
+                true,
+                0.2,
+                0.5,
+                0.0,
+                Reading::Theta,
+            ),
         ] {
             let e = plot_value(&param(name, kind, fit, None), &lnn, &shape, absolute);
             assert!(
@@ -754,7 +1087,10 @@ scale_x rateParam b1 p 1 [0,5]
             assert_eq!(display_label(name), name);
         }
         let long = display_label("Run2_PTISR_LFElec_HFElec_LFMuon_HFMuon_Elec_Muon_Silver");
-        assert_eq!(long, "#kappa^{Run-2,LFe,HFe,LF#mu,HF#mu,e,#mu,Silver}_{p_{T}^{ISR}}");
+        assert_eq!(
+            long,
+            "#kappa^{Run-2,LFe,HFe,LF#mu,HF#mu,e,#mu,Silver}_{p_{T}^{ISR}}"
+        );
         assert!(!latex_ok(&shorten(&long, 45)));
     }
 
@@ -780,21 +1116,40 @@ scale_x rateParam b1 p 1 [0,5]
         ];
         let impacts = Impacts {
             pois: vec![],
-            params: params.iter().map(|&(n, i)| param(n, "Gaussian", [-1.0, 0.0, 1.0], i)).collect(),
+            params: params
+                .iter()
+                .map(|&(n, i)| param(n, "Gaussian", [-1.0, 0.0, 1.0], i))
+                .collect(),
             method: None,
         };
         let order = |group: &str| -> Vec<String> {
             let (_, subs, by_name) = GROUPS.iter().find(|g| g.0 == group).unwrap();
-            group_entries(&impacts, subs, *by_name, &HashMap::new(), &HashMap::new(), false)
-                .into_iter()
-                .map(|e| e.name)
-                .collect()
+            group_entries(
+                &impacts,
+                subs,
+                *by_name,
+                &HashMap::new(),
+                &HashMap::new(),
+                false,
+            )
+            .into_iter()
+            .map(|e| e.name)
+            .collect()
         };
         assert_eq!(order("Btag"), ["BtagHF", "Run2_Btag_2L_0J_PTISR", "BtagLF"]);
-        assert_eq!(order("PTISR"), ["Run2_PTISR_2L_0J", "Run2_Btag_2L_0J_PTISR"]);
-        assert_eq!(order("LepCat"), ["Run2_OSOF_3L", "Run2_SameSign_2L", "Run2_4L_LepHemi"]);
+        assert_eq!(
+            order("PTISR"),
+            ["Run2_PTISR_2L_0J", "Run2_Btag_2L_0J_PTISR"]
+        );
+        assert_eq!(
+            order("LepCat"),
+            ["Run2_OSOF_3L", "Run2_SameSign_2L", "Run2_4L_LepHemi"]
+        );
         assert_eq!(order("LepID"), ["Run2_IDISO_Muon", "Run2_SIP3D_Elec"]);
-        assert_eq!(order("scale_rateParams"), ["scale_top", "scale_FAKES_Run2_HFMuon"]);
+        assert_eq!(
+            order("scale_rateParams"),
+            ["scale_top", "scale_FAKES_Run2_HFMuon"]
+        );
         assert_eq!(
             order("all_name"),
             [
@@ -850,13 +1205,26 @@ scale_x rateParam b1 p 1 [0,5]
             assert_eq!(canvas_request(n), (w, h), "{n}");
             assert!((x_label_size(n) - size).abs() < 1e-12, "{n}");
         }
-        let pt = |y, below, above| Plotted { name: String::new(), y, below, above, reading: Reading::Theta };
-        let near = |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-9 && (b - d).abs() < 1e-9;
+        let pt = |y, below, above| Plotted {
+            name: String::new(),
+            y,
+            below,
+            above,
+            reading: Reading::Theta,
+        };
+        let near =
+            |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-9 && (b - d).abs() < 1e-9;
         assert!(near(y_range(&[pt(1.0, 0.1, 0.2)]), (0.864, 1.236)));
         assert!(near(y_range(&[pt(0.0, 0.0, 0.0)]), (-0.5, 0.5)));
         assert!(near(y_range(&[pt(-2.0, 0.0, 0.0)]), (-2.9, -1.1)));
-        assert!(near(y_range(&[pt(0.0, 1.0, 1.0), pt(0.5, 0.2, 0.3)]), (-1.24, 1.24)));
+        assert!(near(
+            y_range(&[pt(0.0, 1.0, 1.0), pt(0.5, 0.2, 0.3)]),
+            (-1.24, 1.24)
+        ));
         assert!(near(y_range(&[pt(1.0, 0.0, 1e-12)]), (0.3, 1.700000000001)));
-        assert!(near(y_range(&[pt(1.0, 0.0, 0.0), pt(1.0000000001, 0.0, 0.0)]), (0.29999999998, 1.70000000012)));
+        assert!(near(
+            y_range(&[pt(1.0, 0.0, 0.0), pt(1.0000000001, 0.0, 0.0)]),
+            (0.29999999998, 1.70000000012)
+        ));
     }
 }

@@ -69,7 +69,11 @@ pub(crate) fn parse_root_object(text: &str, kind: &str) -> Result<Value, String>
     Ok(v)
 }
 
-pub(crate) fn copy_if_present(dst: &mut Map<String, Value>, src: &Map<String, Value>, keys: &[&str]) {
+pub(crate) fn copy_if_present(
+    dst: &mut Map<String, Value>,
+    src: &Map<String, Value>,
+    keys: &[&str],
+) {
     for &k in keys {
         if let Some(val) = src.get(k) {
             if !val.is_null() {
@@ -106,7 +110,9 @@ pub(crate) fn copy_figure_meta(dst: &mut Map<String, Value>, src: &Map<String, V
 }
 
 pub(crate) fn parse_f64_vec(v: &Value, field: &str) -> Result<Vec<f64>, String> {
-    let arr = v.as_array().ok_or_else(|| format!("\"{field}\" must be an array of numbers"))?;
+    let arr = v
+        .as_array()
+        .ok_or_else(|| format!("\"{field}\" must be an array of numbers"))?;
     let mut out = Vec::with_capacity(arr.len());
     for (i, item) in arr.iter().enumerate() {
         if item.is_null() {
@@ -120,7 +126,10 @@ pub(crate) fn parse_f64_vec(v: &Value, field: &str) -> Result<Vec<f64>, String> 
     Ok(out)
 }
 
-pub(crate) fn parse_opt_f64_vec(v: Option<&Value>, field: &str) -> Result<Option<Vec<f64>>, String> {
+pub(crate) fn parse_opt_f64_vec(
+    v: Option<&Value>,
+    field: &str,
+) -> Result<Option<Vec<f64>>, String> {
     match v {
         None | Some(Value::Null) => Ok(None),
         Some(val) => parse_f64_vec(val, field).map(Some),
@@ -142,7 +151,11 @@ pub(crate) fn f64_slice_to_json(vals: &[f64]) -> Value {
 }
 
 /// Normalize a `vlines` array (numbers or objects) into `{"kind": "vline", ...}` Scene layers.
-pub(crate) fn push_vlines(layers: &mut Vec<Value>, v: Option<&Value>, default_z: f64) -> Result<(), String> {
+pub(crate) fn push_vlines(
+    layers: &mut Vec<Value>,
+    v: Option<&Value>,
+    default_z: f64,
+) -> Result<(), String> {
     let Some(arr) = v.and_then(Value::as_array) else {
         return Ok(());
     };
@@ -163,7 +176,15 @@ pub(crate) fn push_vlines(layers: &mut Vec<Value>, v: Option<&Value>, default_z:
             copy_if_present(
                 &mut obj,
                 src,
-                &["color", "style", "width", "label", "label_y", "label_angle", "zorder"],
+                &[
+                    "color",
+                    "style",
+                    "width",
+                    "label",
+                    "label_y",
+                    "label_angle",
+                    "zorder",
+                ],
             );
             if !src.contains_key("style") {
                 if let Some(ls) = src.get("line_style") {
@@ -184,7 +205,11 @@ pub(crate) fn push_vlines(layers: &mut Vec<Value>, v: Option<&Value>, default_z:
 }
 
 /// Normalize an `hlines` array (numbers or objects) into `{"kind": "hline", ...}` Scene layers.
-pub(crate) fn push_hlines(layers: &mut Vec<Value>, v: Option<&Value>, default_z: f64) -> Result<(), String> {
+pub(crate) fn push_hlines(
+    layers: &mut Vec<Value>,
+    v: Option<&Value>,
+    default_z: f64,
+) -> Result<(), String> {
     let Some(arr) = v.and_then(Value::as_array) else {
         return Ok(());
     };
@@ -205,7 +230,9 @@ pub(crate) fn push_hlines(layers: &mut Vec<Value>, v: Option<&Value>, default_z:
             copy_if_present(
                 &mut obj,
                 src,
-                &["color", "style", "width", "label", "label_x", "axis", "zorder"],
+                &[
+                    "color", "style", "width", "label", "label_x", "axis", "zorder",
+                ],
             );
             if !src.contains_key("style") {
                 if let Some(ls) = src.get("line_style") {
@@ -226,7 +253,11 @@ pub(crate) fn push_hlines(layers: &mut Vec<Value>, v: Option<&Value>, default_z:
 }
 
 /// Normalize a `vspans` array into `{"kind": "vspan", ...}` Scene layers.
-pub(crate) fn push_vspans(layers: &mut Vec<Value>, v: Option<&Value>, default_z: f64) -> Result<(), String> {
+pub(crate) fn push_vspans(
+    layers: &mut Vec<Value>,
+    v: Option<&Value>,
+    default_z: f64,
+) -> Result<(), String> {
     let Some(arr) = v.and_then(Value::as_array) else {
         return Ok(());
     };
@@ -243,7 +274,11 @@ pub(crate) fn push_vspans(layers: &mut Vec<Value>, v: Option<&Value>, default_z:
 }
 
 /// Normalize an `hspans` array into `{"kind": "hspan", ...}` Scene layers.
-pub(crate) fn push_hspans(layers: &mut Vec<Value>, v: Option<&Value>, default_z: f64) -> Result<(), String> {
+pub(crate) fn push_hspans(
+    layers: &mut Vec<Value>,
+    v: Option<&Value>,
+    default_z: f64,
+) -> Result<(), String> {
     let Some(arr) = v.and_then(Value::as_array) else {
         return Ok(());
     };
@@ -260,7 +295,11 @@ pub(crate) fn push_hspans(layers: &mut Vec<Value>, v: Option<&Value>, default_z:
 }
 
 /// Normalize an `arrows` array into `{"kind": "arrow", ...}` Scene layers.
-pub(crate) fn push_arrows(layers: &mut Vec<Value>, v: Option<&Value>, default_z: f64) -> Result<(), String> {
+pub(crate) fn push_arrows(
+    layers: &mut Vec<Value>,
+    v: Option<&Value>,
+    default_z: f64,
+) -> Result<(), String> {
     let Some(arr) = v.and_then(Value::as_array) else {
         return Ok(());
     };
@@ -277,7 +316,11 @@ pub(crate) fn push_arrows(layers: &mut Vec<Value>, v: Option<&Value>, default_z:
 }
 
 /// Normalize an `annotations` array into `{"kind": "annotation", ...}` Scene layers.
-pub(crate) fn push_annotations(layers: &mut Vec<Value>, v: Option<&Value>, default_z: f64) -> Result<(), String> {
+pub(crate) fn push_annotations(
+    layers: &mut Vec<Value>,
+    v: Option<&Value>,
+    default_z: f64,
+) -> Result<(), String> {
     let Some(arr) = v.and_then(Value::as_array) else {
         return Ok(());
     };
@@ -384,7 +427,11 @@ fn ccgv_asymptotic_significance(obs: f64, b: f64, sigma_b: f64) -> f64 {
     };
     let s2 = (sigma_b.max(0.0)).powi(2);
     let q = if s2 <= 1e-18 * b * b {
-        let term = if obs > 0.0 { obs * (obs / b).ln() - (obs - b) } else { b };
+        let term = if obs > 0.0 {
+            obs * (obs / b).ln() - (obs - b)
+        } else {
+            b
+        };
         2.0 * term.max(0.0)
     } else {
         let b2 = b * b;
@@ -411,7 +458,11 @@ pub(crate) fn cousins_highland_significance(obs: f64, b: f64, sigma_b: f64) -> f
     if (obs - b).abs() <= 1e-12 * b.max(1.0) {
         return 0.0;
     }
-    let sb = if sigma_b.is_finite() && sigma_b > 0.0 { sigma_b } else { 0.0 };
+    let sb = if sigma_b.is_finite() && sigma_b > 0.0 {
+        sigma_b
+    } else {
+        0.0
+    };
     if sb <= 1e-9 * b {
         // Exact Poisson tail via regularized lower incomplete gamma P(a, x)
         if obs > b {
@@ -477,13 +528,26 @@ mod tests {
     #[test]
     fn all_five_schemas_are_strict_valid_json_and_minimal_examples_render() {
         for &name in ARCHETYPE_NAMES {
-            assert!(crate::plots::SCHEMA_NAMES.contains(&name), "{name} missing from SCHEMA_NAMES");
-            assert!(crate::cmd::plots::PLOT_NAMES.contains(&name), "{name} missing from PLOT_NAMES");
-            let raw = crate::plots::schema(name).unwrap_or_else(|| panic!("missing schema for {name}"));
+            assert!(
+                crate::plots::SCHEMA_NAMES.contains(&name),
+                "{name} missing from SCHEMA_NAMES"
+            );
+            assert!(
+                crate::cmd::plots::PLOT_NAMES.contains(&name),
+                "{name} missing from PLOT_NAMES"
+            );
+            let raw =
+                crate::plots::schema(name).unwrap_or_else(|| panic!("missing schema for {name}"));
             let parsed: Value = serde_json::from_str(raw)
                 .unwrap_or_else(|e| panic!("schema for {name} is not valid JSON: {e}"));
-            assert!(parsed.get("command").and_then(Value::as_str).is_some(), "{name} schema missing command");
-            assert!(parsed.get("schema").and_then(Value::as_object).is_some(), "{name} schema missing schema object");
+            assert!(
+                parsed.get("command").and_then(Value::as_str).is_some(),
+                "{name} schema missing command"
+            );
+            assert!(
+                parsed.get("schema").and_then(Value::as_object).is_some(),
+                "{name} schema missing schema object"
+            );
             let example = parsed
                 .get("minimal_example")
                 .unwrap_or_else(|| panic!("{name} schema missing minimal_example"));
@@ -491,7 +555,11 @@ mod tests {
             let canvas = crate::cmd::plots::draw_json(name, &ex_str)
                 .unwrap_or_else(|e| panic!("minimal_example for {name} failed to render: {e}"));
             let png = canvas.to_png(120.0).expect("PNG render");
-            assert!(png.len() > 8_000, "{name} minimal_example PNG too small ({} bytes)", png.len());
+            assert!(
+                png.len() > 8_000,
+                "{name} minimal_example PNG too small ({} bytes)",
+                png.len()
+            );
             assert!(!crate::cmd::plots::help_for(name).is_empty());
         }
     }
@@ -585,11 +653,13 @@ mod tests {
         assert_eq!(fig.panels[2].x_axis.categories.len(), 9);
         assert_eq!(fig.panels[2].x_axis.brackets.len(), 1);
         // Verify ratio pad auto-computed Data/Pred points and pre-fit overlay
-        let has_ratio_data = fig.panels[1].layers.iter().any(|l| matches!(l.kind, LayerKind::Data { .. }));
-        let has_prefit_hist = fig.panels[1]
+        let has_ratio_data = fig.panels[1]
             .layers
             .iter()
-            .any(|l| matches!(&l.kind, LayerKind::Hist { label, .. } if label == "Pre-fit / Post-fit"));
+            .any(|l| matches!(l.kind, LayerKind::Data { .. }));
+        let has_prefit_hist = fig.panels[1].layers.iter().any(
+            |l| matches!(&l.kind, LayerKind::Hist { label, .. } if label == "Pre-fit / Post-fit"),
+        );
         assert!(has_ratio_data && has_prefit_hist);
         // Verify significance pad auto-computed signed bars (bin 8 has data=0 vs b=5 -> negative bar!)
         let sig_bars = fig.panels[2]
@@ -601,7 +671,11 @@ mod tests {
             })
             .expect("significance bars");
         assert_eq!(sig_bars.len(), 9);
-        assert!(sig_bars[8] < -1.5, "expected negative significance for N=0 vs b=5, got {}", sig_bars[8]);
+        assert!(
+            sig_bars[8] < -1.5,
+            "expected negative significance for N=0 vs b=5, got {}",
+            sig_bars[8]
+        );
 
         let canvas = draw(&fig).expect("draw dist1d");
         let svg = canvas.svg();
@@ -642,7 +716,9 @@ mod tests {
                 let x = 100.0 + 28.0 * ix as f64;
                 let y = 60.0 + 26.0 * iy as f64;
                 if y < x - 15.0 {
-                    let z = 0.25 + 1.8 * ((x - 120.0) / 200.0).powi(2) + 0.6 * ((y - 80.0) / 180.0).powi(2);
+                    let z = 0.25
+                        + 1.8 * ((x - 120.0) / 200.0).powi(2)
+                        + 0.6 * ((y - 80.0) / 180.0).powi(2);
                     scatter.push(json!([x, y, z]));
                 }
             }
@@ -772,7 +848,10 @@ mod tests {
             .layers
             .iter()
             .any(|l| matches!(&l.kind, LayerKind::Band { y, x_lo, x_hi, .. } if y.len() == 5 && x_lo.len() == 5 && x_hi.len() == 5));
-        assert!(has_horiz_band, "expected horizontal (y, x_lo, x_hi) Band layer");
+        assert!(
+            has_horiz_band,
+            "expected horizontal (y, x_lo, x_hi) Band layer"
+        );
         let canvas_h = draw(&fig_h).expect("draw horizontal brazil");
         assert!(canvas_h.to_png(140.0).expect("PNG").len() > 10_000);
         maybe_save_verify(&canvas_h, "archetype_3a_curve1d_horizontal_brazil.png");
@@ -827,14 +906,23 @@ mod tests {
     #[test]
     fn table2d_dense_matrix_and_yield_table_with_dividers_and_auto_rotation() {
         // Dense 12-column yield table with group dividers, Sum column, Total Bkg row, brackets, and auto -90 deg rotation
-        let x_labels: Vec<String> = (1..=11).map(|i| format!("SR_{i}")).chain(["Sum".to_string()]).collect();
+        let x_labels: Vec<String> = (1..=11)
+            .map(|i| format!("SR_{i}"))
+            .chain(["Sum".to_string()])
+            .collect();
         let y_labels = vec!["t#bar{t}", "W+jets", "Z+jets", "Diboson", "Total Bkg"];
         let rows = vec![
-            vec![45.0, 32.0, 21.0, 14.0, 38.0, 25.0, 16.0, 9.0, 18.0, 11.0, 5.0, 234.0],
-            vec![18.0, 12.0, 8.0, 5.0, 14.0, 9.0, 6.0, 3.0, 7.0, 4.0, 1.5, 87.5],
+            vec![
+                45.0, 32.0, 21.0, 14.0, 38.0, 25.0, 16.0, 9.0, 18.0, 11.0, 5.0, 234.0,
+            ],
+            vec![
+                18.0, 12.0, 8.0, 5.0, 14.0, 9.0, 6.0, 3.0, 7.0, 4.0, 1.5, 87.5,
+            ],
             vec![12.0, 8.5, 5.0, 3.2, 9.5, 6.0, 3.8, 2.0, 4.5, 2.5, 1.0, 58.0],
             vec![4.0, 2.8, 1.9, 1.1, 3.2, 2.1, 1.3, 0.7, 1.8, 1.0, 0.5, 20.4],
-            vec![79.0, 55.3, 35.9, 23.3, 64.7, 42.1, 27.1, 14.7, 31.3, 18.5, 8.0, 399.9],
+            vec![
+                79.0, 55.3, 35.9, 23.3, 64.7, 42.1, 27.1, 14.7, 31.3, 18.5, 8.0, 399.9,
+            ],
         ];
         let spec_json = json!({
             "experiment": "cms",
@@ -860,14 +948,23 @@ mod tests {
         // Verify auto -90 deg rotation when nx >= 12
         assert_eq!(fig.panels[0].x_axis.label_angle, Some(-90.0));
         // Verify top-to-bottom row mapping: y_labels[0] ("t#bar{t}") is at top (last category index)
-        assert_eq!(fig.panels[0].y_axis.categories.last().map(String::as_str), Some("t#bar{t}"));
-        assert_eq!(fig.panels[0].y_axis.categories.first().map(String::as_str), Some("Total Bkg"));
+        assert_eq!(
+            fig.panels[0].y_axis.categories.last().map(String::as_str),
+            Some("t#bar{t}")
+        );
+        assert_eq!(
+            fig.panels[0].y_axis.categories.first().map(String::as_str),
+            Some("Total Bkg")
+        );
         // Verify dividers_y: [4] -> y = ny - 4 = 5 - 4 = 1.0 (right above Total Bkg!)
         let has_total_divider = fig.panels[0]
             .layers
             .iter()
             .any(|l| matches!(l.kind, LayerKind::HLine { y, .. } if (y - 1.0).abs() < 1e-9));
-        assert!(has_total_divider, "expected horizontal divider at y=1.0 above Total Bkg");
+        assert!(
+            has_total_divider,
+            "expected horizontal divider at y=1.0 above Total Bkg"
+        );
 
         let canvas = draw(&fig).expect("draw table2d");
         let svg = canvas.svg();
@@ -920,7 +1017,10 @@ mod tests {
         });
         let fig_h = summary1d::compile_value(&horiz_json).expect("compile summary1d horizontal");
         // Verify top-to-bottom label order: labels[0] ("JES Flavor") is at top (last y_axis category)
-        assert_eq!(fig_h.panels[0].y_axis.categories.last().map(String::as_str), Some("JES Flavor"));
+        assert_eq!(
+            fig_h.panels[0].y_axis.categories.last().map(String::as_str),
+            Some("JES Flavor")
+        );
         let canvas_h = draw(&fig_h).expect("draw summary1d horizontal");
         assert!(canvas_h.to_png(140.0).expect("PNG").len() > 12_000);
         maybe_save_verify(&canvas_h, "archetype_5a_summary1d_horizontal.png");
@@ -945,13 +1045,17 @@ mod tests {
             ],
             "legend": { "pos": "top-right", "ncol": 2 }
         });
-        let fig_v = summary1d::compile_value(&vert_json).expect("compile summary1d vertical 6-series");
+        let fig_v =
+            summary1d::compile_value(&vert_json).expect("compile summary1d vertical 6-series");
         let n_data_layers = fig_v.panels[0]
             .layers
             .iter()
             .filter(|l| matches!(l.kind, LayerKind::Data { .. }))
             .count();
-        assert_eq!(n_data_layers, 6, "all 6 series must be rendered without any 4-series cap");
+        assert_eq!(
+            n_data_layers, 6,
+            "all 6 series must be rendered without any 4-series cap"
+        );
         let canvas_v = draw(&fig_v).expect("draw summary1d vertical");
         let svg_v = canvas_v.svg();
         assert!(svg_v.contains("HL-LHC"));

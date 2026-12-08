@@ -26,7 +26,10 @@ pub struct PyFigure {
 impl PyFigure {
     fn page_at(&self, page: usize) -> PyResult<&Canvas> {
         self.pages.get(page).ok_or_else(|| {
-            PyIndexError::new_err(format!("page {page} out of range (figure has {} page(s))", self.pages.len()))
+            PyIndexError::new_err(format!(
+                "page {page} out of range (figure has {} page(s))",
+                self.pages.len()
+            ))
         })
     }
 }
@@ -61,20 +64,27 @@ impl PyFigure {
         let written = py
             .detach(|| save_pages(&self.pages, &path, dpi))
             .map_err(PyValueError::new_err)?;
-        Ok(written.into_iter().map(|f| f.to_string_lossy().into_owned()).collect())
+        Ok(written
+            .into_iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect())
     }
 
     /// Render a single page to PNG bytes in memory.
     #[pyo3(signature = (dpi = 200.0, page = 0))]
     fn to_png<'py>(&self, py: Python<'py>, dpi: f64, page: usize) -> PyResult<Bound<'py, PyBytes>> {
         let canvas = self.page_at(page)?;
-        let bytes = py.detach(|| canvas.to_png(dpi)).map_err(PyValueError::new_err)?;
+        let bytes = py
+            .detach(|| canvas.to_png(dpi))
+            .map_err(PyValueError::new_err)?;
         Ok(PyBytes::new(py, &bytes))
     }
 
     /// Render the full figure (single or multi-page) to PDF bytes in memory.
     fn to_pdf<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes = py.detach(|| pages_to_pdf(&self.pages)).map_err(PyValueError::new_err)?;
+        let bytes = py
+            .detach(|| pages_to_pdf(&self.pages))
+            .map_err(PyValueError::new_err)?;
         Ok(PyBytes::new(py, &bytes))
     }
 
@@ -82,7 +92,8 @@ impl PyFigure {
     #[pyo3(signature = (page = 0))]
     fn to_svg(&self, py: Python<'_>, page: usize) -> PyResult<String> {
         let canvas = self.page_at(page)?;
-        py.detach(|| canvas.to_svg_outlined()).map_err(PyValueError::new_err)
+        py.detach(|| canvas.to_svg_outlined())
+            .map_err(PyValueError::new_err)
     }
 
     /// IPython / Jupyter rich display hook (pixel-identical PNG with embedded fonts).
@@ -104,7 +115,10 @@ fn render_json(py: Python<'_>, kind: &str, json_spec: &str) -> PyResult<PyFigure
             other => cmd::plots::draw_json(other, json_spec),
         })
         .map_err(PyValueError::new_err)?;
-    Ok(PyFigure { pages: vec![canvas], kind: k })
+    Ok(PyFigure {
+        pages: vec![canvas],
+        kind: k,
+    })
 }
 
 /// Render any Combine/ROOT workflow command (`stack`, `limits`, `impacts`, `tables`, `cutflow2d`,
@@ -134,8 +148,13 @@ fn run_cli(py: Python<'_>, args: Vec<String>) -> i32 {
 /// Execute any `hep-fig` CLI command quietly and return the list of written output file paths.
 #[pyfunction]
 fn run_command(py: Python<'_>, args: Vec<String>) -> PyResult<Vec<String>> {
-    let files = py.detach(|| cli::run_collect(&args, true)).map_err(PyValueError::new_err)?;
-    Ok(files.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+    let files = py
+        .detach(|| cli::run_collect(&args, true))
+        .map_err(PyValueError::new_err)?;
+    Ok(files
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
 }
 
 /// Return all supported figure names in the `hep-fig` catalogue.

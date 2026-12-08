@@ -21,7 +21,8 @@ fn write_limits_json(path: &Path) {
                 continue;
             }
             let m1_lim = 250.0 + 230.0 * (1.0 - (-((dm as f64 - 10.0) / 55.0)).exp());
-            let exp0 = ((m1 as f64 - m1_lim) / 140.0).exp() * (0.4 + 1.8 * (-(dm as f64) / 85.0).exp());
+            let exp0 =
+                ((m1 as f64 - m1_lim) / 140.0).exp() * (0.4 + 1.8 * (-(dm as f64) / 85.0).exp());
             let exp_m1 = 0.74 * exp0;
             let exp_p1 = 1.35 * exp0;
             let obs = 0.94 * exp0;
@@ -41,10 +42,8 @@ fn write_zscore_root(path: &Path) {
     let xmax = 4.0f64;
     let bw = (xmax - xmin) / bins as f64;
     let counts: [f64; 32] = [
-        0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 3.0, 5.0,
-        9.0, 14.0, 21.0, 29.0, 36.0, 41.0, 45.0, 47.0,
-        44.0, 43.0, 37.0, 31.0, 23.0, 16.0, 11.0, 6.0,
-        3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 3.0, 5.0, 9.0, 14.0, 21.0, 29.0, 36.0, 41.0, 45.0, 47.0,
+        44.0, 43.0, 37.0, 31.0, 23.0, 16.0, 11.0, 6.0, 3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ];
     let mut tsumw = 0.0;
     let mut tsumw2 = 0.0;
@@ -61,7 +60,11 @@ fn write_zscore_root(path: &Path) {
         HistogramClass::TH1D,
         "histz",
         "Post-fit pull distribution",
-        Axis::Fixed { bins, min: xmin, max: xmax },
+        Axis::Fixed {
+            bins,
+            min: xmin,
+            max: xmax,
+        },
     )
     .with_values(&counts)
     .with_variances(&counts);
@@ -72,7 +75,8 @@ fn write_zscore_root(path: &Path) {
 
     let mut top = Directory::new();
     top.add_histogram(h).expect("add histz");
-    top.write_file(path, &Options::default()).expect("write zscore.root");
+    top.write_file(path, &Options::default())
+        .expect("write zscore.root");
 }
 
 fn write_massfit_json(path: &Path) {
@@ -87,10 +91,8 @@ fn write_massfit_json(path: &Path) {
     let edges: Vec<f64> = (0..=n_bins).map(|i| lo + i as f64 * bw).collect();
     // Deterministic realistic Poisson fluctuations (~[-1.8, +1.8] sigma)
     let z_fluct: [f64; 32] = [
-        0.5, -0.7, 0.9, -0.4, 1.1, -0.8, 0.3, -1.2,
-        0.6, 0.4, -0.9, 1.3, -0.5, 0.8, -0.6, 1.0,
-        -0.4, 0.7, -1.1, 0.5, -0.8, 1.2, -0.3, 0.9,
-        -0.6, 0.2, -1.0, 0.8, -0.5, 0.6, -0.9, 0.4,
+        0.5, -0.7, 0.9, -0.4, 1.1, -0.8, 0.3, -1.2, 0.6, 0.4, -0.9, 1.3, -0.5, 0.8, -0.6, 1.0,
+        -0.4, 0.7, -1.1, 0.5, -0.8, 1.2, -0.3, 0.9, -0.6, 0.2, -1.0, 0.8, -0.5, 0.6, -0.9, 0.4,
     ];
     let counts: Vec<f64> = (0..n_bins)
         .map(|i| {
@@ -100,12 +102,19 @@ fn write_massfit_json(path: &Path) {
         })
         .collect();
     let n_fit = 96usize;
-    let fit_x: Vec<f64> = (0..=n_fit).map(|i| lo + (hi - lo) * i as f64 / n_fit as f64).collect();
+    let fit_x: Vec<f64> = (0..=n_fit)
+        .map(|i| lo + (hi - lo) * i as f64 / n_fit as f64)
+        .collect();
     let fit_sig: Vec<f64> = fit_x.iter().map(|&m| sig(m)).collect();
     let fit_comb: Vec<f64> = fit_x.iter().map(|&m| comb(m)).collect();
     let fit_part: Vec<f64> = fit_x.iter().map(|&m| part(m)).collect();
     let fit_y: Vec<f64> = fit_x.iter().map(|&m| sig(m) + comb(m) + part(m)).collect();
-    let fmt = |v: &[f64]| v.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join(", ");
+    let fmt = |v: &[f64]| {
+        v.iter()
+            .map(|x| format!("{x:.2}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let body = format!(
         r##"{{
   "experiment": "lhcb",
@@ -142,7 +151,9 @@ fn write_hist2d_json(path: &Path) {
     // Classic 3-body Dalitz / phase-space density map with two crossing resonance bands
     let n = 36usize;
     let (lo, hi) = (0.0f64, 3.0f64);
-    let edges: Vec<f64> = (0..=n).map(|i| lo + (hi - lo) * i as f64 / n as f64).collect();
+    let edges: Vec<f64> = (0..=n)
+        .map(|i| lo + (hi - lo) * i as f64 / n as f64)
+        .collect();
     let inside_dalitz = |x: f64, y: f64| -> bool {
         let u = (x - 0.12) / 2.55;
         let v = (y - 0.12) / 2.55;
@@ -176,7 +187,12 @@ fn write_hist2d_json(path: &Path) {
         bx.push(format!("{x:.3}"));
         by.push(format!("{y:.3}"));
     }
-    let fmt = |v: &[f64]| v.iter().map(|x| format!("{x:.3}")).collect::<Vec<_>>().join(", ");
+    let fmt = |v: &[f64]| {
+        v.iter()
+            .map(|x| format!("{x:.3}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let body = format!(
         r##"{{
   "experiment": "atlas",
@@ -209,7 +225,10 @@ fn write_hist2d_json(path: &Path) {
 }
 
 fn run_cli(bin: &Path, args: &[&str]) {
-    let status = Command::new(bin).args(args).status().expect("launch hep-fig");
+    let status = Command::new(bin)
+        .args(args)
+        .status()
+        .expect("launch hep-fig");
     assert!(status.success(), "hep-fig {:?} failed with {status}", args);
 }
 
@@ -402,8 +421,16 @@ fn main() {
             &limits_tmp.to_string_lossy(),
         ],
     );
-    fs::copy(limits_tmp.join("limits_can_MC.png"), figures.join("limits_mc.png")).expect("copy limits_mc.png");
-    fs::copy(limits_tmp.join("limits_can_dM.png"), figures.join("limits_dm.png")).expect("copy limits_dm.png");
+    fs::copy(
+        limits_tmp.join("limits_can_MC.png"),
+        figures.join("limits_mc.png"),
+    )
+    .expect("copy limits_mc.png");
+    fs::copy(
+        limits_tmp.join("limits_can_dM.png"),
+        figures.join("limits_dm.png"),
+    )
+    .expect("copy limits_dm.png");
     let _ = fs::remove_dir_all(&limits_tmp);
 
     // 11. Z-score pull distribution
@@ -423,7 +450,8 @@ fn main() {
 
     // 12–23. Standard JSON-driven HEP publication figures
     for kind in [
-        "brazil", "nll", "matrix", "overlay", "forest", "gof", "eff", "roc", "massfit", "spectrum", "hist", "hist2d",
+        "brazil", "nll", "matrix", "overlay", "forest", "gof", "eff", "roc", "massfit", "spectrum",
+        "hist", "hist2d",
     ] {
         run_cli(
             &bin,
@@ -453,8 +481,14 @@ fn main() {
                 let d1 = ((lx - 2.02) + (ly - 1.92)) / 0.50;
                 let d2 = ((lx - 2.02) - (ly - 1.92)) / 0.23;
                 let z = 1800.0 * (-0.5 * (d1 * d1 + d2 * d2)).exp()
-                    + 260.0 * (-0.5 * (((lx - 1.55) / 0.28).powi(2) + ((ly - 2.25) / 0.25).powi(2))).exp();
-                let rounded = if z < 1.2 { 0.0 } else { (z * 10.0).round() / 10.0 };
+                    + 260.0
+                        * (-0.5 * (((lx - 1.55) / 0.28).powi(2) + ((ly - 2.25) / 0.25).powi(2)))
+                            .exp();
+                let rounded = if z < 1.2 {
+                    0.0
+                } else {
+                    (z * 10.0).round() / 10.0
+                };
                 row.push(rounded);
             }
             rows.push(row);
@@ -521,7 +555,9 @@ fn main() {
             rows.push(row);
         }
         // Smooth analytic 2D exclusion contours + ±1σ ribbon in the lower-left mass plane
-        let t_vals: Vec<f64> = (0..=40).map(|k| k as f64 / 40.0 * std::f64::consts::FRAC_PI_2).collect();
+        let t_vals: Vec<f64> = (0..=40)
+            .map(|k| k as f64 / 40.0 * std::f64::consts::FRAC_PI_2)
+            .collect();
         let contour = |rx: f64, ry: f64| -> (Vec<f64>, Vec<f64>) {
             let mut xs = Vec::new();
             let mut ys = Vec::new();

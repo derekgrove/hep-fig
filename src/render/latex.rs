@@ -67,7 +67,16 @@ pub struct Latex<'a> {
 
 impl<'a> Latex<'a> {
     pub fn new(text: &'a str, x: f64, y: f64, size: f64, font: u16, align: u8) -> Self {
-        Latex { text, x, y, align, angle: 0.0, size, font, color: Color::BLACK }
+        Latex {
+            text,
+            x,
+            y,
+            align,
+            angle: 0.0,
+            size,
+            font,
+            color: Color::BLACK,
+        }
     }
 
     pub fn angle(mut self, angle: f64) -> Self {
@@ -82,7 +91,12 @@ impl<'a> Latex<'a> {
 
     /// The laid-out formula, its baseline starting at (0, 0). Supports literal `\n` line breaks.
     fn block(&self, pad: &Pad) -> Block {
-        let style = Style { size: self.size, depth: 0, font: Font::of(self.font), color: self.color };
+        let style = Style {
+            size: self.size,
+            depth: 0,
+            font: Font::of(self.font),
+            color: self.color,
+        };
         let ts = Typesetter { pad };
         if !self.text.contains('\n') {
             let nodes = Reader::new(self.text).list(false);
@@ -124,7 +138,11 @@ impl<'a> Latex<'a> {
             return FormSize::default();
         }
         let b = self.block(pad);
-        FormSize { width: b.width, over: b.over, under: b.under }
+        FormSize {
+            width: b.width,
+            over: b.over,
+            under: b.under,
+        }
     }
 
     /// Paint the formula: laid out around the anchor by the alignment, turned by the angle about it.
@@ -156,17 +174,43 @@ impl<'a> Latex<'a> {
         let unit = canvas.line_unit();
         for p in &b.pieces {
             match p {
-                Piece::Text { x, y, text, face, px, color, turned } => {
+                Piece::Text {
+                    x,
+                    y,
+                    text,
+                    face,
+                    px,
+                    color,
+                    turned,
+                } => {
                     let (cx, cy) = (ax + *x + dx, ay + *y + dy);
                     let angle = if *turned { 180.0 } else { 0.0 };
                     if rotated {
                         canvas.text(cx, cy, text, *face, px * scale, *color, angle);
                     } else {
-                        canvas.text(cx.round(), cy.round(), text, *face, px * scale, *color, angle);
+                        canvas.text(
+                            cx.round(),
+                            cy.round(),
+                            text,
+                            *face,
+                            px * scale,
+                            *color,
+                            angle,
+                        );
                     }
                 }
-                Piece::Line { x1, y1, x2, y2, width, color } => {
-                    let (mut p, mut q) = ((ax + *x1 + dx, ay + *y1 + dy), (ax + *x2 + dx, ay + *y2 + dy));
+                Piece::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    width,
+                    color,
+                } => {
+                    let (mut p, mut q) = (
+                        (ax + *x1 + dx, ay + *y1 + dy),
+                        (ax + *x2 + dx, ay + *y2 + dy),
+                    );
                     // straight unrotated lines sit on whole pixels; rotated/slanted strokes keep exact geometry
                     if !rotated && ((p.0 - q.0).abs() < 1e-9 || (p.1 - q.1).abs() < 1e-9) {
                         p = (p.0.round(), p.1.round());
@@ -470,7 +514,10 @@ struct Reader {
 
 impl Reader {
     fn new(text: &str) -> Reader {
-        Reader { s: text.chars().collect(), i: 0 }
+        Reader {
+            s: text.chars().collect(),
+            i: 0,
+        }
     }
 
     fn peek(&self, k: usize) -> Option<char> {
@@ -553,7 +600,10 @@ impl Reader {
             self.i += 1;
             return Some(Node::Symbol('⁄'));
         }
-        let word: String = self.s[self.i..].iter().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        let word: String = self.s[self.i..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
         let name = command_in(&word)?;
         self.i += name.len();
         let lookup = |t: &[(&str, char)]| t.iter().find(|(n, _)| *n == name).map(|(_, c)| *c);
@@ -617,19 +667,38 @@ impl Reader {
 /// Attach a script to the last node of `list`: it becomes the base of a new script pair, or fills the free slot of
 /// a pair; when the pair has both, the script goes to the one written last.
 fn attach(list: &mut Vec<Node>, sup: bool, arg: Vec<Node>) {
-    if let Some(Node::Scripts { sup: up, sub: down, sup_last, .. }) = list.last_mut() {
+    if let Some(Node::Scripts {
+        sup: up,
+        sub: down,
+        sup_last,
+        ..
+    }) = list.last_mut()
+    {
         let slot = if sup { &mut *up } else { &mut *down };
         if slot.is_none() {
             *slot = Some(arg);
             *sup_last = sup;
-        } else if let Some(last) = if *sup_last { up.as_mut() } else { down.as_mut() } {
+        } else if let Some(last) = if *sup_last {
+            up.as_mut()
+        } else {
+            down.as_mut()
+        } {
             attach(last, sup, arg);
         }
         return;
     }
     let base = list.pop().map(Box::new);
-    let (up, down) = if sup { (Some(arg), None) } else { (None, Some(arg)) };
-    list.push(Node::Scripts { base, sup: up, sub: down, sup_last: sup });
+    let (up, down) = if sup {
+        (Some(arg), None)
+    } else {
+        (None, Some(arg))
+    };
+    list.push(Node::Scripts {
+        base,
+        sup: up,
+        sub: down,
+        sup_last: sup,
+    });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -646,10 +715,22 @@ enum Font {
 impl Font {
     fn of(number: u16) -> Font {
         match Face::of_root(number) {
-            Face::Sans => Font::Sans { bold: false, italic: false },
-            Face::SansBold => Font::Sans { bold: true, italic: false },
-            Face::SansItalic => Font::Sans { bold: false, italic: true },
-            Face::SansBoldItalic => Font::Sans { bold: true, italic: true },
+            Face::Sans => Font::Sans {
+                bold: false,
+                italic: false,
+            },
+            Face::SansBold => Font::Sans {
+                bold: true,
+                italic: false,
+            },
+            Face::SansItalic => Font::Sans {
+                bold: false,
+                italic: true,
+            },
+            Face::SansBoldItalic => Font::Sans {
+                bold: true,
+                italic: true,
+            },
             Face::Serif => Font::Serif,
             Face::Symbol => Font::Symbol,
         }
@@ -657,10 +738,22 @@ impl Font {
 
     fn face(self) -> Face {
         match self {
-            Font::Sans { bold: false, italic: false } => Face::Sans,
-            Font::Sans { bold: true, italic: false } => Face::SansBold,
-            Font::Sans { bold: false, italic: true } => Face::SansItalic,
-            Font::Sans { bold: true, italic: true } => Face::SansBoldItalic,
+            Font::Sans {
+                bold: false,
+                italic: false,
+            } => Face::Sans,
+            Font::Sans {
+                bold: true,
+                italic: false,
+            } => Face::SansBold,
+            Font::Sans {
+                bold: false,
+                italic: true,
+            } => Face::SansItalic,
+            Font::Sans {
+                bold: true,
+                italic: true,
+            } => Face::SansBoldItalic,
             Font::Serif => Face::Serif,
             Font::Symbol => Face::Symbol,
         }
@@ -681,8 +774,16 @@ struct Style {
 impl Style {
     /// The style of a script: two thirds of the size, down to three levels deep.
     fn script(&self) -> Style {
-        let size = if self.depth < 3 { self.size * 2.0 / 3.0 } else { self.size };
-        Style { size, depth: self.depth + 1, ..*self }
+        let size = if self.depth < 3 {
+            self.size * 2.0 / 3.0
+        } else {
+            self.size
+        };
+        Style {
+            size,
+            depth: self.depth + 1,
+            ..*self
+        }
     }
 }
 
@@ -690,9 +791,24 @@ impl Style {
 #[derive(Debug, Clone, PartialEq)]
 enum Piece {
     /// A run of text with its baseline starting at (x, y); `turned` draws it upside down.
-    Text { x: f64, y: f64, text: String, face: Face, px: f64, color: Color, turned: bool },
+    Text {
+        x: f64,
+        y: f64,
+        text: String,
+        face: Face,
+        px: f64,
+        color: Color,
+        turned: bool,
+    },
     /// A line of width `width` (in line units).
-    Line { x1: f64, y1: f64, x2: f64, y2: f64, width: f64, color: Color },
+    Line {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        width: f64,
+        color: Color,
+    },
 }
 
 impl Piece {
@@ -740,7 +856,14 @@ impl Block {
     }
 
     fn line(&mut self, (x1, y1): (f64, f64), (x2, y2): (f64, f64), width: f64, color: Color) {
-        self.pieces.push(Piece::Line { x1, y1, x2, y2, width, color });
+        self.pieces.push(Piece::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            width,
+            color,
+        });
     }
 }
 
@@ -757,7 +880,11 @@ fn ink(text: &str, face: Face, px: f64) -> (f64, f64, f64) {
 fn symbol_encoded(c: char) -> char {
     const ASCII: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"$'*-@\\^~";
     const SYMBOL: &str = "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖαβχδεφγηιϕκλμνοπθρστυϖωξψζ∀∃∋∗−≅∴⊥∼";
-    ASCII.chars().position(|a| a == c).and_then(|i| SYMBOL.chars().nth(i)).unwrap_or(c)
+    ASCII
+        .chars()
+        .position(|a| a == c)
+        .and_then(|i| SYMBOL.chars().nth(i))
+        .unwrap_or(c)
 }
 
 /// Lays nodes out in a pad.
@@ -782,8 +909,21 @@ impl Typesetter<'_> {
     fn text(&self, text: &str, face: Face, st: &Style, x: f64, turned: bool) -> Block {
         let px = self.pad.px(st.size);
         let (width, over, under) = ink(text, face, px);
-        let piece = Piece::Text { x, y: 0.0, text: text.to_string(), face, px, color: st.color, turned };
-        Block { width, over, under, pieces: vec![piece] }
+        let piece = Piece::Text {
+            x,
+            y: 0.0,
+            text: text.to_string(),
+            face,
+            px,
+            color: st.color,
+            turned,
+        };
+        Block {
+            width,
+            over,
+            under,
+            pieces: vec![piece],
+        }
     }
 
     /// Composite or vector fallback for math/physics glyphs missing from all embedded fonts so
@@ -800,7 +940,12 @@ impl Typesetter<'_> {
                 b.pieces.clear();
                 let (t, top) = (0.05 * px, 0.674 * px);
                 let width = t / LINE_UNIT;
-                b.line((0.015 * px, -0.5 * t), (0.652 * px, -0.5 * t), width, st.color);
+                b.line(
+                    (0.015 * px, -0.5 * t),
+                    (0.652 * px, -0.5 * t),
+                    width,
+                    st.color,
+                );
                 b.line((0.3335 * px, -t), (0.3335 * px, -top), width, st.color);
                 Some(b)
             }
@@ -815,13 +960,23 @@ impl Typesetter<'_> {
                     color: st.color,
                     turned: false,
                 };
-                Some(Block { width: w.max(0.56 * px), over: over.max(0.45 * px), under: 0.0, pieces: vec![piece] })
+                Some(Block {
+                    width: w.max(0.56 * px),
+                    over: over.max(0.45 * px),
+                    under: 0.0,
+                    pieces: vec![piece],
+                })
             }
             '≃' => {
                 let px_t = (0.92 * px).max(1.0);
                 let (tw, _, _) = ink("~", Face::Sans, px_t);
                 let w = tw.max(0.58 * px);
-                let mut b = Block { width: w, over: 0.58 * px, under: 0.0, pieces: vec![] };
+                let mut b = Block {
+                    width: w,
+                    over: 0.58 * px,
+                    under: 0.0,
+                    pieces: vec![],
+                };
                 b.pieces.push(Piece::Text {
                     x: 0.5 * (w - tw),
                     y: -0.14 * px,
@@ -861,7 +1016,12 @@ impl Typesetter<'_> {
                         turned: false,
                     },
                 ];
-                Some(Block { width: w, over: 0.78 * px, under: 0.04 * px, pieces })
+                Some(Block {
+                    width: w,
+                    over: 0.78 * px,
+                    under: 0.04 * px,
+                    pieces,
+                })
             }
             '≪' | '≫' => {
                 let angle_ch = if c == '≪' { "<" } else { ">" };
@@ -887,11 +1047,21 @@ impl Typesetter<'_> {
                         turned: false,
                     },
                 ];
-                Some(Block { width: step + aw, over: over.max(0.65 * px), under, pieces })
+                Some(Block {
+                    width: step + aw,
+                    over: over.max(0.65 * px),
+                    under,
+                    pieces,
+                })
             }
             'ℏ' => {
                 let mut b = self.text("h", Face::SansItalic, st, 0.0, false);
-                b.line((0.09 * px, -0.50 * px), (0.50 * px, -0.64 * px), lw, st.color);
+                b.line(
+                    (0.09 * px, -0.50 * px),
+                    (0.50 * px, -0.64 * px),
+                    lw,
+                    st.color,
+                );
                 Some(b)
             }
             'ℒ' => Some(self.text("L", Face::SansItalic, st, 0.0, false)),
@@ -899,7 +1069,12 @@ impl Typesetter<'_> {
                 let w = 0.90 * px;
                 let my = -0.28 * px;
                 let d = 0.085 * px;
-                let mut b = Block { width: w, over: 0.56 * px, under: 0.0, pieces: vec![] };
+                let mut b = Block {
+                    width: w,
+                    over: 0.56 * px,
+                    under: 0.0,
+                    pieces: vec![],
+                };
                 if c == '⇒' {
                     b.line((0.06 * px, my - d), (0.66 * px, my - d), lw, st.color);
                     b.line((0.06 * px, my + d), (0.66 * px, my + d), lw, st.color);
@@ -914,20 +1089,40 @@ impl Typesetter<'_> {
                 Some(b)
             }
             '∧' => {
-                let mut b = Block { width: 0.66 * px, over: 0.60 * px, under: 0.0, pieces: vec![] };
+                let mut b = Block {
+                    width: 0.66 * px,
+                    over: 0.60 * px,
+                    under: 0.0,
+                    pieces: vec![],
+                };
                 b.line((0.08 * px, 0.0), (0.33 * px, -0.58 * px), lw, st.color);
                 b.line((0.33 * px, -0.58 * px), (0.58 * px, 0.0), lw, st.color);
                 Some(b)
             }
             '∨' => {
-                let mut b = Block { width: 0.66 * px, over: 0.60 * px, under: 0.0, pieces: vec![] };
+                let mut b = Block {
+                    width: 0.66 * px,
+                    over: 0.60 * px,
+                    under: 0.0,
+                    pieces: vec![],
+                };
                 b.line((0.08 * px, -0.58 * px), (0.33 * px, 0.0), lw, st.color);
                 b.line((0.33 * px, 0.0), (0.58 * px, -0.58 * px), lw, st.color);
                 Some(b)
             }
             '∇' => {
-                let mut b = Block { width: 0.72 * px, over: 0.66 * px, under: 0.0, pieces: vec![] };
-                b.line((0.06 * px, -0.64 * px), (0.66 * px, -0.64 * px), lw, st.color);
+                let mut b = Block {
+                    width: 0.72 * px,
+                    over: 0.66 * px,
+                    under: 0.0,
+                    pieces: vec![],
+                };
+                b.line(
+                    (0.06 * px, -0.64 * px),
+                    (0.66 * px, -0.64 * px),
+                    lw,
+                    st.color,
+                );
                 b.line((0.66 * px, -0.64 * px), (0.36 * px, 0.0), lw, st.color);
                 b.line((0.36 * px, 0.0), (0.06 * px, -0.64 * px), lw, st.color);
                 Some(b)
@@ -938,7 +1133,22 @@ impl Typesetter<'_> {
 
     /// Whether `c` has a dedicated vector/composite fallback when embedded fonts lack it.
     fn is_fallback_char(c: char) -> bool {
-        matches!(c, '⊥' | '∼' | '≃' | '≲' | '≳' | '≪' | '≫' | 'ℏ' | 'ℒ' | '⇒' | '⇐' | '∧' | '∨' | '∇')
+        matches!(
+            c,
+            '⊥' | '∼'
+                | '≃'
+                | '≲'
+                | '≳'
+                | '≪'
+                | '≫'
+                | 'ℏ'
+                | 'ℒ'
+                | '⇒'
+                | '⇐'
+                | '∧'
+                | '∨'
+                | '∇'
+        )
     }
 
     /// A symbol-face glyph, centred in the slot of the classic Symbol glyph.
@@ -1010,16 +1220,26 @@ impl Typesetter<'_> {
                 // room. It counts no height (its top stays inside whatever it follows), so as a subscript it sits
                 // on the base's baseline, like a letter-height subscript would hang.
                 let (foot, head) = (0.4 * em, -0.5 * em);
-                let mut b = Block { width: 0.7 * em + em / 3.0, over: 0.0, under: foot, pieces: vec![] };
+                let mut b = Block {
+                    width: 0.7 * em + em / 3.0,
+                    over: 0.0,
+                    under: foot,
+                    pieces: vec![],
+                };
                 b.line((0.0, foot), (0.7 * em, foot), 2.0, st.color);
                 b.line((0.35 * em, foot), (0.35 * em, head), 2.0, st.color);
                 b
             }
-            Node::Scripts { base, sup, sub, .. } => self.scripts(base.as_deref(), sup.as_deref(), sub.as_deref(), st),
+            Node::Scripts { base, sup, sub, .. } => {
+                self.scripts(base.as_deref(), sup.as_deref(), sub.as_deref(), st)
+            }
             Node::Frac(num, den) => {
                 let (n, d) = (self.list(num, st), self.list(den, st));
                 let w = n.width.max(d.width);
-                let mut b = Block { width: w, ..Block::default() };
+                let mut b = Block {
+                    width: w,
+                    ..Block::default()
+                };
                 b.line((0.0, -0.25 * em), (w, -0.25 * em), 2.0, st.color);
                 let (nx, ny) = (0.5 * (w - n.width), -(0.375 * em + n.under));
                 let (dx, dy) = (0.5 * (w - d.width), d.over - 0.125 * em);
@@ -1034,7 +1254,10 @@ impl Typesetter<'_> {
                 let half_gap = 0.14 * em;
                 let ty = mid - half_gap - t.under;
                 let dy = mid + half_gap + d.over;
-                let mut b = Block { width: w, ..Block::default() };
+                let mut b = Block {
+                    width: w,
+                    ..Block::default()
+                };
                 b.put(t, 0.0, ty);
                 b.put(d, 0.0, dy);
                 b
@@ -1042,10 +1265,20 @@ impl Typesetter<'_> {
             Node::Sqrt(arg) => {
                 let a = self.list(arg, st);
                 let (top, bottom, end) = (-(a.over + 0.25 * em), a.under, 0.5 * em + a.width);
-                let width = if self.pad.px(st.size) >= 24.0 { 2.0 } else { 1.0 };
+                let width = if self.pad.px(st.size) >= 24.0 {
+                    2.0
+                } else {
+                    1.0
+                };
                 let mut b = Block::default();
                 let mid = -0.5 * a.over;
-                let pts = [(0.0, mid), (0.1 * em, mid - 0.08 * em), (0.24 * em, bottom), (0.4 * em, top), (end, top)];
+                let pts = [
+                    (0.0, mid),
+                    (0.1 * em, mid - 0.08 * em),
+                    (0.24 * em, bottom),
+                    (0.4 * em, top),
+                    (end, top),
+                ];
                 for w in pts.windows(2) {
                     b.line(w[0], w[1], width, st.color);
                 }
@@ -1060,7 +1293,13 @@ impl Typesetter<'_> {
 
     /// A base with scripts: the superscript's bottom at 0.6 of the base's height, the subscript's baseline below the
     /// base's depth by 0.6 of its own height; both start after the base.
-    fn scripts(&self, base: Option<&Node>, sup: Option<&[Node]>, sub: Option<&[Node]>, st: &Style) -> Block {
+    fn scripts(
+        &self,
+        base: Option<&Node>,
+        sup: Option<&[Node]>,
+        sub: Option<&[Node]>,
+        st: &Style,
+    ) -> Block {
         let base = base.filter(|n| **n != Node::Empty);
         let mut b = base.map(|n| self.node(n, st)).unwrap_or_default();
         let (x, over, under) = (b.width, b.over, b.under);
@@ -1078,7 +1317,11 @@ impl Typesetter<'_> {
             } else {
                 1.5 * s.over
             };
-            let s_under = if st.depth > 0 && s.under <= 1.0 { 0.0 } else { s.under };
+            let s_under = if st.depth > 0 && s.under <= 1.0 {
+                0.0
+            } else {
+                s.under
+            };
             let y = -(0.6 * height + s_under);
             width = width.max(s.width);
             b.put(s, x, y);
@@ -1109,12 +1352,20 @@ impl Typesetter<'_> {
             }
             Accent::Hat | Accent::Check => {
                 let (ends, tip) = (top - 0.1 * em, top - 0.25 * em);
-                let (ends, tip) = if kind == Accent::Hat { (ends, tip) } else { (tip, ends) };
+                let (ends, tip) = if kind == Accent::Hat {
+                    (ends, tip)
+                } else {
+                    (tip, ends)
+                };
                 b.line((w / 6.0, ends), (mid, tip), 1.0, c);
                 b.line((mid, tip), (5.0 * w / 6.0, ends), 1.0, c);
             }
             Accent::Tilde => {
-                let face = if st.font == Font::Symbol { Face::Serif } else { st.font.face() };
+                let face = if st.font == Font::Symbol {
+                    Face::Serif
+                } else {
+                    st.font.face()
+                };
                 let px = self.pad.px(st.size);
                 let (tw, _, below) = ink("~", face, px);
                 // Measure unrounded ink bounds so small script sizes don't accumulate whole-pixel
@@ -1125,16 +1376,34 @@ impl Typesetter<'_> {
                     fonts::extent("~", face, 1000.0).descent * (px / 1000.0)
                 };
                 let (arg_top, gap) = match b.pieces.as_slice() {
-                    [Piece::Text { text, face: pface, px: ppx, y: py, .. }] if py.abs() < 1e-9 => {
+                    [Piece::Text {
+                        text,
+                        face: pface,
+                        px: ppx,
+                        y: py,
+                        ..
+                    }] if py.abs() < 1e-9 => {
                         let asc = fonts::extent(text, *pface, 1000.0).ascent * (*ppx / 1000.0);
-                        let g = if *pface == Face::Symbol { 0.02 * em } else { 0.06 * em };
+                        let g = if *pface == Face::Symbol {
+                            0.02 * em
+                        } else {
+                            0.06 * em
+                        };
                         (-asc, g)
                     }
                     _ => (top, 0.05 * em),
                 };
                 let y = arg_top - gap + bottom;
                 let x = mid - 0.5 * tw;
-                b.pieces.push(Piece::Text { x, y, text: "~".into(), face, px, color: c, turned: false });
+                b.pieces.push(Piece::Text {
+                    x,
+                    y,
+                    text: "~".into(),
+                    face,
+                    px,
+                    color: c,
+                    turned: false,
+                });
             }
             Accent::Vec => {
                 let y = top - 0.12 * em;
@@ -1144,7 +1413,11 @@ impl Typesetter<'_> {
             }
             Accent::Dot | Accent::Ddot => {
                 let y = top - 0.15 * em;
-                let xs: &[f64] = if kind == Accent::Dot { &[mid] } else { &[mid - 0.15 * em, mid + 0.15 * em] };
+                let xs: &[f64] = if kind == Accent::Dot {
+                    &[mid]
+                } else {
+                    &[mid - 0.15 * em, mid + 0.15 * em]
+                };
                 for &x in xs {
                     b.line((x - 0.04 * em, y), (x + 0.04 * em, y), 2.0, c);
                 }
@@ -1159,7 +1432,11 @@ impl Typesetter<'_> {
                 return b;
             }
         }
-        b.over += if kind == Accent::Vec { 0.25 * em } else { em / 3.0 };
+        b.over += if kind == Accent::Vec {
+            0.25 * em
+        } else {
+            em / 3.0
+        };
         b
     }
 
@@ -1178,13 +1455,19 @@ impl Typesetter<'_> {
             Change::Plain => {
                 inner.font = match inner.font {
                     Font::Serif => Font::Serif,
-                    Font::Sans { .. } | Font::Symbol => Font::Sans { bold: false, italic: false },
+                    Font::Sans { .. } | Font::Symbol => Font::Sans {
+                        bold: false,
+                        italic: false,
+                    },
                 };
             }
             Change::Calligraphic => {
                 inner.font = match inner.font {
                     Font::Sans { bold, .. } => Font::Sans { bold, italic: true },
-                    Font::Serif | Font::Symbol => Font::Sans { bold: false, italic: true },
+                    Font::Serif | Font::Symbol => Font::Sans {
+                        bold: false,
+                        italic: true,
+                    },
                 };
             }
             Change::Color(col) => inner.color = col,
@@ -1208,7 +1491,10 @@ impl Typesetter<'_> {
 mod tests {
     use super::*;
 
-    const PAD: Pad = Pad { height: 336.0, ttf_height: 336.0 };
+    const PAD: Pad = Pad {
+        height: 336.0,
+        ttf_height: 336.0,
+    };
 
     fn measure(text: &str) -> FormSize {
         Latex::new(text, 0.0, 0.0, 0.05, 42, 11).size(&PAD)
@@ -1236,7 +1522,10 @@ mod tests {
             assert_eq!(PAD.px(s), px);
         }
         assert_eq!(PAD.draw_scale(), 1.0);
-        let lower = Pad { height: 302.4, ttf_height: 302.0 };
+        let lower = Pad {
+            height: 302.4,
+            ttf_height: 302.0,
+        };
         assert!(near(lower.draw_scale(), 302.4 / 302.0, 1e-12));
         // nested scripts: 16, 10, 7, 5, 5
         let px: Vec<f64> = texts("x^{a^{b^{c^{d}}}}").iter().map(|t| t.3).collect();
@@ -1261,17 +1550,24 @@ mod tests {
         ];
         for (t, w, o, u) in table {
             let s = measure(t);
-            assert!(near(s.width, w, 1.0) && near(s.over, o, 1.0) && near(s.under, u, 1.0), "{t}: {s:?}");
+            assert!(
+                near(s.width, w, 1.0) && near(s.over, o, 1.0) && near(s.under, u, 1.0),
+                "{t}: {s:?}"
+            );
         }
     }
 
     #[test]
     fn scripts_take_the_whole_run_as_base() {
         let t = texts("p_{T}^{ISR}");
-        let find = |t: &[(String, f64, f64, f64)], s: &str| t.iter().find(|p| p.0 == s).cloned().unwrap();
+        let find =
+            |t: &[(String, f64, f64, f64)], s: &str| t.iter().find(|p| p.0 == s).cloned().unwrap();
         assert_eq!(t[0], ("p".into(), 0.0, 0.0, 16.0));
         let (sub, sup) = (find(&t, "T"), find(&t, "ISR"));
-        assert!(near(sub.1, 9.0, 1.0) && near(sub.2, 8.8, 0.5) && sub.3 == 10.0, "{t:?}");
+        assert!(
+            near(sub.1, 9.0, 1.0) && near(sub.2, 8.8, 0.5) && sub.3 == 10.0,
+            "{t:?}"
+        );
         assert!(near(sup.1, 9.0, 1.0) && near(sup.2, -6.4, 0.5), "{t:?}");
         let t = texts("Run-2, 0J, p_{T}^{ISR} > 350");
         assert_eq!(t[0].0, "Run-2, 0J, p");
@@ -1282,21 +1578,41 @@ mod tests {
         let t = texts("{}^{0}");
         assert_eq!(t.len(), 1);
         let zero = fonts::extent("0", Face::Sans, 10.0);
-        assert!(near(t[0].2, -(0.9 * zero.ascent + 1.0), 1e-9) && t[0].1 == 0.0, "{t:?} {zero:?}");
+        assert!(
+            near(t[0].2, -(0.9 * zero.ascent + 1.0), 1e-9) && t[0].1 == 0.0,
+            "{t:?} {zero:?}"
+        );
     }
 
     #[test]
     fn reads_the_markup() {
         let nodes = Reader::new("#bf{CMS} Preliminary").list(false);
         assert_eq!(nodes.len(), 2);
-        assert!(matches!(&nodes[0], Node::Group(Change::Bold, a) if a == &[Node::Text("CMS".into())]));
+        assert!(
+            matches!(&nodes[0], Node::Group(Change::Bold, a) if a == &[Node::Text("CMS".into())])
+        );
         // the longer name wins; unknown names are printed; digits may follow a name
-        assert_eq!(Reader::new("#leftrightarrow").list(false), [Node::Symbol('↔')]);
-        assert_eq!(Reader::new("#minus1").list(false), [Node::Sign('−'), Node::Text("1".into())]);
-        assert_eq!(Reader::new("#foo x").list(false), [Node::Text("#foo x".into())]);
-        assert_eq!(Reader::new("scale_FAKES_Run2").list(false), [Node::Text("scale_FAKES_Run2".into())]);
+        assert_eq!(
+            Reader::new("#leftrightarrow").list(false),
+            [Node::Symbol('↔')]
+        );
+        assert_eq!(
+            Reader::new("#minus1").list(false),
+            [Node::Sign('−'), Node::Text("1".into())]
+        );
+        assert_eq!(
+            Reader::new("#foo x").list(false),
+            [Node::Text("#foo x".into())]
+        );
+        assert_eq!(
+            Reader::new("scale_FAKES_Run2").list(false),
+            [Node::Text("scale_FAKES_Run2".into())]
+        );
         // stray braces and brackets are characters
-        assert_eq!(Reader::new("m_{T} [GeV]}").list(false).last(), Some(&Node::Text(" [GeV]}".into())));
+        assert_eq!(
+            Reader::new("m_{T} [GeV]}").list(false).last(),
+            Some(&Node::Text(" [GeV]}".into()))
+        );
     }
 
     #[test]
@@ -1307,10 +1623,19 @@ mod tests {
         let names: Vec<&str> = t.iter().map(|p| p.0.as_str()).collect();
         assert_eq!(names, ["m", "0", "1", "#~{", "χ", "} [GeV]"]);
         let (sub, zero, one) = (&t[3], &t[1], &t[2]);
-        assert!(near(sub.1, 13.0, 1.0) && near(sub.2, 4.8, 0.5) && sub.3 == 10.0, "{t:?}");
+        assert!(
+            near(sub.1, 13.0, 1.0) && near(sub.2, 4.8, 0.5) && sub.3 == 10.0,
+            "{t:?}"
+        );
         assert!(near(zero.1, 13.0, 1.0) && near(zero.2, -9.4, 0.5), "{t:?}");
-        assert!(near(one.1, 19.0, 1.0) && near(one.2, -5.4, 0.5) && one.3 == 7.0, "{t:?}");
-        assert!(near(t[5].1, 34.0, 1.5) && t[5].2 == 0.0 && t[5].3 == 16.0, "{t:?}");
+        assert!(
+            near(one.1, 19.0, 1.0) && near(one.2, -5.4, 0.5) && one.3 == 7.0,
+            "{t:?}"
+        );
+        assert!(
+            near(t[5].1, 34.0, 1.5) && t[5].2 == 0.0 && t[5].3 == 16.0,
+            "{t:?}"
+        );
         assert!(near(t[4].1, 28.0, 1.5) && near(t[4].2, 4.8, 0.5), "{t:?}");
     }
 
@@ -1323,13 +1648,22 @@ mod tests {
         });
         assert_eq!(bar, Some((0.0, -4.2, b.width)));
         let t = texts("#frac{data}{bkg model}");
-        assert!(near(t[0].2, -7.3, 0.5) && near(t[1].2, 9.9, 0.5) && t[1].1 == 0.0, "{t:?}");
+        assert!(
+            near(t[0].2, -7.3, 0.5) && near(t[1].2, 9.9, 0.5) && t[1].1 == 0.0,
+            "{t:?}"
+        );
         let t = texts("#hat{r} = 5^{#plus16}_{#minus5}");
         let plus = t.iter().find(|p| p.0 == "+").unwrap();
         let sixteen = t.iter().find(|p| p.0 == "16").unwrap();
-        assert!(near(plus.2, -8.2, 0.5) && near(sixteen.1, 37.6, 1.0) && near(plus.1, 32.0, 1.0), "{t:?}");
+        assert!(
+            near(plus.2, -8.2, 0.5) && near(sixteen.1, 37.6, 1.0) && near(plus.1, 32.0, 1.0),
+            "{t:?}"
+        );
         let minus = t.iter().find(|p| p.0 == "−").unwrap();
-        assert!(near(minus.2, 5.8, 0.5) && near(minus.1, plus.1, 1e-9), "{t:?}");
+        assert!(
+            near(minus.2, 5.8, 0.5) && near(minus.1, plus.1, 1e-9),
+            "{t:?}"
+        );
         // the root shifts its argument right by half the text size
         let t = texts("#sqrt{N_{TOT BKG}}");
         assert!(near(t[0].1, 8.4, 1e-9) && near(t[1].2, 4.8, 0.5), "{t:?}");
@@ -1337,7 +1671,11 @@ mod tests {
         assert!(near(measure("#mp").width, measure("#pm").width, 1e-9));
         // the perpendicular sign as a subscript hangs from the base's baseline, its foot 0.4 em below
         let b = Latex::new("M_{#perp}", 0.0, 0.0, 0.05, 42, 11).block(&PAD);
-        let lines: Vec<_> = b.pieces.iter().filter(|p| matches!(p, Piece::Line { .. })).collect();
+        let lines: Vec<_> = b
+            .pieces
+            .iter()
+            .filter(|p| matches!(p, Piece::Line { .. }))
+            .collect();
         assert_eq!(lines.len(), 2);
         assert!(near(b.under, 0.4 * 0.05 * 336.0 * 2.0 / 3.0, 1e-9), "{b:?}");
     }
@@ -1345,7 +1683,9 @@ mod tests {
     #[test]
     fn alignment_and_drawing() {
         let mut c = Canvas::new(200.0, 100.0, 0.5);
-        Latex::new("#frac{a}{b} x^{2} #bar{t}", 100.3, 50.6, 0.05, 42, 22).angle(90.0).draw(&mut c, &PAD);
+        Latex::new("#frac{a}{b} x^{2} #bar{t}", 100.3, 50.6, 0.05, 42, 22)
+            .angle(90.0)
+            .draw(&mut c, &PAD);
         Latex::new("", 0.0, 0.0, 0.05, 42, 11).draw(&mut c, &PAD);
         Latex::new("x", 0.0, 0.0, 0.0, 42, 11).draw(&mut c, &PAD);
         let svg = c.svg();
@@ -1360,23 +1700,42 @@ mod tests {
     #[test]
     fn rotated_nested_accents_and_scripts_share_one_group_transform() {
         let mut c = Canvas::new(400.0, 400.0, 0.5);
-        Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 200.0, 200.0, 0.04, 42, 22).angle(62.5).draw(&mut c, &PAD);
+        Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 200.0, 200.0, 0.04, 42, 22)
+            .angle(62.5)
+            .draw(&mut c, &PAD);
         let svg = c.svg();
         // The entire formula is wrapped in one <g transform="rotate(-62.5000 ...)"> with no per-text rotate drift
-        assert_eq!(svg.matches("<g transform=\"rotate(-62.5000 200.0000 200.0000)\">").count(), 1, "{svg}");
-        assert!(!svg.contains("transform=\"rotate(-62.5000 200.0000 200.0000)\"><text") || svg.contains("<text"));
+        assert_eq!(
+            svg.matches("<g transform=\"rotate(-62.5000 200.0000 200.0000)\">")
+                .count(),
+            1,
+            "{svg}"
+        );
+        assert!(
+            !svg.contains("transform=\"rotate(-62.5000 200.0000 200.0000)\"><text")
+                || svg.contains("<text")
+        );
         // None of the inner <text> elements have an independent 62.5 deg rotation
         for line in svg.lines().filter(|l| l.starts_with("<text ")) {
-            assert!(!line.contains("transform=\"rotate("), "unexpected per-text rotate: {line}");
+            assert!(
+                !line.contains("transform=\"rotate("),
+                "unexpected per-text rotate: {line}"
+            );
         }
         // Outlined SVG succeeds cleanly with non-zero paths
         let outlined = c.to_svg_outlined().unwrap();
-        assert!(outlined.matches("<path").count() >= 5, "expected paths for m, chi, ~, 0, 1, <, 0");
+        assert!(
+            outlined.matches("<path").count() >= 5,
+            "expected paths for m, chi, ~, 0, 1, <, 0"
+        );
     }
 
     #[test]
     fn nested_accent_in_subscript_stays_tight_at_0_and_45_deg() {
-        let pad = Pad { height: 600.0, ttf_height: 600.0 };
+        let pad = Pad {
+            height: 600.0,
+            ttf_height: 600.0,
+        };
         let b = Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 0.0, 0.0, 0.027, 42, 22).block(&pad);
         let find = |s: &str| {
             b.pieces
@@ -1406,16 +1765,31 @@ mod tests {
             "tilde-to-chi gap ({gap:.2}) should be tight and non-overlapping (px_chi={px_chi:.1})"
         );
         // `~` centered horizontally over `χ` and `0` baseline stays below `χ` top (hugging `χ` shoulder)
-        assert!((x_tilde - x_chi).abs() < 0.4 * px_chi, "tilde x ({x_tilde}) drifted from chi x ({x_chi})");
-        assert!(y_zero > chi_top - 0.05 * px_chi, "superscript 0 baseline ({y_zero:.2}) floated above chi top ({chi_top:.2})");
+        assert!(
+            (x_tilde - x_chi).abs() < 0.4 * px_chi,
+            "tilde x ({x_tilde}) drifted from chi x ({x_chi})"
+        );
+        assert!(
+            y_zero > chi_top - 0.05 * px_chi,
+            "superscript 0 baseline ({y_zero:.2}) floated above chi top ({chi_top:.2})"
+        );
 
         // Both angle=0 and angle=45 emit identical local glyph offsets inside the formula block
         let mut c0 = Canvas::new(300.0, 200.0, 0.5);
         let mut c45 = Canvas::new(300.0, 200.0, 0.5);
-        Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 150.0, 100.0, 0.027, 42, 22).angle(0.0).draw(&mut c0, &pad);
-        Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 150.0, 100.0, 0.027, 42, 22).angle(45.0).draw(&mut c45, &pad);
+        Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 150.0, 100.0, 0.027, 42, 22)
+            .angle(0.0)
+            .draw(&mut c0, &pad);
+        Latex::new("m_{#tilde{#chi}^{0}_{1}} < 0", 150.0, 100.0, 0.027, 42, 22)
+            .angle(45.0)
+            .draw(&mut c45, &pad);
         let svg45 = c45.svg();
-        assert_eq!(svg45.matches("<g transform=\"rotate(-45.0000 150.0000 100.0000)\">").count(), 1);
+        assert_eq!(
+            svg45
+                .matches("<g transform=\"rotate(-45.0000 150.0000 100.0000)\">")
+                .count(),
+            1
+        );
         assert!(c0.to_svg_outlined().unwrap().matches("<path").count() >= 5);
         assert!(c45.to_svg_outlined().unwrap().matches("<path").count() >= 5);
     }
@@ -1424,17 +1798,30 @@ mod tests {
     fn expanded_commands_colors_mbox_and_multiline() {
         // Aliases and new symbols
         assert_eq!(Reader::new("#ell").list(false), [Node::Symbol('ℓ')]);
-        assert_eq!(Reader::new("#le#ge#to#cdot").list(false), [
-            Node::Symbol('≤'),
-            Node::Symbol('≥'),
-            Node::Symbol('→'),
-            Node::Symbol('·'),
-        ]);
-        assert_eq!(Reader::new("#lt#gt").list(false), [Node::Text("<".into()), Node::Text(">".into())]);
-        assert!(matches!(Reader::new("#not{E}").list(false).as_slice(), [Node::Accent(Accent::Slash, _)]));
-        assert!(matches!(Reader::new("#overline{t}").list(false).as_slice(), [Node::Accent(Accent::Bar, _)]));
         assert_eq!(
-            Reader::new("#sim#simeq#lesssim#gtrsim#gg#ll#dagger#prime#hbar#Rightarrow#Leftarrow").list(false),
+            Reader::new("#le#ge#to#cdot").list(false),
+            [
+                Node::Symbol('≤'),
+                Node::Symbol('≥'),
+                Node::Symbol('→'),
+                Node::Symbol('·'),
+            ]
+        );
+        assert_eq!(
+            Reader::new("#lt#gt").list(false),
+            [Node::Text("<".into()), Node::Text(">".into())]
+        );
+        assert!(matches!(
+            Reader::new("#not{E}").list(false).as_slice(),
+            [Node::Accent(Accent::Slash, _)]
+        ));
+        assert!(matches!(
+            Reader::new("#overline{t}").list(false).as_slice(),
+            [Node::Accent(Accent::Bar, _)]
+        ));
+        assert_eq!(
+            Reader::new("#sim#simeq#lesssim#gtrsim#gg#ll#dagger#prime#hbar#Rightarrow#Leftarrow")
+                .list(false),
             [
                 Node::Symbol('∼'),
                 Node::Symbol('≃'),
@@ -1460,12 +1847,22 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(faces, vec![("m".into(), Face::SansBoldItalic), ("T".into(), Face::Sans)]);
+        assert_eq!(
+            faces,
+            vec![("m".into(), Face::SansBoldItalic), ("T".into(), Face::Sans)]
+        );
 
         // #color supports ROOT ints, #rrggbb hex, #rgb hex, and named colors
         let mut c = Canvas::new(400.0, 100.0, 0.5);
-        Latex::new("#color[2]{a} #color[#12ab34]{b} #color[#f0a]{c} #color[blue]{d}", 10.0, 50.0, 0.05, 42, 11)
-            .draw(&mut c, &PAD);
+        Latex::new(
+            "#color[2]{a} #color[#12ab34]{b} #color[#f0a]{c} #color[blue]{d}",
+            10.0,
+            50.0,
+            0.05,
+            42,
+            11,
+        )
+        .draw(&mut c, &PAD);
         let svg = c.svg();
         assert!(svg.contains("fill=\"#ff0000\""), "{svg}");
         assert!(svg.contains("fill=\"#12ab34\""), "{svg}");
@@ -1475,7 +1872,10 @@ mod tests {
         // #splitline and literal \n produce taller multi-line blocks with distinct y coordinates
         let single_h = measure("Line 1").height();
         let split_b = Latex::new("#splitline{Line 1}{Line 2}", 0.0, 0.0, 0.05, 42, 12).block(&PAD);
-        assert!(split_b.over + split_b.under > 1.8 * single_h, "splitline should stack vertically");
+        assert!(
+            split_b.over + split_b.under > 1.8 * single_h,
+            "splitline should stack vertically"
+        );
         let ys_split: Vec<f64> = split_b
             .pieces
             .iter()
@@ -1485,10 +1885,16 @@ mod tests {
             })
             .collect();
         assert_eq!(ys_split.len(), 2);
-        assert!(ys_split[1] > ys_split[0] + 10.0, "splitline lines must have distinct y: {ys_split:?}");
+        assert!(
+            ys_split[1] > ys_split[0] + 10.0,
+            "splitline lines must have distinct y: {ys_split:?}"
+        );
 
         let nl_b = Latex::new("Line A\nLine B", 0.0, 0.0, 0.05, 42, 13).block(&PAD);
-        assert!(nl_b.over + nl_b.under > 1.8 * single_h, "newline should stack vertically");
+        assert!(
+            nl_b.over + nl_b.under > 1.8 * single_h,
+            "newline should stack vertically"
+        );
         let ys_nl: Vec<f64> = nl_b
             .pieces
             .iter()
@@ -1498,7 +1904,10 @@ mod tests {
             })
             .collect();
         assert_eq!(ys_nl.len(), 2);
-        assert!(ys_nl[1] > ys_nl[0] + 10.0, "newline lines must have distinct y: {ys_nl:?}");
+        assert!(
+            ys_nl[1] > ys_nl[0] + 10.0,
+            "newline lines must have distinct y: {ys_nl:?}"
+        );
     }
 
     #[test]
@@ -1544,10 +1953,15 @@ mod tests {
         for s in samples {
             let mut c = Canvas::new(120.0, 80.0, 0.5);
             Latex::new(s, 20.0, 50.0, 0.12, 42, 11).draw(&mut c, &PAD);
-            let outlined = c.to_svg_outlined().unwrap_or_else(|e| panic!("failed outlining {s}: {e}"));
+            let outlined = c
+                .to_svg_outlined()
+                .unwrap_or_else(|e| panic!("failed outlining {s}: {e}"));
             // White background rect is 1 path; every glyph must add at least 1 real ink path
             let n_paths = outlined.matches("<path").count();
-            assert!(n_paths >= 2, "glyph {s:?} rendered with zero ink paths! outlined={outlined}");
+            assert!(
+                n_paths >= 2,
+                "glyph {s:?} rendered with zero ink paths! outlined={outlined}"
+            );
         }
     }
 

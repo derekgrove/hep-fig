@@ -21,7 +21,11 @@ impl XsecTable {
     /// Load a cross-section table from a CSV, TSV, TXT, JSON, or TOML file.
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         Self::parse(&text, &ext).map_err(|e| format!("{}: {e}", path.display()))
     }
 
@@ -85,7 +89,14 @@ fn parse_delimited(text: &str) -> Result<Vec<(f64, f64)>, String> {
         match (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
             (Ok(m), Ok(s)) => out.push((m, s)),
             _ if out.is_empty() => continue, // skip optional header row
-            _ => return Err(format!("line {}: expected numbers, got `{}`, `{}`", idx + 1, parts[0], parts[1])),
+            _ => {
+                return Err(format!(
+                    "line {}: expected numbers, got `{}`, `{}`",
+                    idx + 1,
+                    parts[0],
+                    parts[1]
+                ))
+            }
         }
     }
     Ok(out)
@@ -96,13 +107,20 @@ fn parse_json(text: &str) -> Result<Vec<(f64, f64)>, String> {
     let mut out = Vec::new();
     if let Some(obj) = v.as_object() {
         for (k, val) in obj {
-            let m: f64 = k.parse().map_err(|_| format!("mass key `{k}` is not a number"))?;
-            let s = val.as_f64().ok_or_else(|| format!("xsec for mass `{k}` is not a number"))?;
+            let m: f64 = k
+                .parse()
+                .map_err(|_| format!("mass key `{k}` is not a number"))?;
+            let s = val
+                .as_f64()
+                .ok_or_else(|| format!("xsec for mass `{k}` is not a number"))?;
             out.push((m, s));
         }
     } else if let Some(arr) = v.as_array() {
         for item in arr {
-            let pair = item.as_array().filter(|a| a.len() >= 2).ok_or("expected [mass, xsec] pairs")?;
+            let pair = item
+                .as_array()
+                .filter(|a| a.len() >= 2)
+                .ok_or("expected [mass, xsec] pairs")?;
             let m = pair[0].as_f64().ok_or("mass is not a number")?;
             let s = pair[1].as_f64().ok_or("xsec is not a number")?;
             out.push((m, s));
@@ -116,18 +134,29 @@ fn parse_json(text: &str) -> Result<Vec<(f64, f64)>, String> {
 fn parse_toml(text: &str) -> Result<Vec<(f64, f64)>, String> {
     let v: toml::Value = text.parse().map_err(|e| format!("not valid TOML: {e}"))?;
     let mut out = Vec::new();
-    let num = |val: &toml::Value| val.as_float().or_else(|| val.as_integer().map(|i| i as f64));
+    let num = |val: &toml::Value| {
+        val.as_float()
+            .or_else(|| val.as_integer().map(|i| i as f64))
+    };
     if let Some(table) = v.get("xsec").and_then(toml::Value::as_table) {
         for (k, val) in table {
-            let m: f64 = k.parse().map_err(|_| format!("mass key `{k}` is not a number"))?;
+            let m: f64 = k
+                .parse()
+                .map_err(|_| format!("mass key `{k}` is not a number"))?;
             let s = num(val).ok_or_else(|| format!("xsec for mass `{k}` is not a number"))?;
             out.push((m, s));
         }
     }
     if let Some(points) = v.get("point").and_then(toml::Value::as_array) {
         for item in points {
-            let m = item.get("mass").and_then(num).ok_or("[[point]] missing numeric `mass`")?;
-            let s = item.get("xsec").and_then(num).ok_or("[[point]] missing numeric `xsec`")?;
+            let m = item
+                .get("mass")
+                .and_then(num)
+                .ok_or("[[point]] missing numeric `mass`")?;
+            let s = item
+                .get("xsec")
+                .and_then(num)
+                .ok_or("[[point]] missing numeric `xsec`")?;
             out.push((m, s));
         }
     }

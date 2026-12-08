@@ -130,11 +130,23 @@ fn continued_fraction(b0: f64, term: impl Fn(f64) -> (f64, f64)) -> f64 {
 /// the two logarithms are a ln(1 + d/a) and b ln(1 - d/b), whose linear parts cancel: near the peak (x ≈ x0) only the
 /// small a (ln(1 + u) - u) terms are summed.
 fn beta_front_ln(x: f64, y: f64, a: f64, b: f64) -> f64 {
-    let (ln_x, ln_y) = if x <= y { (x.ln(), (-x).ln_1p()) } else { ((-y).ln_1p(), y.ln()) };
+    let (ln_x, ln_y) = if x <= y {
+        (x.ln(), (-x).ln_1p())
+    } else {
+        ((-y).ln_1p(), y.ln())
+    };
     let d = x.mul_add(b, -(y * a));
     let (u, v) = (d / a, -d / b);
-    let part_a = if u > -0.5 && u < 1.0 { a * ln1p_minus_t(u) } else { a * (ln_x + (b / a).ln_1p()) - d };
-    let part_b = if v > -0.5 && v < 1.0 { b * ln1p_minus_t(v) } else { b * (ln_y + (a / b).ln_1p()) + d };
+    let part_a = if u > -0.5 && u < 1.0 {
+        a * ln1p_minus_t(u)
+    } else {
+        a * (ln_x + (b / a).ln_1p()) - d
+    };
+    let part_b = if v > -0.5 && v < 1.0 {
+        b * ln1p_minus_t(v)
+    } else {
+        b * (ln_y + (a / b).ln_1p()) + d
+    };
     part_a + part_b + 0.5 * (a * b / (a + b)).ln() - HALF_LN_TWO_PI + stirling_rest(a + b)
         - stirling_rest(a)
         - stirling_rest(b)
@@ -166,7 +178,11 @@ pub fn beta_incomplete(x: f64, a: f64, b: f64) -> f64 {
     }
     let y = 1.0 - x;
     // the continued fraction converges fast left of the mean; beyond it use I_x(a, b) = 1 - I_y(b, a)
-    let value = if x <= (a + 1.0) / (a + b + 2.0) { beta_left(x, y, a, b) } else { 1.0 - beta_left(y, x, b, a) };
+    let value = if x <= (a + 1.0) / (a + b + 2.0) {
+        beta_left(x, y, a, b)
+    } else {
+        1.0 - beta_left(y, x, b, a)
+    };
     if value < f64::MIN_POSITIVE {
         0.0
     } else {
@@ -178,7 +194,11 @@ pub fn beta_incomplete(x: f64, a: f64, b: f64) -> f64 {
 /// a (ln(1 + t) - t) + ln(a)/2 - ln(2π)/2 - rest(a), t = x/a - 1.
 fn gamma_front_ln(a: f64, x: f64) -> f64 {
     let t = (x - a) / a;
-    let main = if t > -0.5 { a * ln1p_minus_t(t) } else { a * (x / a).ln() + (a - x) };
+    let main = if t > -0.5 {
+        a * ln1p_minus_t(t)
+    } else {
+        a * (x / a).ln() + (a - x)
+    };
     main + 0.5 * a.ln() - HALF_LN_TWO_PI - stirling_rest(a)
 }
 
@@ -281,14 +301,40 @@ pub fn erfc_inverse(y: f64) -> f64 {
 
 /// Acklam's rational approximation of the standard normal quantile (~1e-9).
 fn normal_quantile_approx(p: f64) -> f64 {
-    const A: [f64; 6] = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00];
-    const B: [f64; 5] = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01];
-    const C: [f64; 6] = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00];
-    const D: [f64; 4] = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00];
+    const A: [f64; 6] = [
+        -3.969683028665376e+01,
+        2.209460984245205e+02,
+        -2.759285104469687e+02,
+        1.383577518672690e+02,
+        -3.066479806614716e+01,
+        2.506628277459239e+00,
+    ];
+    const B: [f64; 5] = [
+        -5.447609879822406e+01,
+        1.615858368580409e+02,
+        -1.556989798598866e+02,
+        6.680131188771972e+01,
+        -1.328068155288572e+01,
+    ];
+    const C: [f64; 6] = [
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e+00,
+        -2.549732539343734e+00,
+        4.374664141464968e+00,
+        2.938163982698783e+00,
+    ];
+    const D: [f64; 4] = [
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e+00,
+        3.754408661907416e+00,
+    ];
     let lo = 0.02425;
     if p < lo {
         let q = (-2.0 * p.ln()).sqrt();
-        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5]) / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
     } else if p <= 1.0 - lo {
         let q = p - 0.5;
         let r = q * q;
@@ -296,7 +342,8 @@ fn normal_quantile_approx(p: f64) -> f64 {
             / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
     } else {
         let q = (-2.0 * (1.0 - p).ln()).sqrt();
-        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5]) / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
     }
 }
 
@@ -346,7 +393,10 @@ mod tests {
 
     /// Asserts |got - want| <= rel |want| (exact equality when want is 0).
     fn close(what: &str, got: f64, want: f64, rel: f64) {
-        assert!((got - want).abs() <= rel * want.abs(), "{what}: got {got:e}, want {want:e}");
+        assert!(
+            (got - want).abs() <= rel * want.abs(),
+            "{what}: got {got:e}, want {want:e}"
+        );
     }
 
     #[test]
@@ -380,10 +430,25 @@ mod tests {
         for pole in [0.0, -1.0, -2.0, -170.0, f64::INFINITY, 1e306] {
             assert_eq!(ln_gamma(pole), f64::INFINITY, "{pole}");
         }
-        close("ln_gamma(-0.5)", ln_gamma(-0.5), (2.0 * PI.sqrt()).ln(), 1e-14);
-        close("ln_gamma(-2.5)", ln_gamma(-2.5), (8.0 * PI.sqrt() / 15.0).ln(), 1e-13);
+        close(
+            "ln_gamma(-0.5)",
+            ln_gamma(-0.5),
+            (2.0 * PI.sqrt()).ln(),
+            1e-14,
+        );
+        close(
+            "ln_gamma(-2.5)",
+            ln_gamma(-2.5),
+            (8.0 * PI.sqrt() / 15.0).ln(),
+            1e-13,
+        );
         // and tiny x: ln Γ(x) -> -ln x - γ x
-        close("ln_gamma(1e-300)", ln_gamma(1e-300), 300.0 * 10f64.ln(), 1e-15);
+        close(
+            "ln_gamma(1e-300)",
+            ln_gamma(1e-300),
+            300.0 * 10f64.ln(),
+            1e-15,
+        );
     }
 
     #[test]
@@ -399,10 +464,20 @@ mod tests {
             (0.001, 1.0, 1000.0, 6.32304575228712418e-1),
             (9.60043391791719353e-2, 118.9, b_zbi, 4.82698991314961690e-1),
             (8.91972249752229912e-3, 20.0, b_zbi, 3.64187747823444853e-3),
-            (2.00929619174434516e-4, 0.2478, b_zbi, 7.28858466224139523e-1),
+            (
+                2.00929619174434516e-4,
+                0.2478,
+                b_zbi,
+                7.28858466224139523e-1,
+            ),
         ];
         for (x, a, b, want) in cases {
-            close(&format!("I_{x}({a}, {b})"), beta_incomplete(x, a, b), want, 1e-12);
+            close(
+                &format!("I_{x}({a}, {b})"),
+                beta_incomplete(x, a, b),
+                want,
+                1e-12,
+            );
         }
         assert_eq!(beta_incomplete(0.0, 1.0, 1.0), 0.0);
         assert_eq!(beta_incomplete(1.0, 2.0, 3.0), 1.0);
@@ -482,14 +557,34 @@ mod tests {
             (1.0 - 1e-12, 7.03448690268430354e0),
         ];
         for (p, want) in cases {
-            close(&format!("normal_quantile({p})"), normal_quantile(p), want, 1e-12);
+            close(
+                &format!("normal_quantile({p})"),
+                normal_quantile(p),
+                want,
+                1e-12,
+            );
         }
         assert_eq!(normal_quantile(0.5), 0.0);
         assert_eq!(normal_quantile(0.0), 0.0);
         assert_eq!(normal_quantile(1.0), 0.0);
-        close("erfc_inverse(1e-10)", erfc_inverse(1e-10), 4.57282496738948563, 1e-12);
-        close("erfc_inverse(erfc(1))", erfc_inverse(0.1572992070502851), 1.0000000000000002, 1e-12);
-        close("erfc_inverse(1.5)", erfc_inverse(1.5), -4.76936276204470100e-1, 1e-12);
+        close(
+            "erfc_inverse(1e-10)",
+            erfc_inverse(1e-10),
+            4.57282496738948563,
+            1e-12,
+        );
+        close(
+            "erfc_inverse(erfc(1))",
+            erfc_inverse(0.1572992070502851),
+            1.0000000000000002,
+            1e-12,
+        );
+        close(
+            "erfc_inverse(1.5)",
+            erfc_inverse(1.5),
+            -4.76936276204470100e-1,
+            1e-12,
+        );
         assert_eq!(erfc_inverse(1.0), 0.0);
         assert_eq!(erfc_inverse(2.0), 0.0);
 
@@ -506,8 +601,18 @@ mod tests {
         }
         // the brief's values for these two were made with an I_x about 1e-12 off (ours agrees with an 80-digit
         // evaluation to 3e-15, see large_arguments_high_precision), and a Z_Bi this close to 0 magnifies that 25 times
-        close("z_bi(0.9, 118)", z_bi(0.9, 118.0, 0.03), 4.33808000527652546e-2, 3e-11);
-        close("z_bi(2, 118)", z_bi(2.0, 118.0, 0.03), 1.39344403342500950e-1, 3e-11);
+        close(
+            "z_bi(0.9, 118)",
+            z_bi(0.9, 118.0, 0.03),
+            4.33808000527652546e-2,
+            3e-11,
+        );
+        close(
+            "z_bi(2, 118)",
+            z_bi(2.0, 118.0, 0.03),
+            1.39344403342500950e-1,
+            3e-11,
+        );
     }
 
     #[test]
@@ -517,14 +622,34 @@ mod tests {
         let b_zbi = 1112.111111111111;
         let cases = [
             (0.09600433917917194, 118.9, b_zbi, 4.82698991315396508384e-1),
-            (0.989010989010989, 105000.0, b_zbi, 5.35916312484601767285e-2),
-            (0.0004497975910840122, 30.5, b_zbi, 4.17755738539791468255e-43),
-            (0.026290165530671854, 230.0, b_zbi, 1.32698547930202871242e-111),
+            (
+                0.989010989010989,
+                105000.0,
+                b_zbi,
+                5.35916312484601767285e-2,
+            ),
+            (
+                0.0004497975910840122,
+                30.5,
+                b_zbi,
+                4.17755738539791468255e-43,
+            ),
+            (
+                0.026290165530671854,
+                230.0,
+                b_zbi,
+                1.32698547930202871242e-111,
+            ),
             (0.4999, 1e5, 1e5, 4.64365081352024422490e-1),
             (0.01, 0.01, 0.01, 4.77620761416187034065e-1),
         ];
         for (x, a, b, want) in cases {
-            close(&format!("I_{x}({a}, {b})"), beta_incomplete(x, a, b), want, 1e-12);
+            close(
+                &format!("I_{x}({a}, {b})"),
+                beta_incomplete(x, a, b),
+                want,
+                1e-12,
+            );
         }
         let cases = [
             (1e5, 99700.0, 1.71417314514502927558e-1),
@@ -545,7 +670,9 @@ mod tests {
         assert!(z > 0.0 && z < 0.1, "{z}");
         assert!(z_bi(2.0, 118.0, 0.03) > z);
         // with a large sideband (tiny uncertainty) Z_Bi approaches the Poisson significance
-        let below: f64 = (0..20).map(|k| (k as f64 * 10f64.ln() - 10.0 - ln_gamma(k as f64 + 1.0)).exp()).sum();
+        let below: f64 = (0..20)
+            .map(|k| (k as f64 * 10f64.ln() - 10.0 - ln_gamma(k as f64 + 1.0)).exp())
+            .sum();
         let poisson = -normal_quantile(1.0 - below);
         assert!((z_bi(10.0, 10.0, 1e-4) - poisson).abs() < 0.01);
         // no background, no signal or a negative background: 0

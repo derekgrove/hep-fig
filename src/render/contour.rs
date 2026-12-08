@@ -45,18 +45,32 @@ enum GridEdge {
 }
 
 /// Linearly interpolate the crossing coordinate along a grid edge in canonical orientation.
-fn edge_crossing(edge: GridEdge, xs: &[f64], ys: &[f64], grid: &[Vec<f64>], level: f64) -> (f64, f64) {
+fn edge_crossing(
+    edge: GridEdge,
+    xs: &[f64],
+    ys: &[f64],
+    grid: &[Vec<f64>],
+    level: f64,
+) -> (f64, f64) {
     match edge {
         GridEdge::Horiz(i, j) => {
             let (va, vb) = (grid[j][i], grid[j][i + 1]);
             let d = vb - va;
-            let t = if d.abs() > 1e-30 { ((level - va) / d).clamp(0.0, 1.0) } else { 0.5 };
+            let t = if d.abs() > 1e-30 {
+                ((level - va) / d).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
             (xs[i] + t * (xs[i + 1] - xs[i]), ys[j])
         }
         GridEdge::Vert(i, j) => {
             let (va, vb) = (grid[j][i], grid[j + 1][i]);
             let d = vb - va;
-            let t = if d.abs() > 1e-30 { ((level - va) / d).clamp(0.0, 1.0) } else { 0.5 };
+            let t = if d.abs() > 1e-30 {
+                ((level - va) / d).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
             (xs[i], ys[j] + t * (ys[j + 1] - ys[j]))
         }
     }
@@ -72,7 +86,10 @@ fn dedup_points(pts: Vec<(f64, f64)>, closed: bool, x_span: f64, y_span: f64) ->
     const EPS: f64 = 1e-10;
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(pts.len());
     for p in pts {
-        if out.last().is_none_or(|&prev| norm_dist(prev, p, x_span, y_span) >= EPS) {
+        if out
+            .last()
+            .is_none_or(|&prev| norm_dist(prev, p, x_span, y_span) >= EPS)
+        {
             out.push(p);
         }
     }
@@ -92,7 +109,10 @@ fn dedup_points(pts: Vec<(f64, f64)>, closed: bool, x_span: f64, y_span: f64) ->
 /// endpoints lie within 1% of its bounding box (so `curve::smooth_curve`'s auto-close check
 /// would otherwise turn it into a closed loop).
 fn open_catmull_rom(pts: &[(f64, f64)], x0: f64, sx: f64, y0: f64, sy: f64) -> Vec<(f64, f64)> {
-    let scaled: Vec<(f64, f64)> = pts.iter().map(|&(x, y)| ((x - x0) / sx, (y - y0) / sy)).collect();
+    let scaled: Vec<(f64, f64)> = pts
+        .iter()
+        .map(|&(x, y)| ((x - x0) / sx, (y - y0) / sy))
+        .collect();
     let n = scaled.len();
     if n < 3 {
         return pts.to_vec();
@@ -100,9 +120,15 @@ fn open_catmull_rom(pts: &[(f64, f64)], x0: f64, sx: f64, y0: f64, sy: f64) -> V
     let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
     let at = |i: isize| -> (f64, f64) {
         if i < 0 {
-            (2.0 * scaled[0].0 - scaled[1].0, 2.0 * scaled[0].1 - scaled[1].1)
+            (
+                2.0 * scaled[0].0 - scaled[1].0,
+                2.0 * scaled[0].1 - scaled[1].1,
+            )
         } else if i as usize >= n {
-            (2.0 * scaled[n - 1].0 - scaled[n - 2].0, 2.0 * scaled[n - 1].1 - scaled[n - 2].1)
+            (
+                2.0 * scaled[n - 1].0 - scaled[n - 2].0,
+                2.0 * scaled[n - 1].1 - scaled[n - 2].1,
+            )
         } else {
             scaled[i as usize]
         }
@@ -138,7 +164,11 @@ fn open_catmull_rom(pts: &[(f64, f64)], x0: f64, sx: f64, y0: f64, sy: f64) -> V
 /// Apply centripetal Catmull-Rom smoothing (reusing [`crate::render::curve::smooth_curve`]),
 /// preserving open vs. closed topology seamlessly without boundary kinks.
 fn smooth_polyline(pts: &[(f64, f64)], closed: bool) -> Vec<(f64, f64)> {
-    let unique = if closed { &pts[..pts.len().saturating_sub(1)] } else { pts };
+    let unique = if closed {
+        &pts[..pts.len().saturating_sub(1)]
+    } else {
+        pts
+    };
     if unique.len() < 3 {
         return pts.to_vec();
     }
@@ -176,7 +206,10 @@ fn smooth_polyline(pts: &[(f64, f64)], closed: bool) -> Vec<(f64, f64)> {
         }
         out
     } else if !pieces.is_empty() {
-        pieces.into_iter().max_by_key(Vec::len).unwrap_or_else(|| pts.to_vec())
+        pieces
+            .into_iter()
+            .max_by_key(Vec::len)
+            .unwrap_or_else(|| pts.to_vec())
     } else {
         pts.to_vec()
     }
@@ -204,7 +237,12 @@ pub fn extract_contours(
 ) -> Vec<ContourPolyline> {
     let ny = grid.len();
     let nx = xs.len();
-    if nx < 2 || ny < 2 || ys.len() != ny || !level.is_finite() || grid.iter().any(|r| r.len() != nx) {
+    if nx < 2
+        || ny < 2
+        || ys.len() != ny
+        || !level.is_finite()
+        || grid.iter().any(|r| r.len() != nx)
+    {
         return Vec::new();
     }
 
@@ -212,12 +250,16 @@ pub fn extract_contours(
         .iter()
         .copied()
         .filter(|v| v.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v), hi.max(v))
+        });
     let (y_min, y_max) = ys
         .iter()
         .copied()
         .filter(|v| v.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v), hi.max(v))
+        });
     if !(x_min.is_finite() && x_max.is_finite() && y_min.is_finite() && y_max.is_finite()) {
         return Vec::new();
     }
@@ -242,7 +284,12 @@ pub fn extract_contours(
             if !(xs[i].is_finite() && xs[i + 1].is_finite()) {
                 continue;
             }
-            let (v0, v1, v2, v3) = (grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i]);
+            let (v0, v1, v2, v3) = (
+                grid[j][i],
+                grid[j][i + 1],
+                grid[j + 1][i + 1],
+                grid[j + 1][i],
+            );
             if !(v0.is_finite() && v1.is_finite() && v2.is_finite() && v3.is_finite()) {
                 continue;
             }
@@ -306,8 +353,11 @@ pub fn extract_contours(
     let mut closed_chains: Vec<Vec<(f64, f64)>> = Vec::new();
 
     // 1. Trace all open chains (edges with no incoming segment), in deterministic order.
-    let mut starts: Vec<GridEdge> =
-        next_edge.keys().copied().filter(|e| !has_in.contains(e)).collect();
+    let mut starts: Vec<GridEdge> = next_edge
+        .keys()
+        .copied()
+        .filter(|e| !has_in.contains(e))
+        .collect();
     starts.sort_unstable();
 
     for start in starts {
@@ -369,8 +419,11 @@ pub fn extract_contours(
     }
 
     // 3. Trace all remaining unvisited edges — every remaining component is a closed loop.
-    let mut remaining: Vec<GridEdge> =
-        next_edge.keys().copied().filter(|e| !visited.contains(e)).collect();
+    let mut remaining: Vec<GridEdge> = next_edge
+        .keys()
+        .copied()
+        .filter(|e| !visited.contains(e))
+        .collect();
     remaining.sort_unstable();
 
     for start in remaining {
@@ -397,15 +450,29 @@ pub fn extract_contours(
 
     let mut out = Vec::with_capacity(stitched_open.len() + closed_chains.len());
     for pts in stitched_open {
-        let points = if smooth { smooth_polyline(&pts, false) } else { pts };
+        let points = if smooth {
+            smooth_polyline(&pts, false)
+        } else {
+            pts
+        };
         if points.len() >= 2 {
-            out.push(ContourPolyline { points, closed: false });
+            out.push(ContourPolyline {
+                points,
+                closed: false,
+            });
         }
     }
     for pts in closed_chains {
-        let points = if smooth { smooth_polyline(&pts, true) } else { pts };
+        let points = if smooth {
+            smooth_polyline(&pts, true)
+        } else {
+            pts
+        };
         if points.len() >= 4 {
-            out.push(ContourPolyline { points, closed: true });
+            out.push(ContourPolyline {
+                points,
+                closed: true,
+            });
         }
     }
     out
@@ -426,8 +493,15 @@ fn sample_at_arc_length(pts: &[(f64, f64)], cum_s: &[f64], s: f64) -> (f64, f64)
     let s0 = cum_s[idx - 1];
     let s1 = cum_s[idx];
     let ds = s1 - s0;
-    let t = if ds > 1e-18 { ((s - s0) / ds).clamp(0.0, 1.0) } else { 0.0 };
-    (pts[idx - 1].0 + t * (pts[idx].0 - pts[idx - 1].0), pts[idx - 1].1 + t * (pts[idx].1 - pts[idx - 1].1))
+    let t = if ds > 1e-18 {
+        ((s - s0) / ds).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (
+        pts[idx - 1].0 + t * (pts[idx].0 - pts[idx - 1].0),
+        pts[idx - 1].1 + t * (pts[idx].1 - pts[idx - 1].1),
+    )
 }
 
 /// Pick a clean interior point along `poly` suitable for an inline contour value label.
@@ -472,7 +546,11 @@ pub fn contour_label_placement(
     }
 
     let sample_wrapped = |s: f64| -> (f64, f64) {
-        let s_eff = if poly.closed { s.rem_euclid(total_len) } else { s.clamp(0.0, total_len) };
+        let s_eff = if poly.closed {
+            s.rem_euclid(total_len)
+        } else {
+            s.clamp(0.0, total_len)
+        };
         sample_at_arc_length(pts, &cum_s, s_eff)
     };
 
@@ -480,7 +558,11 @@ pub fn contour_label_placement(
     let delta = (0.04 * total_len).clamp(1e-4, 0.05);
     let mut best: Option<(f64, (f64, f64, f64))> = None;
 
-    let range = if poly.closed { 0..n_samples } else { 1..(n_samples - 1) };
+    let range = if poly.closed {
+        0..n_samples
+    } else {
+        1..(n_samples - 1)
+    };
     for k in range {
         let frac = if poly.closed {
             k as f64 / n_samples as f64
@@ -580,12 +662,14 @@ pub fn delaunay_to_grid(
         ));
     }
 
-    let (data_xmin, data_xmax) = valid
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(x, _, _)| (lo.min(x), hi.max(x)));
-    let (data_ymin, data_ymax) = valid
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, y, _)| (lo.min(y), hi.max(y)));
+    let (data_xmin, data_xmax) = valid.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(lo, hi), &(x, _, _)| (lo.min(x), hi.max(x)),
+    );
+    let (data_ymin, data_ymax) = valid.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(lo, hi), &(_, y, _)| (lo.min(y), hi.max(y)),
+    );
 
     if !(data_xmax > data_xmin && data_ymax > data_ymin) {
         return Err("delaunay_to_grid: scattered points have zero x or y span".into());
@@ -608,7 +692,10 @@ pub fn delaunay_to_grid(
     let oy = -0.5 * (data_ymin + data_ymax);
     let sy = 1.0 / (data_ymax - data_ymin);
 
-    let norm_pts: Vec<[f64; 2]> = valid.iter().map(|&(x, y, _)| [(x + ox) * sx, (y + oy) * sy]).collect();
+    let norm_pts: Vec<[f64; 2]> = valid
+        .iter()
+        .map(|&(x, y, _)| [(x + ox) * sx, (y + oy) * sy])
+        .collect();
     let tris = delaunay::triangulate(&norm_pts);
     if tris.is_empty() {
         return Err("delaunay_to_grid: scattered points are collinear or degenerate".into());
@@ -621,12 +708,30 @@ pub fn delaunay_to_grid(
         valid.iter().map(|&(_, _, z)| z).collect()
     };
 
-    let x_edges: Vec<f64> =
-        (0..=nx).map(|i| if i == nx { xmax } else { xmin + (xmax - xmin) * i as f64 / nx as f64 }).collect();
-    let y_edges: Vec<f64> =
-        (0..=ny).map(|j| if j == ny { ymax } else { ymin + (ymax - ymin) * j as f64 / ny as f64 }).collect();
-    let x_centers: Vec<f64> = (0..nx).map(|i| 0.5 * (x_edges[i] + x_edges[i + 1])).collect();
-    let y_centers: Vec<f64> = (0..ny).map(|j| 0.5 * (y_edges[j] + y_edges[j + 1])).collect();
+    let x_edges: Vec<f64> = (0..=nx)
+        .map(|i| {
+            if i == nx {
+                xmax
+            } else {
+                xmin + (xmax - xmin) * i as f64 / nx as f64
+            }
+        })
+        .collect();
+    let y_edges: Vec<f64> = (0..=ny)
+        .map(|j| {
+            if j == ny {
+                ymax
+            } else {
+                ymin + (ymax - ymin) * j as f64 / ny as f64
+            }
+        })
+        .collect();
+    let x_centers: Vec<f64> = (0..nx)
+        .map(|i| 0.5 * (x_edges[i] + x_edges[i + 1]))
+        .collect();
+    let y_centers: Vec<f64> = (0..ny)
+        .map(|j| 0.5 * (y_edges[j] + y_edges[j + 1]))
+        .collect();
 
     let norm_xc: Vec<f64> = x_centers.iter().map(|&x| (x + ox) * sx).collect();
     let norm_yc: Vec<f64> = y_centers.iter().map(|&y| (y + oy) * sy).collect();
@@ -681,7 +786,13 @@ pub fn delaunay_to_grid(
         }
     }
 
-    Ok(RegularGrid { x_edges, y_edges, x_centers, y_centers, values })
+    Ok(RegularGrid {
+        x_edges,
+        y_edges,
+        x_centers,
+        y_centers,
+        values,
+    })
 }
 
 #[cfg(test)]
@@ -691,7 +802,9 @@ mod tests {
     #[test]
     fn analytic_circle_extracts_single_closed_loop_raw_and_smoothed() {
         let n = 41;
-        let xs: Vec<f64> = (0..n).map(|i| -2.0 + 4.0 * i as f64 / (n - 1) as f64).collect();
+        let xs: Vec<f64> = (0..n)
+            .map(|i| -2.0 + 4.0 * i as f64 / (n - 1) as f64)
+            .collect();
         let ys = xs.clone();
         let grid: Vec<Vec<f64>> = ys
             .iter()
@@ -701,7 +814,12 @@ mod tests {
         let level = r * r;
 
         let raw = extract_contours(&xs, &ys, &grid, level, false);
-        assert_eq!(raw.len(), 1, "expected a single closed loop, got {}", raw.len());
+        assert_eq!(
+            raw.len(),
+            1,
+            "expected a single closed loop, got {}",
+            raw.len()
+        );
         assert!(raw[0].closed);
         assert_eq!(raw[0].points.first(), raw[0].points.last());
         assert!(raw[0].points.len() > 20);
@@ -727,37 +845,61 @@ mod tests {
             let cos_t = (u.0 * v.0 + u.1 * v.1) / (u.0.hypot(u.1) * v.0.hypot(v.1));
             assert!(cos_t > 0.95, "kink at index {k}: cos={cos_t}");
             let rad = p1.0.hypot(p1.1);
-            assert!((rad - r).abs() < 0.015, "smoothed radius {rad} deviated from {r}");
+            assert!(
+                (rad - r).abs() < 0.015,
+                "smoothed radius {rad} deviated from {r}"
+            );
         }
 
         // Inline label placement should sit cleanly on the circle interior with shallow angle.
         let (lx, ly, ang) = contour_label_placement(&smoothed[0], (-2.0, 2.0), (-2.0, 2.0))
             .expect("label placement should succeed");
-        assert!((lx.hypot(ly) - r).abs() < 0.02, "label ({lx}, {ly}) not on circle");
+        assert!(
+            (lx.hypot(ly) - r).abs() < 0.02,
+            "label ({lx}, {ly}) not on circle"
+        );
         assert!(ang > -90.0 && ang <= 90.0, "angle {ang} out of (-90, 90]");
     }
 
     #[test]
     fn masked_nan_corners_produce_clean_open_contour() {
         let n = 25;
-        let xs: Vec<f64> = (0..n).map(|i| -2.0 + 4.0 * i as f64 / (n - 1) as f64).collect();
+        let xs: Vec<f64> = (0..n)
+            .map(|i| -2.0 + 4.0 * i as f64 / (n - 1) as f64)
+            .collect();
         let ys = xs.clone();
         // Circle x^2 + y^2 = 1.0^2 with upper-right quadrant (x > 0.2 && y > 0.2) masked to NaN!
         let grid: Vec<Vec<f64>> = ys
             .iter()
             .map(|&y| {
                 xs.iter()
-                    .map(|&x| if x > 0.2 && y > 0.2 { f64::NAN } else { x * x + y * y })
+                    .map(|&x| {
+                        if x > 0.2 && y > 0.2 {
+                            f64::NAN
+                        } else {
+                            x * x + y * y
+                        }
+                    })
                     .collect()
             })
             .collect();
 
         let contours = extract_contours(&xs, &ys, &grid, 1.0, true);
-        assert_eq!(contours.len(), 1, "masked quadrant should open the circle into 1 open polyline");
+        assert_eq!(
+            contours.len(),
+            1,
+            "masked quadrant should open the circle into 1 open polyline"
+        );
         assert!(!contours[0].closed);
-        assert!(contours[0].points.iter().all(|&(x, y)| x.is_finite() && y.is_finite()));
+        assert!(contours[0]
+            .points
+            .iter()
+            .all(|&(x, y)| x.is_finite() && y.is_finite()));
         // Must NOT draw through the masked upper-right corner!
-        assert!(contours[0].points.iter().all(|&(x, y)| !(x > 0.35 && y > 0.35)));
+        assert!(contours[0]
+            .points
+            .iter()
+            .all(|&(x, y)| !(x > 0.35 && y > 0.35)));
     }
 
     #[test]
@@ -791,14 +933,23 @@ mod tests {
 
     #[test]
     fn contour_label_placement_straight_diagonal_and_outside() {
-        let diag = ContourPolyline { points: vec![(0.0, 0.0), (100.0, 10.0)], closed: false };
+        let diag = ContourPolyline {
+            points: vec![(0.0, 0.0), (100.0, 10.0)],
+            closed: false,
+        };
         let (x, y, ang) = contour_label_placement(&diag, (0.0, 100.0), (0.0, 10.0)).unwrap();
         assert!((x - 50.0).abs() < 1e-6);
         assert!((y - 5.0).abs() < 1e-6);
-        assert!((ang - 45.0).abs() < 1e-6, "expected 45 deg in normalized axes, got {ang}");
+        assert!(
+            (ang - 45.0).abs() < 1e-6,
+            "expected 45 deg in normalized axes, got {ang}"
+        );
 
         // Completely outside range returns None
-        let outside = ContourPolyline { points: vec![(200.0, 20.0), (300.0, 30.0)], closed: false };
+        let outside = ContourPolyline {
+            points: vec![(200.0, 20.0), (300.0, 30.0)],
+            closed: false,
+        };
         assert!(contour_label_placement(&outside, (0.0, 100.0), (0.0, 10.0)).is_none());
     }
 
@@ -816,7 +967,8 @@ mod tests {
             (7.0, 3.0, f(7.0, 3.0)),
             (3.0, 1.0, f(3.0, 1.0)),
         ];
-        let g = delaunay_to_grid(&pts, 20, 20, Some((0.0, 10.0)), Some((0.0, 10.0)), false).unwrap();
+        let g =
+            delaunay_to_grid(&pts, 20, 20, Some((0.0, 10.0)), Some((0.0, 10.0)), false).unwrap();
         assert_eq!(g.x_edges.len(), 21);
         assert_eq!(g.y_edges.len(), 21);
         assert_eq!(g.x_centers.len(), 20);
@@ -829,7 +981,10 @@ mod tests {
             for (i, &x) in g.x_centers.iter().enumerate() {
                 let v = g.values[j][i];
                 if y > x + 1e-9 {
-                    assert!(v.is_nan(), "expected NaN outside triangle at ({x}, {y}), got {v}");
+                    assert!(
+                        v.is_nan(),
+                        "expected NaN outside triangle at ({x}, {y}), got {v}"
+                    );
                     nan_count += 1;
                 } else if y < x - 1e-9 {
                     assert!(
@@ -877,7 +1032,10 @@ mod tests {
                 let expected = f(x, y);
                 let got = g.values[j][i];
                 let rel = (got - expected).abs() / expected;
-                assert!(rel < 1e-10, "log_z recovery failed at ({x}, {y}): got {got}, expected {expected}");
+                assert!(
+                    rel < 1e-10,
+                    "log_z recovery failed at ({x}, {y}): got {got}, expected {expected}"
+                );
             }
         }
     }
@@ -885,7 +1043,23 @@ mod tests {
     #[test]
     fn delaunay_to_grid_rejects_degenerate_inputs() {
         assert!(delaunay_to_grid(&[], 10, 10, None, None, false).is_err());
-        assert!(delaunay_to_grid(&[(0.0, 0.0, 1.0), (1.0, 1.0, 2.0), (2.0, 2.0, 3.0)], 10, 10, None, None, false).is_err());
-        assert!(delaunay_to_grid(&[(0.0, 0.0, 1.0), (1.0, 0.0, 2.0), (0.0, 1.0, 3.0)], 0, 10, None, None, false).is_err());
+        assert!(delaunay_to_grid(
+            &[(0.0, 0.0, 1.0), (1.0, 1.0, 2.0), (2.0, 2.0, 3.0)],
+            10,
+            10,
+            None,
+            None,
+            false
+        )
+        .is_err());
+        assert!(delaunay_to_grid(
+            &[(0.0, 0.0, 1.0), (1.0, 0.0, 2.0), (0.0, 1.0, 3.0)],
+            0,
+            10,
+            None,
+            None,
+            false
+        )
+        .is_err());
     }
 }

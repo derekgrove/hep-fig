@@ -17,12 +17,22 @@ pub struct PadRect {
 impl PadRect {
     /// The pad spanning canvas NDC [xlow, xup] x [ylow, yup] of a `cw` x `ch` pixel canvas.
     pub fn of_canvas(cw: f64, ch: f64, xlow: f64, ylow: f64, xup: f64, yup: f64) -> PadRect {
-        PadRect { x: xlow * cw, y: (1.0 - yup) * ch, w: (xup - xlow) * cw, h: (yup - ylow) * ch }
+        PadRect {
+            x: xlow * cw,
+            y: (1.0 - yup) * ch,
+            w: (xup - xlow) * cw,
+            h: (yup - ylow) * ch,
+        }
     }
 
     /// The whole canvas.
     pub fn canvas(cw: f64, ch: f64) -> PadRect {
-        PadRect { x: 0.0, y: 0.0, w: cw, h: ch }
+        PadRect {
+            x: 0.0,
+            y: 0.0,
+            w: cw,
+            h: ch,
+        }
     }
 
     /// Canvas pixel x of pad NDC `u`.
@@ -39,13 +49,26 @@ impl PadRect {
     /// smaller of its whole-pixel width and height.
     pub fn text(&self) -> Pad {
         let whole = |v: f64| (v + 0.00005).trunc();
-        Pad { height: self.w.min(self.h), ttf_height: whole(self.w).min(whole(self.h)) }
+        Pad {
+            height: self.w.min(self.h),
+            ttf_height: whole(self.w).min(whole(self.h)),
+        }
     }
 
     /// The frame inside the margins (left, right, bottom, top: fractions of the pad), showing the user range
     /// [xmin, xmax] x [ymin, ymax].
     #[allow(clippy::too_many_arguments)]
-    pub fn frame(&self, left: f64, right: f64, bottom: f64, top: f64, xmin: f64, xmax: f64, ymin: f64, ymax: f64) -> Frame {
+    pub fn frame(
+        &self,
+        left: f64,
+        right: f64,
+        bottom: f64,
+        top: f64,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+    ) -> Frame {
         Frame {
             x0: self.x(left),
             x1: self.x(1.0 - right),
@@ -127,19 +150,32 @@ impl Frame {
 
     /// The part of the segment (pad coordinates) inside the frame, if any.
     pub fn clip(&self, a: (f64, f64), b: (f64, f64)) -> Option<((f64, f64), (f64, f64))> {
-        clip(a, b, (self.ux_min(), self.uy_min(), self.ux_max(), self.uy_max()))
+        clip(
+            a,
+            b,
+            (self.ux_min(), self.uy_min(), self.ux_max(), self.uy_max()),
+        )
     }
 }
 
 /// The part of segment `a`-`b` inside the box (xmin, ymin, xmax, ymax), edges included. The segment is read as
 /// a + t (b - a) for t in [0, 1], and each side of the box narrows that window to where the segment is on its inner
 /// side (Liang and Barsky's parametric clipping).
-pub fn clip(a: (f64, f64), b: (f64, f64), bx: (f64, f64, f64, f64)) -> Option<((f64, f64), (f64, f64))> {
+pub fn clip(
+    a: (f64, f64),
+    b: (f64, f64),
+    bx: (f64, f64, f64, f64),
+) -> Option<((f64, f64), (f64, f64))> {
     let (xmin, ymin, xmax, ymax) = bx;
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let (mut from, mut to) = (0.0f64, 1.0f64);
     // per side: how fast the segment heads out through it, and how far `a` is from it on the inner side
-    for (outward, room) in [(-dx, a.0 - xmin), (dx, xmax - a.0), (-dy, a.1 - ymin), (dy, ymax - a.1)] {
+    for (outward, room) in [
+        (-dx, a.0 - xmin),
+        (dx, xmax - a.0),
+        (-dy, a.1 - ymin),
+        (dy, ymax - a.1),
+    ] {
         if outward == 0.0 {
             if room < 0.0 {
                 return None;
@@ -153,8 +189,16 @@ pub fn clip(a: (f64, f64), b: (f64, f64), bx: (f64, f64, f64, f64)) -> Option<((
     if from > to {
         return None;
     }
-    let at = |t: f64| ((a.0 + t * dx).clamp(xmin, xmax), (a.1 + t * dy).clamp(ymin, ymax));
-    Some((if from > 0.0 { at(from) } else { a }, if to < 1.0 { at(to) } else { b }))
+    let at = |t: f64| {
+        (
+            (a.0 + t * dx).clamp(xmin, xmax),
+            (a.1 + t * dy).clamp(ymin, ymax),
+        )
+    };
+    Some((
+        if from > 0.0 { at(from) } else { a },
+        if to < 1.0 { at(to) } else { b },
+    ))
 }
 
 #[cfg(test)]
@@ -164,11 +208,23 @@ mod tests {
     #[test]
     fn clipping() {
         let b = (0.0, 0.0, 1.0, 1.0);
-        assert_eq!(clip((0.5, 0.5), (2.0, 0.5), b), Some(((0.5, 0.5), (1.0, 0.5))));
+        assert_eq!(
+            clip((0.5, 0.5), (2.0, 0.5), b),
+            Some(((0.5, 0.5), (1.0, 0.5)))
+        );
         assert_eq!(clip((-1.0, 2.0), (2.0, 2.0), b), None);
-        assert_eq!(clip((-1.0, 0.5), (2.0, 0.5), b), Some(((0.0, 0.5), (1.0, 0.5))));
-        assert_eq!(clip((-1.0, -1.0), (2.0, 2.0), b), Some(((0.0, 0.0), (1.0, 1.0))));
-        assert_eq!(clip((0.2, 0.3), (0.2, 0.3), b), Some(((0.2, 0.3), (0.2, 0.3))));
+        assert_eq!(
+            clip((-1.0, 0.5), (2.0, 0.5), b),
+            Some(((0.0, 0.5), (1.0, 0.5)))
+        );
+        assert_eq!(
+            clip((-1.0, -1.0), (2.0, 2.0), b),
+            Some(((0.0, 0.0), (1.0, 1.0)))
+        );
+        assert_eq!(
+            clip((0.2, 0.3), (0.2, 0.3), b),
+            Some(((0.2, 0.3), (0.2, 0.3)))
+        );
         assert_eq!(clip((1.5, 0.0), (2.0, 1.0), b), None);
     }
 

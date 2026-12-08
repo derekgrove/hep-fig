@@ -13,7 +13,14 @@ use super::pad::Frame;
 /// The axis lines of a frame and dotted grid lines across it at the major ticks (the axes' ticks and labels are
 /// drawn later by the axis painters). Grid lines start at the far side (the top, the right), which sets where their
 /// dots fall.
-pub fn grid_only(c: &mut Canvas, f: &Frame, xdiv: &Divisions, ydiv: &Divisions, line: &Stroke, grid: &Stroke) {
+pub fn grid_only(
+    c: &mut Canvas,
+    f: &Frame,
+    xdiv: &Divisions,
+    ydiv: &Divisions,
+    line: &Stroke,
+    grid: &Stroke,
+) {
     c.line(f.x0, f.bottom, f.x1, f.bottom, line);
     for t in xdiv.ticks.iter().filter(|t| t.rank == 0) {
         let x = f.x0 + t.at * (f.x1 - f.x0);
@@ -40,8 +47,20 @@ pub fn pad_range(amin: f64, amax: f64, lo: f32, hi: f32) -> (f64, f64) {
 /// (everything from `edge(n + 1)` on), where `edge(i)` is the lower edge of bin i. A zoom that reaches no regular
 /// bin shows all of them.
 pub fn zoom_bins(n: usize, edge: impl Fn(usize) -> f64, lo: f64, hi: f64) -> (usize, usize) {
-    let below = |cell: usize| if cell == 0 { f64::NEG_INFINITY } else { edge(cell) };
-    let above = |cell: usize| if cell > n { f64::INFINITY } else { edge(cell + 1) };
+    let below = |cell: usize| {
+        if cell == 0 {
+            f64::NEG_INFINITY
+        } else {
+            edge(cell)
+        }
+    };
+    let above = |cell: usize| {
+        if cell > n {
+            f64::INFINITY
+        } else {
+            edge(cell + 1)
+        }
+    };
     let first = (0..=n + 1).find(|&cell| above(cell) > lo);
     let last = (0..=n + 1).rev().find(|&cell| below(cell) < hi);
     match (first, last) {
@@ -99,8 +118,16 @@ pub(crate) fn bar_end(centre: f64, end: f64, gap: f64, limit: f64) -> Option<(f6
 pub fn errors_e1(c: &mut Canvas, f: &Frame, bins: &[Bin], look: &ErrorLook) {
     let stroke = Stroke::solid(look.color, look.line_width * c.line_unit());
     let with_marker = look.marker_size > 0.0 && look.marker_style > 0;
-    let (gx, gy) = if with_marker { marker::error_gap(look.marker_style, look.marker_size) } else { (0.0, 0.0) };
-    let end = if with_marker { look.end_error_size } else { 0.0 };
+    let (gx, gy) = if with_marker {
+        marker::error_gap(look.marker_style, look.marker_size)
+    } else {
+        (0.0, 0.0)
+    };
+    let end = if with_marker {
+        look.end_error_size
+    } else {
+        0.0
+    };
     let mut drawn = Vec::new();
     for b in bins {
         let centre = 0.5 * (b.low + b.high);
@@ -110,7 +137,10 @@ pub fn errors_e1(c: &mut Canvas, f: &Frame, bins: &[Bin], look: &ErrorLook) {
         }
         let (x, y) = (f.px(u), f.py(v));
         let half = look.error_x * (b.high - b.low);
-        for (to, limit) in [(f.px(f.ux(centre - half)), f.x0), (f.px(f.ux(centre + half)), f.x1)] {
+        for (to, limit) in [
+            (f.px(f.ux(centre - half)), f.x0),
+            (f.px(f.ux(centre + half)), f.x1),
+        ] {
             if let Some((outer, own)) = bar_end(x, to, gx, limit) {
                 c.line(x + (outer - x).signum() * gx, y, outer, y, &stroke);
                 if own && end > 0.0 {
@@ -118,7 +148,10 @@ pub fn errors_e1(c: &mut Canvas, f: &Frame, bins: &[Bin], look: &ErrorLook) {
                 }
             }
         }
-        let (up, down) = (f.py(f.uy(b.content + b.error)), f.py(f.uy(b.content - b.error)));
+        let (up, down) = (
+            f.py(f.uy(b.content + b.error)),
+            f.py(f.uy(b.content - b.error)),
+        );
         for (to, limit) in [(up, f.top), (down, f.bottom)] {
             if let Some((outer, own)) = bar_end(y, to, gy, limit) {
                 c.line(x, y + (outer - y).signum() * gy, x, outer, &stroke);
@@ -151,7 +184,15 @@ pub fn outline(c: &mut Canvas, f: &Frame, bins: &[Bin], stroke: &Stroke) {
 /// A function over [xmin, xmax] drawn through `npx` points (the centres of `npx` equal steps), clipped to the
 /// frame: points outside the frame's x range are left out, a value that is not a number sits on the frame's lower
 /// edge, and the line breaks where it leaves the frame.
-pub fn function(c: &mut Canvas, f: &Frame, xmin: f64, xmax: f64, npx: usize, func: &dyn Fn(f64) -> f64, stroke: &Stroke) {
+pub fn function(
+    c: &mut Canvas,
+    f: &Frame,
+    xmin: f64,
+    xmax: f64,
+    npx: usize,
+    func: &dyn Fn(f64) -> f64,
+    stroke: &Stroke,
+) {
     let step = (xmax - xmin) / npx.max(1) as f64;
     let (mut us, mut vs) = (Vec::new(), Vec::new());
     for i in 0..npx {
@@ -165,7 +206,12 @@ pub fn function(c: &mut Canvas, f: &Frame, xmin: f64, xmax: f64, npx: usize, fun
         vs.push(if y.is_nan() { f.uy_min() } else { f.uy(y) });
     }
     let mut lines = Vec::new();
-    clipped_polylines(&us, &vs, (f.ux_min(), f.uy_min(), f.ux_max(), f.uy_max()), &mut lines);
+    clipped_polylines(
+        &us,
+        &vs,
+        (f.ux_min(), f.uy_min(), f.ux_max(), f.uy_max()),
+        &mut lines,
+    );
     for l in lines {
         let px: Vec<(f64, f64)> = l.iter().map(|&(u, v)| (f.px(u), f.py(v))).collect();
         c.polyline(&px, stroke);
@@ -185,7 +231,10 @@ mod tests {
     fn pad_ranges() {
         let (a, b) = pad_range(0.0, 8.0, 0.1, 0.1);
         assert!((a + 1.0).abs() < 1e-6 && (b - 9.0).abs() < 1e-6);
-        assert_eq!(pad_linear(0.0, 5.0, 510, -1.0, 6.0), axis::linear(0.0, 5.0, 510));
+        assert_eq!(
+            pad_linear(0.0, 5.0, 510, -1.0, 6.0),
+            axis::linear(0.0, 5.0, 510)
+        );
     }
 
     #[test]
@@ -224,10 +273,30 @@ mod tests {
             error_x: 0.5,
         };
         let bins = [
-            Bin { low: 0.0, high: 1.0, content: 5.0, error: 1.0 },
-            Bin { low: 1.0, high: 2.0, content: 0.0, error: 0.0 },
-            Bin { low: 2.0, high: 3.0, content: 12.0, error: 1.0 },
-            Bin { low: 3.0, high: 4.0, content: 9.5, error: 2.0 },
+            Bin {
+                low: 0.0,
+                high: 1.0,
+                content: 5.0,
+                error: 1.0,
+            },
+            Bin {
+                low: 1.0,
+                high: 2.0,
+                content: 0.0,
+                error: 0.0,
+            },
+            Bin {
+                low: 2.0,
+                high: 3.0,
+                content: 12.0,
+                error: 1.0,
+            },
+            Bin {
+                low: 3.0,
+                high: 4.0,
+                content: 9.5,
+                error: 2.0,
+            },
         ];
         let mut c = Canvas::new(400.0, 300.0, 0.75);
         errors_e1(&mut c, &f, &bins, &look);
@@ -241,8 +310,18 @@ mod tests {
     fn outlines_and_functions() {
         let f = frame();
         let bins = [
-            Bin { low: 0.0, high: 5.0, content: 3.0, error: 0.0 },
-            Bin { low: 5.0, high: 10.0, content: 20.0, error: 0.0 },
+            Bin {
+                low: 0.0,
+                high: 5.0,
+                content: 3.0,
+                error: 0.0,
+            },
+            Bin {
+                low: 5.0,
+                high: 10.0,
+                content: 20.0,
+                error: 0.0,
+            },
         ];
         let mut c = Canvas::new(400.0, 300.0, 0.75);
         outline(&mut c, &f, &bins, &Stroke::solid(Color::BLACK, 1.0));
@@ -250,7 +329,15 @@ mod tests {
         // a step up out of the frame and back: two pieces
         let mut c = Canvas::new(400.0, 300.0, 0.75);
         let step = |x: f64| if (4.0..6.0).contains(&x) { 15.0 } else { 5.0 };
-        function(&mut c, &f, -1.0, 11.0, 120, &step, &Stroke::solid(Color::BLACK, 1.0));
+        function(
+            &mut c,
+            &f,
+            -1.0,
+            11.0,
+            120,
+            &step,
+            &Stroke::solid(Color::BLACK, 1.0),
+        );
         assert_eq!(c.svg().matches("<polyline").count(), 2);
     }
 }

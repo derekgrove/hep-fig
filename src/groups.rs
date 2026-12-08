@@ -27,12 +27,16 @@ impl Pattern {
     /// Whether a channel belongs to this group.
     pub fn has_channel(&self, channel: &str) -> bool {
         self.include.iter().any(|p| wildcard(p, channel))
-            && !self.exclude.iter().any(|p| wildcard(&format!("*{p}*"), channel))
+            && !self
+                .exclude
+                .iter()
+                .any(|p| wildcard(&format!("*{p}*"), channel))
     }
 
     /// Whether a process is taken by this merge rule.
     pub fn takes_process(&self, process: &str) -> bool {
-        self.include.iter().any(|p| fnmatch(p, process)) && !self.exclude.iter().any(|p| fnmatch(p, process))
+        self.include.iter().any(|p| fnmatch(p, process))
+            && !self.exclude.iter().any(|p| fnmatch(p, process))
     }
 }
 
@@ -114,7 +118,11 @@ impl Groups {
     /// Read an FDpattern YAML (`.yaml`, `.yml`) or the TOML equivalent (`.toml`).
     pub fn load(path: &Path) -> Result<Groups, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let g = match ext.as_str() {
             "yaml" | "yml" => from_yaml(&text),
             "toml" => from_toml(&text),
@@ -134,7 +142,16 @@ impl Groups {
     pub fn assign<'a>(&'a self, channels: &[String]) -> Vec<(&'a Pattern, Vec<String>)> {
         self.groups
             .iter()
-            .map(|g| (g, channels.iter().filter(|c| g.has_channel(c)).cloned().collect::<Vec<_>>()))
+            .map(|g| {
+                (
+                    g,
+                    channels
+                        .iter()
+                        .filter(|c| g.has_channel(c))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                )
+            })
             .filter(|(_, c)| !c.is_empty())
             .collect()
     }
@@ -145,11 +162,20 @@ impl Groups {
     /// a file to edit.
     pub fn to_toml(&self) -> String {
         let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
-        let list = |v: &[String]| format!("[{}]", v.iter().map(|s| q(s)).collect::<Vec<_>>().join(", "));
+        let list = |v: &[String]| {
+            format!(
+                "[{}]",
+                v.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ")
+            )
+        };
         let mut out = String::new();
         for (table, items) in [("group", &self.groups), ("merge", &self.merges)] {
             for p in items.iter() {
-                out.push_str(&format!("[[{table}]]\nname = {}\ninclude = {}\n", q(&p.name), list(&p.include)));
+                out.push_str(&format!(
+                    "[[{table}]]\nname = {}\ninclude = {}\n",
+                    q(&p.name),
+                    list(&p.include)
+                ));
                 if !p.exclude.is_empty() {
                     out.push_str(&format!("exclude = {}\n", list(&p.exclude)));
                 }
@@ -167,19 +193,34 @@ fn from_yaml(text: &str) -> Result<Groups, String> {
     let list = |y: &Yaml| -> Vec<String> {
         match y {
             Yaml::String(s) => vec![s.clone()],
-            Yaml::Array(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+            Yaml::Array(a) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
             _ => vec![],
         }
     };
     let patterns = |y: &Yaml, what: &str| -> Result<Vec<Pattern>, String> {
-        let Some(items) = y.as_vec() else { return Ok(vec![]) };
+        let Some(items) = y.as_vec() else {
+            return Ok(vec![]);
+        };
         items
             .iter()
             .enumerate()
             .map(|(i, it)| {
-                let name = it["name"].as_str().ok_or(format!("{what} entry {} has no name", i + 1))?;
-                let include = if it["include"].is_badvalue() { vec!["*".into()] } else { list(&it["include"]) };
-                Ok(Pattern { name: name.into(), include, exclude: list(&it["exclude"]) })
+                let name = it["name"]
+                    .as_str()
+                    .ok_or(format!("{what} entry {} has no name", i + 1))?;
+                let include = if it["include"].is_badvalue() {
+                    vec!["*".into()]
+                } else {
+                    list(&it["include"])
+                };
+                Ok(Pattern {
+                    name: name.into(),
+                    include,
+                    exclude: list(&it["exclude"]),
+                })
             })
             .collect()
     };
@@ -194,12 +235,21 @@ fn from_toml(text: &str) -> Result<Groups, String> {
     let list = |v: Option<&toml::Value>| -> Vec<String> {
         match v {
             Some(toml::Value::String(s)) => vec![s.clone()],
-            Some(toml::Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+            Some(toml::Value::Array(a)) => a
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect(),
             _ => vec![],
         }
     };
-    let patterns = |v: Option<&toml::Value>, names: &[&str], includes: &[&str], what: &str| -> Result<Vec<Pattern>, String> {
-        let Some(items) = v.and_then(|v| v.as_array()) else { return Ok(vec![]) };
+    let patterns = |v: Option<&toml::Value>,
+                    names: &[&str],
+                    includes: &[&str],
+                    what: &str|
+     -> Result<Vec<Pattern>, String> {
+        let Some(items) = v.and_then(|v| v.as_array()) else {
+            return Ok(vec![]);
+        };
         items
             .iter()
             .enumerate()
@@ -208,15 +258,33 @@ fn from_toml(text: &str) -> Result<Groups, String> {
                     .iter()
                     .find_map(|n| t.get(*n).and_then(|x| x.as_str()))
                     .ok_or(format!("[[{what}]] number {} has no name", i + 1))?;
-                let include = includes.iter().map(|k| list(t.get(*k))).find(|l| !l.is_empty()).unwrap_or(vec!["*".into()]);
-                Ok(Pattern { name: name.into(), include, exclude: list(t.get("exclude")) })
+                let include = includes
+                    .iter()
+                    .map(|k| list(t.get(*k)))
+                    .find(|l| !l.is_empty())
+                    .unwrap_or(vec!["*".into()]);
+                Ok(Pattern {
+                    name: name.into(),
+                    include,
+                    exclude: list(t.get("exclude")),
+                })
             })
             .collect()
     };
     let mut groups = patterns(v.get("group"), &["name"], &["include", "bins"], "group")?;
     groups.extend(patterns(v.get("bins"), &["name"], &["include"], "bins")?);
-    let mut merges = patterns(v.get("merge"), &["name", "label"], &["include", "processes"], "merge")?;
-    merges.extend(patterns(v.get("processes").and_then(|p| p.get("merge")), &["name"], &["include"], "processes.merge")?);
+    let mut merges = patterns(
+        v.get("merge"),
+        &["name", "label"],
+        &["include", "processes"],
+        "merge",
+    )?;
+    merges.extend(patterns(
+        v.get("processes").and_then(|p| p.get("merge")),
+        &["name"],
+        &["include"],
+        "processes.merge",
+    )?);
     Ok(Groups { groups, merges })
 }
 
@@ -226,11 +294,19 @@ mod tests {
 
     #[test]
     fn framework_matching() {
-        let g = Pattern { name: "g".into(), include: vec!["*Run2*2L_Bronze_0J_P250_R7_*".into()], exclude: vec!["Btag".into()] };
+        let g = Pattern {
+            name: "g".into(),
+            include: vec!["*Run2*2L_Bronze_0J_P250_R7_*".into()],
+            exclude: vec!["Btag".into()],
+        };
         assert!(g.has_channel("Bin_Run2_2L_Bronze_0J_P250_R7_Mlt25_OS_ee"));
         assert!(!g.has_channel("Bin_Run2_2L_Bronze_0J_P250_R75_Mlt25_OS_ee"));
         assert!(!g.has_channel("Bin_Run2_2L_Bronze_0J_P250_R7_Btag"));
-        let m = Pattern { name: "boson_Run2".into(), include: vec!["boson*Run2*".into()], exclude: vec!["*FAKE*".into()] };
+        let m = Pattern {
+            name: "boson_Run2".into(),
+            include: vec!["boson*Run2*".into()],
+            exclude: vec!["*FAKE*".into()],
+        };
         assert!(m.takes_process("boson_Run2") && !m.takes_process("boson_Run2_FAKES_LFElec"));
         assert!(fnmatch("*Run2*FAKES_[HL]FMuon", "top_Run2_FAKES_LFMuon"));
     }

@@ -12,9 +12,9 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    dotted_grid, draw_annotations, draw_axes_with_grid, draw_grid_lines, draw_meta_header, draw_ref_lines,
-    json_f64_vec, json_opt_f64_vec, place_legend, redraw_frame_ticks, Experiment, LabelLoc, LegendObstacles, LegendPos,
-    LineStyle, Meta, RichLegendItem, TitleAlign, W,
+    dotted_grid, draw_annotations, draw_axes_with_grid, draw_grid_lines, draw_meta_header,
+    draw_ref_lines, json_f64_vec, json_opt_f64_vec, place_legend, redraw_frame_ticks, Experiment,
+    LabelLoc, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, TitleAlign, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -78,51 +78,109 @@ impl OverlaySpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         let normalize = v.get("normalize").and_then(Value::as_bool).unwrap_or(false);
-        let default_y = if normalize { "Normalized events" } else { "Events" };
+        let default_y = if normalize {
+            "Normalized events"
+        } else {
+            "Events"
+        };
         let meta = Meta::from_json(&v, "Observable", default_y, false);
         let theme = meta.theme;
         let edges = json_f64_vec(&v, "edges")?;
         if edges.len() < 2 {
             return Err("\"edges\" must have at least 2 entries".into());
         }
-        if edges.windows(2).any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater)) {
+        if edges
+            .windows(2)
+            .any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater))
+        {
             return Err("\"edges\" must be strictly increasing".into());
         }
         let n = edges.len() - 1;
-        let arr = v.get("series").and_then(Value::as_array).ok_or("missing array \"series\"")?;
+        let arr = v
+            .get("series")
+            .and_then(Value::as_array)
+            .ok_or("missing array \"series\"")?;
         if arr.is_empty() {
             return Err("\"series\" cannot be empty".into());
         }
         let mut series = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item.get("label").and_then(Value::as_str).unwrap_or("Series").to_string();
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Series")
+                .to_string();
             let values = json_f64_vec(item, "values")?;
             if values.len() != n {
-                return Err(format!("series[{i}].values has length {}, expected {n}", values.len()));
+                return Err(format!(
+                    "series[{i}].values has length {}, expected {n}",
+                    values.len()
+                ));
             }
             let errors = json_opt_f64_vec(item, "errors")?;
             if let Some(ref e) = errors {
                 if e.len() != n {
-                    return Err(format!("series[{i}].errors has length {}, expected {n}", e.len()));
+                    return Err(format!(
+                        "series[{i}].errors has length {}, expected {n}",
+                        e.len()
+                    ));
                 }
             }
             let color = theme.parse_color(item.get("color").and_then(Value::as_str), i);
-            let style = LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
-            let fill_alpha = item.get("fill_alpha").and_then(Value::as_f64).map(|a| a.clamp(0.0, 1.0));
-            series.push(OverlaySeries { label, values, errors, color, style, fill_alpha });
+            let style =
+                LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
+            let fill_alpha = item
+                .get("fill_alpha")
+                .and_then(Value::as_f64)
+                .map(|a| a.clamp(0.0, 1.0));
+            series.push(OverlaySeries {
+                label,
+                values,
+                errors,
+                color,
+                style,
+                fill_alpha,
+            });
         }
-        let ratio = v.get("ratio").and_then(Value::as_bool).unwrap_or(series.len() >= 2) && series.len() >= 2;
+        let ratio = v
+            .get("ratio")
+            .and_then(Value::as_bool)
+            .unwrap_or(series.len() >= 2)
+            && series.len() >= 2;
         let ratio_ref = v.get("ratio_ref").and_then(Value::as_u64).unwrap_or(0) as usize;
         if ratio && ratio_ref >= series.len() {
-            return Err(format!("ratio_ref {ratio_ref} out of range (0..{})", series.len()));
+            return Err(format!(
+                "ratio_ref {ratio_ref} out of range (0..{})",
+                series.len()
+            ));
         }
-        let ratio_title = v.get("ratio_title").and_then(Value::as_str).unwrap_or("Ratio").to_string();
-        let ratio_range = v.get("ratio_range").and_then(Value::as_array).and_then(|a| {
-            let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
-            (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
-        });
-        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopRight);
-        Ok(OverlaySpec { meta, edges, series, normalize, ratio, ratio_ref, ratio_title, ratio_range, legend_pos })
+        let ratio_title = v
+            .get("ratio_title")
+            .and_then(Value::as_str)
+            .unwrap_or("Ratio")
+            .to_string();
+        let ratio_range = v
+            .get("ratio_range")
+            .and_then(Value::as_array)
+            .and_then(|a| {
+                let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
+                (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+            });
+        let legend_pos = LegendPos::parse(
+            v.get("legend_pos").and_then(Value::as_str),
+            LegendPos::TopRight,
+        );
+        Ok(OverlaySpec {
+            meta,
+            edges,
+            series,
+            normalize,
+            ratio,
+            ratio_ref,
+            ratio_title,
+            ratio_range,
+            legend_pos,
+        })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -132,7 +190,12 @@ impl OverlaySpec {
 }
 
 /// Build the step-histogram polyline vertices across `edges` and `vals` in canvas pixels.
-fn step_points(edges: &[f64], vals: &[f64], f: &crate::render::pad::Frame, clamp_lo: f64) -> Vec<(f64, f64)> {
+fn step_points(
+    edges: &[f64],
+    vals: &[f64],
+    f: &crate::render::pad::Frame,
+    clamp_lo: f64,
+) -> Vec<(f64, f64)> {
     let mut pts = Vec::with_capacity(2 * vals.len());
     for (i, &v) in vals.iter().enumerate() {
         let y = if f.logy { v.max(clamp_lo) } else { v };
@@ -146,7 +209,10 @@ fn step_points(edges: &[f64], vals: &[f64], f: &crate::render::pad::Frame, clamp
 /// Render a 1D histogram overlay with optional lower ratio pad.
 pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
     let w = spec.meta.width.unwrap_or(W);
-    let h = spec.meta.height.unwrap_or(if spec.ratio { 780.0 } else { 700.0 });
+    let h = spec
+        .meta
+        .height
+        .unwrap_or(if spec.ratio { 780.0 } else { 700.0 });
     let pt = 566.929_133_858_267_7 / w;
     let mut c = Canvas::new(w, h, pt);
     c.set_page((w * pt).ceil(), (h * pt).ceil());
@@ -159,14 +225,21 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         .iter()
         .map(|s| {
             let sum: f64 = s.values.iter().copied().filter(|v| v.is_finite()).sum();
-            let k = if spec.normalize && sum > 0.0 { 1.0 / sum } else { 1.0 };
+            let k = if spec.normalize && sum > 0.0 {
+                1.0 / sum
+            } else {
+                1.0
+            };
             let vals = s.values.iter().map(|v| v * k).collect();
             let errs = s.errors.as_ref().map(|e| e.iter().map(|v| v * k).collect());
             (vals, errs)
         })
         .collect();
 
-    let (xmin, xmax) = spec.meta.x_range.unwrap_or((spec.edges[0], *spec.edges.last().unwrap()));
+    let (xmin, xmax) = spec
+        .meta
+        .x_range
+        .unwrap_or((spec.edges[0], *spec.edges.last().unwrap()));
     let mut yhi = f64::NEG_INFINITY;
     let mut ylo_pos = f64::INFINITY;
     for (vals, errs) in &scaled {
@@ -191,25 +264,59 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
             } else {
                 1e-3 * yhi
             };
-            (lo, yhi * if theme.label_loc.is_inside() { 35.0 } else { 20.0 })
+            (
+                lo,
+                yhi * if theme.label_loc.is_inside() {
+                    35.0
+                } else {
+                    20.0
+                },
+            )
         } else {
-            (0.0, yhi * if theme.label_loc.is_inside() { 1.48 } else { 1.38 })
+            (
+                0.0,
+                yhi * if theme.label_loc.is_inside() {
+                    1.48
+                } else {
+                    1.38
+                },
+            )
         }
     });
 
     let has_above_header = match theme.label_loc {
-        LabelLoc::AboveLeft | LabelLoc::Split => !spec.meta.cms_label.is_empty() || !spec.meta.lumi_label.is_empty(),
-        LabelLoc::InsideTopLeft if theme.experiment == Experiment::Cms => !spec.meta.lumi_label.is_empty(),
+        LabelLoc::AboveLeft | LabelLoc::Split => {
+            !spec.meta.cms_label.is_empty() || !spec.meta.lumi_label.is_empty()
+        }
+        LabelLoc::InsideTopLeft if theme.experiment == Experiment::Cms => {
+            !spec.meta.lumi_label.is_empty()
+        }
         _ => false,
     };
     let title_above_header = !spec.meta.title.is_empty() && has_above_header;
     let top_margin = if title_above_header { 0.135 } else { 0.08 };
     let bottom_margin = if spec.ratio { 0.34 } else { 0.13 };
-    let mut f = pad_rect.frame(0.14, 0.04, bottom_margin, top_margin, xmin, xmax, ymin, ymax);
+    let mut f = pad_rect.frame(
+        0.14,
+        0.04,
+        bottom_margin,
+        top_margin,
+        xmin,
+        xmax,
+        ymin,
+        ymax,
+    );
     f.logx = spec.meta.log_x;
     f.logy = spec.meta.log_y;
 
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
     draw_axes_with_grid(
         &mut c,
         &pad,
@@ -226,7 +333,14 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
     let mut obstacles = LegendObstacles::default();
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
 
-    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &f,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
 
     // 1. Optional fills or translucent uncertainty bands
     for (s, (vals, errs)) in spec.series.iter().zip(&scaled) {
@@ -268,14 +382,36 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         for (i, &v) in vals.iter().enumerate() {
             let y = v.max(clamp_lo);
             if y > clamp_lo {
-                obstacles.push_rect(f.px(f.ux(spec.edges[i])), f.py(f.uy(y)), f.px(f.ux(spec.edges[i + 1])), f.bottom, 0.15);
+                obstacles.push_rect(
+                    f.px(f.ux(spec.edges[i])),
+                    f.py(f.uy(y)),
+                    f.px(f.ux(spec.edges[i + 1])),
+                    f.bottom,
+                    0.15,
+                );
             }
         }
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
@@ -287,8 +423,15 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         } else {
             f.top - 12.0
         };
-        Latex::new(&spec.meta.title, pix(0.5 * (f.x0 + f.x1)), pix(title_y), title_size, theme.font, 21)
-            .draw(&mut c, &pad);
+        Latex::new(
+            &spec.meta.title,
+            pix(0.5 * (f.x0 + f.x1)),
+            pix(title_y),
+            title_size,
+            theme.font,
+            21,
+        )
+        .draw(&mut c, &pad);
     }
 
     // Legend box
@@ -311,7 +454,19 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
             }
         })
         .collect();
-    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.032, 18.0, &obstacles);
+    place_legend(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta,
+        header_bot,
+        spec.legend_pos,
+        &items,
+        0.032,
+        18.0,
+        &obstacles,
+    );
 
     // Lower ratio pad
     if spec.ratio {
@@ -351,7 +506,14 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         rf.logx = spec.meta.log_x;
         let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
         let no_grid = dotted_grid(&c);
-        c.rect(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top, Some(Color::WHITE), None);
+        c.rect(
+            rf.x0,
+            rf.top,
+            rf.x1 - rf.x0,
+            rf.bottom - rf.top,
+            Some(Color::WHITE),
+            None,
+        );
 
         let xdiv = if rf.logx {
             axis::log(rf.xmin, rf.xmax, 6, (rf.x1 - rf.x0) / pad_rect.w)
@@ -360,7 +522,15 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
         };
         let ydiv = axis::linear(rf.ymin, rf.ymax, 505);
 
-        draw_grid_lines(&mut c, &rf, &xdiv, &ydiv, spec.meta.grid, Color(0.75, 0.75, 0.75), 1.0);
+        draw_grid_lines(
+            &mut c,
+            &rf,
+            &xdiv,
+            &ydiv,
+            spec.meta.grid,
+            Color(0.75, 0.75, 0.75),
+            1.0,
+        );
 
         HorizontalAxis {
             y: rf.bottom,
@@ -482,7 +652,14 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
             c.line(rf.x0, y, rf.x0 + len, y, &black);
             c.line(rf.x1 - len, y, rf.x1, y, &black);
         }
-        c.rect(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top, None, Some(&black));
+        c.rect(
+            rf.x0,
+            rf.top,
+            rf.x1 - rf.x0,
+            rf.bottom - rf.top,
+            None,
+            Some(&black),
+        );
 
         if !spec.meta.x_title.is_empty() {
             let (tx, align) = match theme.title_align {
@@ -490,14 +667,28 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
                 TitleAlign::End => (rf.x1, 32),
             };
             let ty = (rf.bottom + 54.0 * (h / 780.0).clamp(0.75, 1.15)).min(h - 14.0);
-            Latex::new(&spec.meta.x_title, pix(tx), pix(ty), 0.042, theme.font, align)
-                .draw(&mut c, &pad);
+            Latex::new(
+                &spec.meta.x_title,
+                pix(tx),
+                pix(ty),
+                0.042,
+                theme.font,
+                align,
+            )
+            .draw(&mut c, &pad);
         }
         if !spec.ratio_title.is_empty() {
             let rx = (rf.x0 - (82.0 * (w / W).clamp(0.75, 1.15))).max(18.0);
-            Latex::new(&spec.ratio_title, pix(rx), pix(0.5 * (rf.top + rf.bottom)), 0.036, theme.font, 22)
-                .angle(90.0)
-                .draw(&mut c, &pad);
+            Latex::new(
+                &spec.ratio_title,
+                pix(rx),
+                pix(0.5 * (rf.top + rf.bottom)),
+                0.036,
+                theme.font,
+                22,
+            )
+            .angle(90.0)
+            .draw(&mut c, &pad);
         }
     }
 
@@ -552,7 +743,10 @@ mod tests {
             .and_then(|s| s.split('"').next())
             .and_then(|s| s.parse().ok())
             .unwrap();
-        assert!(x_val < 450.0, "expected auto-legend on left away from right peak, got x={x_val}");
+        assert!(
+            x_val < 450.0,
+            "expected auto-legend on left away from right peak, got x={x_val}"
+        );
     }
 
     #[test]
@@ -577,7 +771,11 @@ mod tests {
         assert!((canvas.width() - 1100.0).abs() < 1e-6 && (canvas.height() - 620.0).abs() < 1e-6);
         let svg = canvas.svg();
         assert!(!svg.contains("NaN"));
-        assert!(svg.contains("ATLAS") && svg.contains("ATLAS Shape Comparison") && svg.contains("Alt / Nom"));
+        assert!(
+            svg.contains("ATLAS")
+                && svg.contains("ATLAS Shape Comparison")
+                && svg.contains("Alt / Nom")
+        );
         // ATLAS default grid is false -> neither main nor ratio pad should emit dotted grid lines
         assert!(!svg.contains("stroke=\"#bfbfbf\""));
 

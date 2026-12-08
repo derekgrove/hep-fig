@@ -28,27 +28,61 @@ const HIST_LINE: Color = Color(0.0, 0.0, 0.6);
 pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
     let n = set.points.len();
     if n == 0 {
-        return Err(format!("{}: no signals", if set.name.is_empty() { "significance" } else { &set.name }));
+        return Err(format!(
+            "{}: no signals",
+            if set.name.is_empty() {
+                "significance"
+            } else {
+                &set.name
+            }
+        ));
     }
     let is_generic = ku.preset == Preset::Generic;
     let theme = ku.theme();
     let font = if is_generic { theme.font } else { 42 };
     let draw_grid = if is_generic { theme.grid } else { true };
-    let title_align = if is_generic { theme.title_align } else { TitleAlign::Center };
+    let title_align = if is_generic {
+        theme.title_align
+    } else {
+        TitleAlign::Center
+    };
     let frame_w = if is_generic { theme.frame_width } else { 1.0 };
 
-    let pad = Pad { height: H, ttf_height: H };
+    let pad = Pad {
+        height: H,
+        ttf_height: H,
+    };
     let (x0, x1, top, bottom) = (LEFT * W, (1.0 - RIGHT) * W, TOP * H, (1.0 - BOTTOM) * H);
     let (umin, umax) = (0.5, n as f64 + 0.5);
-    let max_z = set.points.iter().map(|p| p.z).filter(|z| z.is_finite()).fold(0.0f64, f64::max);
-    let (vmin, vmax) = if is_generic && max_z > 4.2 { (0.0, (max_z * 1.25).ceil()) } else { (0.0, 5.0) };
+    let max_z = set
+        .points
+        .iter()
+        .map(|p| p.z)
+        .filter(|z| z.is_finite())
+        .fold(0.0f64, f64::max);
+    let (vmin, vmax) = if is_generic && max_z > 4.2 {
+        (0.0, (max_z * 1.25).ceil())
+    } else {
+        (0.0, 5.0)
+    };
     let ux = |u: f64| x0 + (u - umin) / (umax - umin) * (x1 - x0);
     let uy = |v: f64| bottom - (v - vmin) / (vmax - vmin) * (bottom - top);
-    let black = if is_generic { Stroke::solid(Color::BLACK, frame_w * LINE_UNIT) } else { thin(Color::BLACK) };
+    let black = if is_generic {
+        Stroke::solid(Color::BLACK, frame_w * LINE_UNIT)
+    } else {
+        thin(Color::BLACK)
+    };
 
     let mut c = Canvas::new(W, H, PT);
     c.set_page((W * PT).ceil(), (H * PT).ceil());
-    c.rect(x0, top, x1 - x0, bottom - top, Some(Color::WHITE), Some(&black));
+    c.rect(
+        x0,
+        top,
+        x1 - x0,
+        bottom - top,
+        Some(Color::WHITE),
+        Some(&black),
+    );
 
     // the grid first (THistPainter paints it before the histogram), with the axis lines
     let ydiv = axis::linear(vmin, vmax, 510);
@@ -77,12 +111,25 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
 
     // x axis: bin labels, then a tick at every bin edge
     c.line(x0, bottom, x1, bottom, &black);
-    let labels: Vec<String> = set.points.iter().map(|p| p.label.clone().unwrap_or_else(|| ku.significance_label(&p.signal))).collect();
+    let labels: Vec<String> = set
+        .points
+        .iter()
+        .map(|p| {
+            p.label
+                .clone()
+                .unwrap_or_else(|| ku.significance_label(&p.signal))
+        })
+        .collect();
     let label_size = (0.035f32 as f64) * 0.66666;
     let bin_px = (x1 - x0) / n as f64;
     let angle = if n > 50 {
         90.0
-    } else if labels.iter().any(|l| Latex::new(l, 0.0, 0.0, label_size, font, 12).size(&pad).width >= bin_px) {
+    } else if labels.iter().any(|l| {
+        Latex::new(l, 0.0, 0.0, label_size, font, 12)
+            .size(&pad)
+            .width
+            >= bin_px
+    }) {
         -20.0
     } else {
         0.0
@@ -94,12 +141,27 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
     };
     let y_label = bottom + 3.0 * 0.005 * (bottom - top);
     for (i, l) in labels.iter().enumerate() {
-        Latex::new(l, pix(ux(i as f64 + 1.0)), pix(y_label), label_size, font, align).angle(angle).draw(&mut c, &pad);
+        Latex::new(
+            l,
+            pix(ux(i as f64 + 1.0)),
+            pix(y_label),
+            label_size,
+            font,
+            align,
+        )
+        .angle(angle)
+        .draw(&mut c, &pad);
     }
     let xtick = 0.03 * (x1 - x0) / W * H;
     for t in axis::label_ticks(n) {
         let x = x0 + t.at * (x1 - x0);
-        c.line(x, bottom - xtick * 0.5f64.powi(t.rank as i32), x, bottom, &black);
+        c.line(
+            x,
+            bottom - xtick * 0.5f64.powi(t.rank as i32),
+            x,
+            bottom,
+            &black,
+        );
     }
 
     // y axis
@@ -123,7 +185,16 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
         TitleAlign::Center => (0.5 * (top + bottom), 22),
         TitleAlign::End => (top, 32),
     };
-    Latex::new("Exp. Significance", pix(title_x), pix(title_y), 0.035, font, y_align).angle(90.0).draw(&mut c, &pad);
+    Latex::new(
+        "Exp. Significance",
+        pix(title_x),
+        pix(title_y),
+        0.035,
+        font,
+        y_align,
+    )
+    .angle(90.0)
+    .draw(&mut c, &pad);
 
     // the points, and their values
     for (i, p) in set.points.iter().enumerate() {
@@ -135,7 +206,15 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
     let nudge = ((umax - umin) * 0.02, (vmax - vmin) * 0.02);
     for (i, p) in set.points.iter().enumerate() {
         let at = (ux(i as f64 + 1.0 + nudge.0), uy(p.z + nudge.1));
-        Latex::new(&format!("{:.3}", p.z), pix(at.0), pix(at.1), 0.032, font, 12).draw(&mut c, &pad);
+        Latex::new(
+            &format!("{:.3}", p.z),
+            pix(at.0),
+            pix(at.1),
+            0.032,
+            font,
+            12,
+        )
+        .draw(&mut c, &pad);
     }
 
     let default_stamp = if is_generic {
@@ -145,7 +224,15 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
     };
     let exp_lbl = ku.exp_label.as_deref().unwrap_or(&default_stamp);
     if !exp_lbl.is_empty() {
-        Latex::new(exp_lbl, pix(0.085 * W), pix((1.0 - 0.938) * H), 0.04, font, 11).draw(&mut c, &pad);
+        Latex::new(
+            exp_lbl,
+            pix(0.085 * W),
+            pix((1.0 - 0.938) * H),
+            0.04,
+            font,
+            11,
+        )
+        .draw(&mut c, &pad);
     }
     Ok(c)
 }

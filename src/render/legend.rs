@@ -31,7 +31,14 @@ pub struct Entry {
 
 impl Entry {
     pub fn text(label: &str) -> Entry {
-        Entry { label: label.to_string(), option: String::new(), line: None, fill: None, marker: None, graph: false }
+        Entry {
+            label: label.to_string(),
+            option: String::new(),
+            line: None,
+            fill: None,
+            marker: None,
+            graph: false,
+        }
     }
 }
 
@@ -85,7 +92,9 @@ impl Legend {
     fn widest(&self, size: f64, text: &Pad, columns: usize) -> Vec<f64> {
         let mut w = vec![0.0f64; columns];
         for (i, e) in self.entries.iter().enumerate() {
-            let width = Latex::new(&e.label, 0.0, 0.0, size, self.font, self.align).size(text).width;
+            let width = Latex::new(&e.label, 0.0, 0.0, size, self.font, self.align)
+                .size(text)
+                .width;
             w[i % columns] = w[i % columns].max(width);
         }
         w
@@ -96,7 +105,11 @@ impl Legend {
     fn fitted_size(&self, text: &Pad, columns: usize, row_h: f64, room: f64) -> f64 {
         let by_height = 0.9 * row_h / text.height;
         let probe: f64 = self.widest(PROBE_SIZE, text, columns).iter().sum();
-        let mut size = if probe > 0.0 { by_height.min(PROBE_SIZE * room / probe) } else { by_height };
+        let mut size = if probe > 0.0 {
+            by_height.min(PROBE_SIZE * room / probe)
+        } else {
+            by_height
+        };
         // text sizes come in whole pixels, so the scaled guess can be a little too wide
         for _ in 0..40 {
             if self.widest(size, text, columns).iter().sum::<f64>() <= room {
@@ -109,7 +122,12 @@ impl Legend {
 
     /// Paint the box and the entries in `pad`.
     pub fn draw(&self, c: &mut Canvas, pad: &PadRect) {
-        let (left, right, top, bottom) = (pad.x(self.x1), pad.x(self.x2), pad.y(self.y2), pad.y(self.y1));
+        let (left, right, top, bottom) = (
+            pad.x(self.x1),
+            pad.x(self.x2),
+            pad.y(self.y2),
+            pad.y(self.y1),
+        );
         if let Some(fill) = self.fill {
             c.root_box(left, top, right, bottom, fill, 1.0);
         }
@@ -124,7 +142,11 @@ impl Legend {
         let symbol_w = self.margin * width / columns as f64;
         let room = width - columns as f64 * symbol_w;
 
-        let size = if self.text_size > 0.0 { self.text_size } else { self.fitted_size(&text, columns, row_h, room) };
+        let size = if self.text_size > 0.0 {
+            self.text_size
+        } else {
+            self.fitted_size(&text, columns, row_h, room)
+        };
 
         // the columns' label widths share the room in proportion to their widest labels
         let widest = self.widest(size, &text, columns);
@@ -132,7 +154,11 @@ impl Legend {
         let mut starts = Vec::with_capacity(columns);
         let mut x = left;
         for w in &widest {
-            let label_w = if total > 0.0 { room * w / total } else { room / columns as f64 };
+            let label_w = if total > 0.0 {
+                room * w / total
+            } else {
+                room / columns as f64
+            };
             starts.push((x, label_w));
             x += symbol_w + label_w;
         }
@@ -151,7 +177,15 @@ impl Legend {
                 3 => mid - 0.5 * row_h,
                 _ => mid,
             };
-            Latex::new(&e.label, pixel(label_x), pixel(label_y), size, self.font, self.align).draw(c, &text);
+            Latex::new(
+                &e.label,
+                pixel(label_x),
+                pixel(label_y),
+                size,
+                self.font,
+                self.align,
+            )
+            .draw(c, &text);
         }
     }
 
@@ -159,14 +193,25 @@ impl Legend {
     fn symbol(&self, c: &mut Canvas, e: &Entry, x: f64, y: f64, w: f64, h: f64) {
         let option = e.option.to_ascii_lowercase();
         let unit = c.line_unit();
-        let pen = e.line.map_or(Stroke::solid(Color::BLACK, unit), |(color, lw)| Stroke::solid(color, lw * unit));
+        let pen = e
+            .line
+            .map_or(Stroke::solid(Color::BLACK, unit), |(color, lw)| {
+                Stroke::solid(color, lw * unit)
+            });
         let (half_w, half_h) = (0.35 * w, 0.35 * h);
         if option.contains('f') {
             if let Some((color, alpha)) = e.fill {
                 c.root_box(x - half_w, y - half_h, x + half_w, y + half_h, color, alpha);
             }
             if e.line.is_some() && !option.contains('l') {
-                c.rect(x - half_w, y - half_h, 2.0 * half_w, 2.0 * half_h, None, Some(&pen));
+                c.rect(
+                    x - half_w,
+                    y - half_h,
+                    2.0 * half_w,
+                    2.0 * half_h,
+                    None,
+                    Some(&pen),
+                );
             }
         }
         if option.contains('l') {
@@ -214,7 +259,10 @@ impl LegendPlacement {
     /// Parse a human-friendly placement string (e.g. `"auto"`, `"top_right"`, `"bottom_center"`,
     /// `"outside_right"`, `"none"`), falling back to `default`.
     pub fn parse(s: Option<&str>, default: Self) -> Self {
-        match s.map(|v| v.trim().to_ascii_lowercase().replace(['_', ' '], "-")).as_deref() {
+        match s
+            .map(|v| v.trim().to_ascii_lowercase().replace(['_', ' '], "-"))
+            .as_deref()
+        {
             Some("auto" | "best") => Self::Auto,
             Some("top-right" | "upper-right" | "right") => Self::TopRight,
             Some("top-left" | "upper-left" | "left") => Self::TopLeft,
@@ -222,7 +270,9 @@ impl LegendPlacement {
             Some("bottom-left" | "lower-left") => Self::BottomLeft,
             Some("top-center" | "upper-center" | "center" | "top") => Self::TopCenter,
             Some("bottom-center" | "lower-center" | "bottom") => Self::BottomCenter,
-            Some("outside-right" | "outside" | "sidebar" | "right-sidebar" | "right-outside") => Self::OutsideRight,
+            Some("outside-right" | "outside" | "sidebar" | "right-sidebar" | "right-outside") => {
+                Self::OutsideRight
+            }
             Some("none" | "off" | "hide") => Self::None,
             _ => default,
         }
@@ -275,16 +325,26 @@ impl UnifiedLegendEntry {
 
     /// Create a section heading entry (`is_header = true`, no swatch glyph).
     pub fn header(label: impl Into<String>) -> Self {
-        Self { is_header: true, ..Self::new(label) }
+        Self {
+            is_header: true,
+            ..Self::new(label)
+        }
     }
 
     /// Create a standard HEP Data entry (black filled circle marker + vertical error bar).
     pub fn data(label: impl Into<String>) -> Self {
-        Self::new(label).with_marker(20, 1.0, Color::BLACK).with_error_bar(true)
+        Self::new(label)
+            .with_marker(20, 1.0, Color::BLACK)
+            .with_error_bar(true)
     }
 
     /// Create a line-only entry.
-    pub fn line_entry(label: impl Into<String>, color: Color, width: f64, style: LineStyle) -> Self {
+    pub fn line_entry(
+        label: impl Into<String>,
+        color: Color,
+        width: f64,
+        style: LineStyle,
+    ) -> Self {
         Self::new(label).with_line(color, width, style)
     }
 
@@ -404,7 +464,10 @@ impl Default for UnifiedLegend {
 
 impl UnifiedLegend {
     pub fn new(entries: Vec<UnifiedLegendEntry>) -> Self {
-        Self { entries, ..Self::default() }
+        Self {
+            entries,
+            ..Self::default()
+        }
     }
 
     pub fn push(&mut self, entry: UnifiedLegendEntry) -> &mut Self {
@@ -501,9 +564,11 @@ impl UnifiedLegend {
         let has_box = self.frame || self.bg_alpha > 0.0;
         let pad_x = self.pad_x.unwrap_or(if has_box { 12.0 } else { 6.0 });
         let pad_y = self.pad_y.unwrap_or(if has_box { 9.0 } else { 4.0 });
-        let base_row_h = self
-            .row_height
-            .unwrap_or_else(|| (self.font_size * pad.height * 1.48).max(self.swatch_h + 6.0).max(20.0));
+        let base_row_h = self.row_height.unwrap_or_else(|| {
+            (self.font_size * pad.height * 1.48)
+                .max(self.swatch_h + 6.0)
+                .max(20.0)
+        });
 
         // Partition entries into full-width section headers and ncol-wide regular item rows.
         let mut rows: Vec<LegendRow<'a>> = Vec::new();
@@ -542,9 +607,11 @@ impl UnifiedLegend {
             let tf = heading_font(self.font, t);
             let sz = Latex::new(t, 0.0, 0.0, title_size, tf, 12).size(pad);
             max_full_w = max_full_w.max(sz.width);
-            let h = self
-                .row_height
-                .unwrap_or_else(|| (sz.height() + 6.0).max(title_size * pad.height * 1.38).max(20.0));
+            let h = self.row_height.unwrap_or_else(|| {
+                (sz.height() + 6.0)
+                    .max(title_size * pad.height * 1.38)
+                    .max(20.0)
+            });
             Some(h)
         } else {
             None
@@ -558,20 +625,29 @@ impl UnifiedLegend {
                     let hf = heading_font(self.font, &e.label);
                     let sz = Latex::new(&e.label, 0.0, 0.0, self.font_size, hf, 12).size(pad);
                     max_full_w = max_full_w.max(sz.width);
-                    let h = self.row_height.unwrap_or_else(|| base_row_h.max(sz.height() + 6.0));
+                    let h = self
+                        .row_height
+                        .unwrap_or_else(|| base_row_h.max(sz.height() + 6.0));
                     row_heights.push(h);
-                    let gap = if idx > 0 || title_h.is_some() { 4.0 } else { 0.0 };
+                    let gap = if idx > 0 || title_h.is_some() {
+                        4.0
+                    } else {
+                        0.0
+                    };
                     row_top_gaps.push(gap);
                 }
                 LegendRow::Items(items) => {
                     let mut tallest = 0.0f64;
                     for (col, e) in items.iter().enumerate() {
-                        let sz = Latex::new(&e.label, 0.0, 0.0, self.font_size, self.font, 12).size(pad);
+                        let sz =
+                            Latex::new(&e.label, 0.0, 0.0, self.font_size, self.font, 12).size(pad);
                         let cell_w = self.swatch_w + self.swatch_gap + sz.width;
                         col_widths[col] = col_widths[col].max(cell_w);
                         tallest = tallest.max(sz.height());
                     }
-                    let h = self.row_height.unwrap_or_else(|| base_row_h.max(tallest + 6.0));
+                    let h = self
+                        .row_height
+                        .unwrap_or_else(|| base_row_h.max(tallest + 6.0));
                     row_heights.push(h);
                     row_top_gaps.push(0.0);
                 }
@@ -581,7 +657,8 @@ impl UnifiedLegend {
         let grid_w = if col_widths.is_empty() {
             0.0
         } else {
-            col_widths.iter().sum::<f64>() + (col_widths.len().saturating_sub(1)) as f64 * self.col_gap
+            col_widths.iter().sum::<f64>()
+                + (col_widths.len().saturating_sub(1)) as f64 * self.col_gap
         };
         let content_w = grid_w.max(max_full_w);
         let width = 2.0 * pad_x + content_w;
@@ -644,7 +721,15 @@ impl UnifiedLegend {
         if let (Some(title), Some(th)) = (lay.title, lay.title_h) {
             let tf = heading_font(self.font, title);
             let cy = cur_y + 0.5 * th;
-            Latex::new(title, pixel(x + lay.pad_x), pixel(cy), lay.title_size, tf, 12).draw(c, &pad);
+            Latex::new(
+                title,
+                pixel(x + lay.pad_x),
+                pixel(cy),
+                lay.title_size,
+                tf,
+                12,
+            )
+            .draw(c, &pad);
             cur_y += th;
             if !lay.rows.is_empty() {
                 cur_y += 4.0;
@@ -657,7 +742,15 @@ impl UnifiedLegend {
             match row {
                 LegendRow::Header(e) => {
                     let hf = heading_font(self.font, &e.label);
-                    Latex::new(&e.label, pixel(x + lay.pad_x), pixel(cy), self.font_size, hf, 12).draw(c, &pad);
+                    Latex::new(
+                        &e.label,
+                        pixel(x + lay.pad_x),
+                        pixel(cy),
+                        self.font_size,
+                        hf,
+                        12,
+                    )
+                    .draw(c, &pad);
                 }
                 LegendRow::Items(items) => {
                     for (col, e) in items.iter().enumerate() {
@@ -720,7 +813,9 @@ impl UnifiedLegend {
                 (Color::BLACK, 1.35)
             };
             let pen = Stroke::solid(err_col, err_w * c.line_unit());
-            let gap = e.marker.map_or(0.0, |(style, size, _)| marker::error_gap(style, size).1);
+            let gap = e
+                .marker
+                .map_or(0.0, |(style, size, _)| marker::error_gap(style, size).1);
             let reach = (0.42 * row_h).max(hh).min(0.46 * row_h);
             if reach > gap {
                 c.line(sxm, cy - gap, sxm, cy - reach, &pen);
@@ -739,7 +834,11 @@ impl UnifiedLegend {
 }
 
 fn heading_font(base_font: u16, label: &str) -> u16 {
-    if base_font == 42 && !label.contains("#mbox") && !label.contains("#bf{") && !label.contains("#it{") {
+    if base_font == 42
+        && !label.contains("#mbox")
+        && !label.contains("#bf{")
+        && !label.contains("#it{")
+    {
         62
     } else {
         base_font
@@ -787,13 +886,27 @@ impl<'a> LegendLayout<'a> {
 
 /// Draw crisp clipped vector hatch lines/dots inside a swatch rectangle `(x, y, w, h)`.
 #[allow(clippy::too_many_arguments)]
-fn draw_swatch_hatch(c: &mut Canvas, x: f64, y: f64, w: f64, h: f64, pattern: &str, color: Color, alpha: f64) {
+fn draw_swatch_hatch(
+    c: &mut Canvas,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    pattern: &str,
+    color: Color,
+    alpha: f64,
+) {
     let raw = pattern.trim();
     if raw.is_empty() || w <= 0.5 || h <= 0.5 || alpha <= 0.0 {
         return;
     }
     let lower = raw.to_ascii_lowercase();
-    let count_ch = |ch: char| raw.chars().filter(|&c| c.to_ascii_lowercase() == ch).count().clamp(1, 4);
+    let count_ch = |ch: char| {
+        raw.chars()
+            .filter(|&c| c.to_ascii_lowercase() == ch)
+            .count()
+            .clamp(1, 4)
+    };
     let (kind, density) = match lower.as_str() {
         "slash" | "diag" | "diagonal" => ("/", 1usize),
         "backslash" | "rdiag" => ("\\", 1usize),
@@ -863,7 +976,11 @@ fn draw_swatch_hatch(c: &mut Canvas, x: f64, y: f64, w: f64, h: f64, pattern: &s
             let mut row_idx = 0usize;
             let mut py = y + 0.5 * step;
             while py < by {
-                let mut px = x + if row_idx.is_multiple_of(2) { 0.5 * step } else { step };
+                let mut px = x + if row_idx.is_multiple_of(2) {
+                    0.5 * step
+                } else {
+                    step
+                };
                 while px < rx {
                     c.circle(px, py, r, color);
                     px += step;
@@ -887,7 +1004,11 @@ mod tests {
         let pad = PadRect::canvas(696.0, 572.0);
         let mut leg = Legend::new(0.0, 0.0, 0.5, 0.1);
         leg.columns = 2;
-        let fill = Entry { option: "F".into(), fill: Some((Color::RED, 0.7)), ..Entry::text("+1#sigma Impact") };
+        let fill = Entry {
+            option: "F".into(),
+            fill: Some((Color::RED, 0.7)),
+            ..Entry::text("+1#sigma Impact")
+        };
         leg.entries = vec![
             Entry {
                 option: "LP".into(),
@@ -896,8 +1017,16 @@ mod tests {
                 ..Entry::text("Fit")
             },
             fill.clone(),
-            Entry { option: "P".into(), marker: Some((5, 0.8, Color::BLACK)), ..Entry::text("Pull") },
-            Entry { option: "e".into(), graph: true, ..Entry::text("err") },
+            Entry {
+                option: "P".into(),
+                marker: Some((5, 0.8, Color::BLACK)),
+                ..Entry::text("Pull")
+            },
+            Entry {
+                option: "e".into(),
+                graph: true,
+                ..Entry::text("err")
+            },
         ];
         let mut c = Canvas::new(696.0, 572.0, 0.8);
         leg.draw(&mut c, &pad);
@@ -922,7 +1051,10 @@ mod tests {
 
     #[test]
     fn unified_legend_multicolumn_swatches_and_measure() {
-        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let pad = Pad {
+            height: 700.0,
+            ttf_height: 700.0,
+        };
         let entries = vec![
             UnifiedLegendEntry::header("Line Conventions"),
             UnifiedLegendEntry::data("Data (138 fb^{-1})"),
@@ -939,12 +1071,22 @@ mod tests {
                 .with_marker_edge(Color::BLACK),
         ];
 
-        let leg1 = UnifiedLegend::new(entries.clone()).title("95% CL upper limits").ncol(1);
-        let leg2 = UnifiedLegend::new(entries).title("95% CL upper limits").ncol(2);
+        let leg1 = UnifiedLegend::new(entries.clone())
+            .title("95% CL upper limits")
+            .ncol(1);
+        let leg2 = UnifiedLegend::new(entries)
+            .title("95% CL upper limits")
+            .ncol(2);
         let (w1, h1) = leg1.measure(pad);
         let (w2, h2) = leg2.measure(pad);
-        assert!(w2 > w1, "2-column legend ({w2}) should be wider than 1-column ({w1})");
-        assert!(h2 < h1, "2-column legend ({h2}) should be shorter than 1-column ({h1})");
+        assert!(
+            w2 > w1,
+            "2-column legend ({w2}) should be wider than 1-column ({w1})"
+        );
+        assert!(
+            h2 < h1,
+            "2-column legend ({h2}) should be shorter than 1-column ({h1})"
+        );
 
         let mut c = Canvas::new(900.0, 700.0, 566.9 / 900.0);
         leg2.draw_at(&mut c, pad, 50.0, 40.0);
@@ -954,9 +1096,18 @@ mod tests {
         assert!(svg.contains("95% CL upper limits"), "expected legend title");
         assert!(svg.contains("Line Conventions"), "expected section header");
         // Drawn outer box width/height matches measure() exactly
-        let box_line = svg.lines().find(|l| l.contains("x=\"50.0000\" y=\"40.0000\"")).unwrap();
-        assert!(box_line.contains(&format!("width=\"{w2:.4}\"")), "width mismatch: {box_line}");
-        assert!(box_line.contains(&format!("height=\"{h2:.4}\"")), "height mismatch: {box_line}");
+        let box_line = svg
+            .lines()
+            .find(|l| l.contains("x=\"50.0000\" y=\"40.0000\""))
+            .unwrap();
+        assert!(
+            box_line.contains(&format!("width=\"{w2:.4}\"")),
+            "width mismatch: {box_line}"
+        );
+        assert!(
+            box_line.contains(&format!("height=\"{h2:.4}\"")),
+            "height mismatch: {box_line}"
+        );
 
         // Empty legend measures (0, 0) and draws nothing
         let empty = UnifiedLegend::default();
@@ -968,23 +1119,46 @@ mod tests {
 
     #[test]
     fn legend_placement_parses_all_variants() {
-        assert_eq!(LegendPlacement::parse(Some("outside_right"), LegendPlacement::Auto), LegendPlacement::OutsideRight);
-        assert_eq!(LegendPlacement::parse(Some("sidebar"), LegendPlacement::Auto), LegendPlacement::OutsideRight);
-        assert_eq!(LegendPlacement::parse(Some("bottom-center"), LegendPlacement::Auto), LegendPlacement::BottomCenter);
-        assert_eq!(LegendPlacement::parse(Some("none"), LegendPlacement::TopRight), LegendPlacement::None);
+        assert_eq!(
+            LegendPlacement::parse(Some("outside_right"), LegendPlacement::Auto),
+            LegendPlacement::OutsideRight
+        );
+        assert_eq!(
+            LegendPlacement::parse(Some("sidebar"), LegendPlacement::Auto),
+            LegendPlacement::OutsideRight
+        );
+        assert_eq!(
+            LegendPlacement::parse(Some("bottom-center"), LegendPlacement::Auto),
+            LegendPlacement::BottomCenter
+        );
+        assert_eq!(
+            LegendPlacement::parse(Some("none"), LegendPlacement::TopRight),
+            LegendPlacement::None
+        );
     }
 
     #[test]
     fn unified_legend_uses_per_column_widths_and_draws_fill_edge() {
-        let pad = Pad { height: 680.0, ttf_height: 680.0 };
+        let pad = Pad {
+            height: 680.0,
+            ttf_height: 680.0,
+        };
         let orange = Color::hex("#FF8C00").unwrap();
         let entries = vec![
-            UnifiedLegendEntry::fill_entry("WZ", Color(0.82, 0.82, 0.82), 1.0).with_fill_edge(orange, 1.8),
-            UnifiedLegendEntry::fill_entry("Very long signal m(#tilde{#chi}_{1}^{0}) = 600 GeV", Color(0.1, 0.4, 0.8), 0.5),
+            UnifiedLegendEntry::fill_entry("WZ", Color(0.82, 0.82, 0.82), 1.0)
+                .with_fill_edge(orange, 1.8),
+            UnifiedLegendEntry::fill_entry(
+                "Very long signal m(#tilde{#chi}_{1}^{0}) = 600 GeV",
+                Color(0.1, 0.4, 0.8),
+                0.5,
+            ),
             UnifiedLegendEntry::fill_entry("ZZ", Color(0.2, 0.7, 0.3), 0.8),
             UnifiedLegendEntry::fill_entry("Short", Color::RED, 0.8),
         ];
-        let leg_2col = UnifiedLegend::new(entries.clone()).ncol(2).frame(false).bg_alpha(0.0);
+        let leg_2col = UnifiedLegend::new(entries.clone())
+            .ncol(2)
+            .frame(false)
+            .bg_alpha(0.0);
         let (w_2col, _) = leg_2col.measure(pad);
         let wide_only = UnifiedLegend::new(vec![entries[1].clone(), entries[1].clone()])
             .ncol(2)

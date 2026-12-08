@@ -66,13 +66,21 @@ fn collect_batches(args: &[String]) -> Result<(Vec<ImpactBatch>, Output), String
     for (k, v) in &rest {
         let v = v.clone().unwrap_or_default();
         match k.as_str() {
-            "--sort" => o.sort = Sort::parse(&v).ok_or(format!("--sort: '{v}' is not impact, constraint or pull"))?,
-            "--per-page" => o.per_page = v.parse().map_err(|_| "--per-page needs a number".to_string())?,
+            "--sort" => {
+                o.sort = Sort::parse(&v)
+                    .ok_or(format!("--sort: '{v}' is not impact, constraint or pull"))?
+            }
+            "--per-page" => {
+                o.per_page = v
+                    .parse()
+                    .map_err(|_| "--per-page needs a number".to_string())?
+            }
             "--poi" => o.poi = Some(v),
             "--cms-label" | "--status" => o.cms_label = v,
             "--experiment" | "--exp" => {
-                let e = Experiment::parse(&v)
-                    .ok_or_else(|| format!("unknown --experiment '{v}' (use cms, atlas, lhcb, alice, dune, none)"))?;
+                let e = Experiment::parse(&v).ok_or_else(|| {
+                    format!("unknown --experiment '{v}' (use cms, atlas, lhcb, alice, dune, none)")
+                })?;
                 o.experiment = Some(e);
             }
             "--translate" => o.translate = read_translate(Path::new(&v))?,
@@ -81,7 +89,11 @@ fn collect_batches(args: &[String]) -> Result<(Vec<ImpactBatch>, Output), String
             "--datacard" => datacard = Some(PathBuf::from(v)),
             "--pulls" => o.pulls = true,
             "--group" => o.groups.push(v),
-            other => return Err(format!("unknown option {other} (see hep-fig impacts --help)")),
+            other => {
+                return Err(format!(
+                    "unknown option {other} (see hep-fig impacts --help)"
+                ))
+            }
         }
     }
     o.preset = Preset::resolve(output.preset, o.experiment);
@@ -101,7 +113,10 @@ fn collect_batches(args: &[String]) -> Result<(Vec<ImpactBatch>, Output), String
                 card.is_file().then_some(card)
             });
             if opts.datacard.is_none() && !opts.pulls {
-                eprintln!("hep-fig: no datacard for {} (--datacard FILE): every point is a pull", file.display());
+                eprintln!(
+                    "hep-fig: no datacard for {} (--datacard FILE): every point is a pull",
+                    file.display()
+                );
             }
         }
         let figures = style.impacts(&data, &opts)?;
@@ -114,7 +129,11 @@ fn collect_batches(args: &[String]) -> Result<(Vec<ImpactBatch>, Output), String
 #[allow(dead_code)]
 pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
     let (batches, _) = collect_batches(args)?;
-    Ok(batches.into_iter().flat_map(|(_, figs)| figs).flat_map(|f| f.pages).collect())
+    Ok(batches
+        .into_iter()
+        .flat_map(|(_, figs)| figs)
+        .flat_map(|f| f.pages)
+        .collect())
 }
 
 pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
@@ -124,12 +143,22 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
     let mut written = Vec::new();
     for (file, figures) in &batches {
         let target = if multi {
-            let mp = file.parent().and_then(|d| d.file_name()).map(PathBuf::from).unwrap_or_default();
+            let mp = file
+                .parent()
+                .and_then(|d| d.file_name())
+                .map(PathBuf::from)
+                .unwrap_or_default();
             out.join(mp)
         } else {
             out.clone()
         };
-        written.extend(save(figures, &target, &output, "pick one with --group", quiet)?);
+        written.extend(save(
+            figures,
+            &target,
+            &output,
+            "pick one with --group",
+            quiet,
+        )?);
     }
     Ok(written)
 }
@@ -137,7 +166,14 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
 /// plotImpacts.py `--translate`: a JSON object of display names.
 fn read_translate(path: &Path) -> Result<Vec<(String, String)>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let obj = v.as_object().ok_or(format!("{}: expected {{\"name\": \"label\"}}", path.display()))?;
-    Ok(obj.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let obj = v.as_object().ok_or(format!(
+        "{}: expected {{\"name\": \"label\"}}",
+        path.display()
+    ))?;
+    Ok(obj
+        .iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+        .collect())
 }

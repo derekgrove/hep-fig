@@ -9,7 +9,11 @@ use super::{Figure, ImpactsOptions, Style};
 pub struct Combine;
 
 impl Style for Combine {
-    fn impacts(&self, i: &crate::impacts::Impacts, options: &ImpactsOptions) -> Result<Vec<Figure>, String> {
+    fn impacts(
+        &self,
+        i: &crate::impacts::Impacts,
+        options: &ImpactsOptions,
+    ) -> Result<Vec<Figure>, String> {
         impacts::draw(i, options)
     }
 }

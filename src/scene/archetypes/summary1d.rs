@@ -11,8 +11,9 @@ use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 
 use super::{
-    build_legend_value, copy_figure_meta, copy_if_present, f64_slice_to_json, parse_f64_vec, parse_range,
-    parse_root_object, push_annotations, push_hlines, push_vlines, resolve_sym_or_asym,
+    build_legend_value, copy_figure_meta, copy_if_present, f64_slice_to_json, parse_f64_vec,
+    parse_range, parse_root_object, push_annotations, push_hlines, push_vlines,
+    resolve_sym_or_asym,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema summary1d`.
@@ -95,11 +96,15 @@ pub struct Summary1dSpec {
 
 impl Summary1dSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        Ok(Self { figure: compile_json(text)? })
+        Ok(Self {
+            figure: compile_json(text)?,
+        })
     }
 
     pub fn from_value(v: &Value) -> Result<Self, String> {
-        Ok(Self { figure: compile_value(v)? })
+        Ok(Self {
+            figure: compile_value(v)?,
+        })
     }
 }
 
@@ -128,7 +133,9 @@ const SUMMARY_MARKERS: [&str; 8] = [
 
 /// Compile a `summary1d` [`serde_json::Value`] into a [`FigureSpec`].
 pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
-    let obj = v.as_object().ok_or_else(|| "summary1d spec must be a JSON object".to_string())?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "summary1d spec must be a JSON object".to_string())?;
 
     let orient = obj
         .get("orientation")
@@ -181,11 +188,16 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 .as_object()
                 .ok_or_else(|| format!("summary1d bars[{bi}] must be a JSON object"))?;
             let mut vals = parse_f64_vec(
-                b_obj.get("values").ok_or_else(|| format!("bars[{bi}] missing \"values\""))?,
+                b_obj
+                    .get("values")
+                    .ok_or_else(|| format!("bars[{bi}] missing \"values\""))?,
                 &format!("bars[{bi}].values"),
             )?;
             if vals.len() != n {
-                return Err(format!("bars[{bi}].values length ({}) != labels length ({n})", vals.len()));
+                return Err(format!(
+                    "bars[{bi}].values length ({}) != labels length ({n})",
+                    vals.len()
+                ));
             }
             // In horizontal mode, categories are reversed so labels[0] sits at the TOP row!
             if horizontal {
@@ -193,19 +205,38 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             }
             let mut bar_layer = Map::new();
             bar_layer.insert("kind".into(), json!("bars"));
-            bar_layer.insert("zorder".into(), b_obj.get("zorder").cloned().unwrap_or_else(|| json!(4.5)));
+            bar_layer.insert(
+                "zorder".into(),
+                b_obj.get("zorder").cloned().unwrap_or_else(|| json!(4.5)),
+            );
             bar_layer.insert("horizontal".into(), json!(horizontal));
             bar_layer.insert("values".into(), f64_slice_to_json(&vals));
-            bar_layer.insert("baseline".into(), b_obj.get("baseline").cloned().unwrap_or_else(|| json!(0.0)));
+            bar_layer.insert(
+                "baseline".into(),
+                b_obj.get("baseline").cloned().unwrap_or_else(|| json!(0.0)),
+            );
             bar_layer.insert(
                 "width_frac".into(),
-                b_obj.get("width_frac").cloned().unwrap_or_else(|| json!(0.55)),
+                b_obj
+                    .get("width_frac")
+                    .cloned()
+                    .unwrap_or_else(|| json!(0.55)),
             );
-            bar_layer.insert("alpha".into(), b_obj.get("alpha").cloned().unwrap_or_else(|| json!(0.78)));
+            bar_layer.insert(
+                "alpha".into(),
+                b_obj.get("alpha").cloned().unwrap_or_else(|| json!(0.78)),
+            );
             copy_if_present(
                 &mut bar_layer,
                 b_obj,
-                &["label", "color", "pos_color", "neg_color", "hatch", "edge_color"],
+                &[
+                    "label",
+                    "color",
+                    "pos_color",
+                    "neg_color",
+                    "hatch",
+                    "edge_color",
+                ],
             );
             layers.push(Value::Object(bar_layer));
         }
@@ -214,14 +245,20 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     // 4. Multi-series points / error rows (NO series cap, automatic non-overlapping dodge!)
     if let Some(series_arr) = obj.get("series").and_then(Value::as_array) {
         let m = series_arr.len();
-        let dodge_step = if m > 1 { (0.52 / (m - 1) as f64).min(0.20) } else { 0.0 };
+        let dodge_step = if m > 1 {
+            (0.52 / (m - 1) as f64).min(0.20)
+        } else {
+            0.0
+        };
 
         for (si, sv) in series_arr.iter().enumerate() {
             let s_obj = sv
                 .as_object()
                 .ok_or_else(|| format!("summary1d series[{si}] must be a JSON object"))?;
             let vals = parse_f64_vec(
-                s_obj.get("values").ok_or_else(|| format!("series[{si}] missing \"values\""))?,
+                s_obj
+                    .get("values")
+                    .ok_or_else(|| format!("series[{si}] missing \"values\""))?,
                 &format!("series[{si}].values"),
             )?;
             if vals.len() != n {
@@ -249,21 +286,34 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 }
             }
 
-            let color = s_obj.get("color").cloned().unwrap_or_else(|| json!(format!("C{si}")));
+            let color = s_obj
+                .get("color")
+                .cloned()
+                .unwrap_or_else(|| json!(format!("C{si}")));
             let marker = s_obj
                 .get("marker")
                 .cloned()
                 .unwrap_or_else(|| json!(SUMMARY_MARKERS[si % SUMMARY_MARKERS.len()]));
-            let marker_size = s_obj.get("marker_size").cloned().unwrap_or_else(|| json!(1.15));
+            let marker_size = s_obj
+                .get("marker_size")
+                .cloned()
+                .unwrap_or_else(|| json!(1.15));
 
             if horizontal {
                 // Reverse row index so labels[0] sits at top row `n - 0.5`; apply clean vertical dodge.
                 let dodge = ((m.saturating_sub(1)) as f64 * 0.5 - si as f64) * dodge_step;
-                let y_positions: Vec<f64> = (0..n).map(|k| (n - 1 - k) as f64 + 0.5 + dodge).collect();
+                let y_positions: Vec<f64> =
+                    (0..n).map(|k| (n - 1 - k) as f64 + 0.5 + dodge).collect();
 
                 let mut er = Map::new();
                 er.insert("kind".into(), json!("error_rows"));
-                er.insert("zorder".into(), s_obj.get("zorder").cloned().unwrap_or_else(|| json!(9.0 + 0.01 * si as f64)));
+                er.insert(
+                    "zorder".into(),
+                    s_obj
+                        .get("zorder")
+                        .cloned()
+                        .unwrap_or_else(|| json!(9.0 + 0.01 * si as f64)),
+                );
                 er.insert("y_positions".into(), f64_slice_to_json(&y_positions));
                 er.insert("values".into(), f64_slice_to_json(&vals));
                 if let Some((ref sl, ref sh)) = stat_pair {
@@ -284,7 +334,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 let dodge = (si as f64 - (m.saturating_sub(1)) as f64 * 0.5) * dodge_step;
                 let x_positions: Vec<f64> = (0..n).map(|k| k as f64 + 0.5 + dodge).collect();
 
-                if s_obj.get("connect").and_then(Value::as_bool).unwrap_or(false) {
+                if s_obj
+                    .get("connect")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
                     layers.push(json!({
                         "kind": "curve",
                         "zorder": 8.0,
@@ -298,11 +352,20 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
                 let mut dl = Map::new();
                 dl.insert("kind".into(), json!("data"));
-                dl.insert("zorder".into(), s_obj.get("zorder").cloned().unwrap_or_else(|| json!(10.0 + 0.01 * si as f64)));
+                dl.insert(
+                    "zorder".into(),
+                    s_obj
+                        .get("zorder")
+                        .cloned()
+                        .unwrap_or_else(|| json!(10.0 + 0.01 * si as f64)),
+                );
                 dl.insert("x".into(), f64_slice_to_json(&x_positions));
                 dl.insert("values".into(), f64_slice_to_json(&vals));
 
-                let main_err = tot_pair.as_ref().or(stat_pair.as_ref()).or(err_pair.as_ref());
+                let main_err = tot_pair
+                    .as_ref()
+                    .or(stat_pair.as_ref())
+                    .or(err_pair.as_ref());
                 if let Some((elo, ehi)) = main_err {
                     dl.insert("errors_lo".into(), f64_slice_to_json(elo));
                     dl.insert("errors_hi".into(), f64_slice_to_json(ehi));
@@ -315,9 +378,19 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 if let Some((ref yl, ref yh)) = syst_pair {
                     dl.insert("syst_lo".into(), f64_slice_to_json(yl));
                     dl.insert("syst_hi".into(), f64_slice_to_json(yh));
-                } else if let (Some((ref sl, ref sh)), Some((ref tl, ref th))) = (&stat_pair, &tot_pair) {
-                    let yl: Vec<f64> = tl.iter().zip(sl).map(|(t, s)| (t * t - s * s).max(0.0).sqrt()).collect();
-                    let yh: Vec<f64> = th.iter().zip(sh).map(|(t, s)| (t * t - s * s).max(0.0).sqrt()).collect();
+                } else if let (Some((ref sl, ref sh)), Some((ref tl, ref th))) =
+                    (&stat_pair, &tot_pair)
+                {
+                    let yl: Vec<f64> = tl
+                        .iter()
+                        .zip(sl)
+                        .map(|(t, s)| (t * t - s * s).max(0.0).sqrt())
+                        .collect();
+                    let yh: Vec<f64> = th
+                        .iter()
+                        .zip(sh)
+                        .map(|(t, s)| (t * t - s * s).max(0.0).sqrt())
+                        .collect();
                     if yl.iter().chain(&yh).any(|&v| v > 1e-12) {
                         dl.insert("syst_lo".into(), f64_slice_to_json(&yl));
                         dl.insert("syst_hi".into(), f64_slice_to_json(&yh));
@@ -355,7 +428,10 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         if let Some(lsz) = obj.get("label_size").filter(|x| !x.is_null()) {
             y_axis.insert("label_size".into(), lsz.clone());
         } else if n > 14 {
-            y_axis.insert("label_size".into(), json!((0.032 * (12.0 / n as f64).sqrt()).clamp(0.015, 0.032)));
+            y_axis.insert(
+                "label_size".into(),
+                json!((0.032 * (12.0 / n as f64).sqrt()).clamp(0.015, 0.032)),
+            );
         }
         if let Some(yt) = obj.get("y_title").and_then(Value::as_str) {
             y_axis.insert("title".into(), json!(yt));
@@ -371,10 +447,18 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         }
     } else {
         x_axis.insert("categories".into(), json!(labels));
-        if let Some(ang) = obj.get("label_angle").or_else(|| obj.get("x_label_angle")).filter(|x| !x.is_null()) {
+        if let Some(ang) = obj
+            .get("label_angle")
+            .or_else(|| obj.get("x_label_angle"))
+            .filter(|x| !x.is_null())
+        {
             x_axis.insert("label_angle".into(), ang.clone());
         }
-        if let Some(lsz) = obj.get("label_size").or_else(|| obj.get("x_label_size")).filter(|x| !x.is_null()) {
+        if let Some(lsz) = obj
+            .get("label_size")
+            .or_else(|| obj.get("x_label_size"))
+            .filter(|x| !x.is_null())
+        {
             x_axis.insert("label_size".into(), lsz.clone());
         }
         if let Some(br) = obj.get("brackets").filter(|x| !x.is_null()) {
@@ -396,7 +480,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
     let mut panel = Map::new();
     panel.insert("id".into(), json!("summary"));
-    if let Some(title) = obj.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(title) = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         panel.insert("title".into(), json!(title));
     }
     panel.insert("x_axis".into(), Value::Object(x_axis));
@@ -426,7 +514,10 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
 fn compile_ref_line(rl: &Value, horizontal: bool, layers: &mut Vec<Value>) -> Result<(), String> {
     let mut layer = Map::new();
-    layer.insert("kind".into(), json!(if horizontal { "vline" } else { "hline" }));
+    layer.insert(
+        "kind".into(),
+        json!(if horizontal { "vline" } else { "hline" }),
+    );
     layer.insert("zorder".into(), json!(3.5));
     layer.insert("color".into(), json!("#3D9350"));
     layer.insert("style".into(), json!("dashed"));
@@ -442,7 +533,11 @@ fn compile_ref_line(rl: &Value, horizontal: bool, layers: &mut Vec<Value>) -> Re
             .and_then(Value::as_f64)
             .ok_or_else(|| "summary1d ref_line missing numeric \"value\"".to_string())?;
         layer.insert(coord_key.into(), json!(val));
-        copy_if_present(&mut layer, m, &["color", "style", "width", "label", "zorder"]);
+        copy_if_present(
+            &mut layer,
+            m,
+            &["color", "style", "width", "label", "zorder"],
+        );
     } else {
         return Err("summary1d \"ref_line\" must be a number or object".into());
     }
@@ -452,14 +547,24 @@ fn compile_ref_line(rl: &Value, horizontal: bool, layers: &mut Vec<Value>) -> Re
 
 fn compile_ref_band(rb: &Value, horizontal: bool, layers: &mut Vec<Value>) -> Result<(), String> {
     let mut layer = Map::new();
-    layer.insert("kind".into(), json!(if horizontal { "vspan" } else { "hspan" }));
+    layer.insert(
+        "kind".into(),
+        json!(if horizontal { "vspan" } else { "hspan" }),
+    );
     layer.insert("zorder".into(), json!(2.0));
     layer.insert("color".into(), json!("#3D9350"));
     layer.insert("alpha".into(), json!(0.18));
-    let (k0, k1) = if horizontal { ("x0", "x1") } else { ("y0", "y1") };
+    let (k0, k1) = if horizontal {
+        ("x0", "x1")
+    } else {
+        ("y0", "y1")
+    };
 
     if let Some(arr) = rb.as_array() {
-        let (Some(lo), Some(hi)) = (arr.first().and_then(Value::as_f64), arr.get(1).and_then(Value::as_f64)) else {
+        let (Some(lo), Some(hi)) = (
+            arr.first().and_then(Value::as_f64),
+            arr.get(1).and_then(Value::as_f64),
+        ) else {
             return Err("summary1d ref_band array must be [lo, hi]".into());
         };
         layer.insert(k0.into(), json!(lo));
@@ -472,18 +577,30 @@ fn compile_ref_band(rb: &Value, horizontal: bool, layers: &mut Vec<Value>) -> Re
             (a, b)
         } else if let (Some(val), Some(err)) = (
             m.get("value").and_then(Value::as_f64),
-            m.get("err").or_else(|| m.get("error")).and_then(Value::as_f64),
+            m.get("err")
+                .or_else(|| m.get("error"))
+                .and_then(Value::as_f64),
         ) {
             (val - err.abs(), val + err.abs())
         } else {
-            return Err("summary1d ref_band requires either \"lo\"/\"hi\" or \"value\"/\"err\"".into());
+            return Err(
+                "summary1d ref_band requires either \"lo\"/\"hi\" or \"value\"/\"err\"".into(),
+            );
         };
         layer.insert(k0.into(), json!(lo));
         layer.insert(k1.into(), json!(hi));
         copy_if_present(
             &mut layer,
             m,
-            &["color", "alpha", "hatch", "edge_color", "edge_style", "label", "zorder"],
+            &[
+                "color",
+                "alpha",
+                "hatch",
+                "edge_color",
+                "edge_style",
+                "label",
+                "zorder",
+            ],
         );
     } else {
         return Err("summary1d \"ref_band\" must be [lo, hi] or an object".into());

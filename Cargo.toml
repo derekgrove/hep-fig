@@ -1,6 +1,6 @@
 [package]
 name = "hep-fig"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.91"
 authors = ["Derek Grove <derek.william.grove@cern.ch>"]
@@ -12,6 +12,7 @@ readme = "README.md"
 repository = "https://gitlab.cern.ch/dgrove/hep-fig"
 exclude = [
     "docs/examples/figures/",
+    "docs/examples/comparison/",
     ".avatar/",
     "dist/",
     ".github/",
@@ -25,12 +26,18 @@ crate-type = ["cdylib", "rlib"]
 name = "hep-fig"
 path = "src/main.rs"
 
+[[test]]
+name = "uhi_inputs"
+required-features = ["uhi"]
+
 [features]
 default = []
 python = ["dep:pyo3"]
+uhi = ["dep:hep-hist"]
 
 [dependencies]
-hep-root = "0.4"
+hep-root = "0.7"
+hep-hist = { version = "0.2", default-features = false, features = ["root"], optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "0.8"
 yaml-rust2 = "0.10"
@@ -39,7 +46,7 @@ svg2pdf = { version = "0.13", default-features = false, features = ["text", "ima
 ttf-parser = "0.25"
 pdf-writer = "0.12"
 robust = "1.2"
-pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"], optional = true }
+pyo3 = { version = "0.30", features = ["abi3-py39"], optional = true }
 
 [profile.release]
 opt-level = 3

@@ -159,7 +159,8 @@ impl<'a> Mesh<'a> {
     /// left.
     fn build(&mut self, ids: &mut [usize], cut: Cut) -> usize {
         let pts = self.pts;
-        let order = |cut: Cut| move |a: &usize, b: &usize| by_key(cut.key(pts[*a]), cut.key(pts[*b]));
+        let order =
+            |cut: Cut| move |a: &usize, b: &usize| by_key(cut.key(pts[*a]), cut.key(pts[*b]));
         match ids.len() {
             2 => self.add_edge(ids[0], ids[1]),
             3 => {
@@ -233,7 +234,13 @@ impl<'a> Mesh<'a> {
             let valid = |m: &Self, e: usize, base: usize| m.right_of(m.to(e), base);
             let mut lc = self.ccw[base ^ 1];
             if valid(self, lc, base) {
-                while self.circle(self.to(base), self.from[base], self.to(lc), self.to(self.ccw[lc])) > 0.0 {
+                while self.circle(
+                    self.to(base),
+                    self.from[base],
+                    self.to(lc),
+                    self.to(self.ccw[lc]),
+                ) > 0.0
+                {
                     let next = self.ccw[lc];
                     self.remove(lc);
                     lc = next;
@@ -241,7 +248,13 @@ impl<'a> Mesh<'a> {
             }
             let mut rc = self.cw[base];
             if valid(self, rc, base) {
-                while self.circle(self.to(base), self.from[base], self.to(rc), self.to(self.cw[rc])) > 0.0 {
+                while self.circle(
+                    self.to(base),
+                    self.from[base],
+                    self.to(rc),
+                    self.to(self.cw[rc]),
+                ) > 0.0
+                {
                     let next = self.cw[rc];
                     self.remove(rc);
                     rc = next;
@@ -251,9 +264,14 @@ impl<'a> Mesh<'a> {
             if !l_ok && !r_ok {
                 break;
             }
-            let take_right =
-                !l_ok || (r_ok && self.circle(self.to(lc), self.from[lc], self.from[rc], self.to(rc)) > 0.0);
-            base = if take_right { self.join(rc, base ^ 1) } else { self.join(base ^ 1, lc ^ 1) };
+            let take_right = !l_ok
+                || (r_ok
+                    && self.circle(self.to(lc), self.from[lc], self.from[rc], self.to(rc)) > 0.0);
+            base = if take_right {
+                self.join(rc, base ^ 1)
+            } else {
+                self.join(base ^ 1, lc ^ 1)
+            };
         }
         tangent
     }
@@ -267,8 +285,12 @@ impl<'a> Mesh<'a> {
                 continue;
             }
             let t = [self.from[e], self.from[f], self.from[g]];
-            let lowest =
-                (0..3).min_by(|&i, &j| by_key(Cut::Vertical.key(self.p(t[i])), Cut::Vertical.key(self.p(t[j]))));
+            let lowest = (0..3).min_by(|&i, &j| {
+                by_key(
+                    Cut::Vertical.key(self.p(t[i])),
+                    Cut::Vertical.key(self.p(t[j])),
+                )
+            });
             if lowest == Some(0) && orient(self.p(t[0]), self.p(t[1]), self.p(t[2])) > 0.0 {
                 out.push(t);
             }
@@ -282,12 +304,20 @@ impl<'a> Mesh<'a> {
 /// order; for duplicated points, the first.
 pub fn triangulate(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
     let mut ids: Vec<usize> = (0..pts.len()).collect();
-    ids.sort_by(|&a, &b| by_key(Cut::Vertical.key(pts[a]), Cut::Vertical.key(pts[b])).then(a.cmp(&b)));
+    ids.sort_by(|&a, &b| {
+        by_key(Cut::Vertical.key(pts[a]), Cut::Vertical.key(pts[b])).then(a.cmp(&b))
+    });
     ids.dedup_by(|b, a| pts[*a] == pts[*b]);
     if ids.len() < 3 {
         return Vec::new();
     }
-    let mut mesh = Mesh { pts, from: Vec::new(), ccw: Vec::new(), cw: Vec::new(), gone: Vec::new() };
+    let mut mesh = Mesh {
+        pts,
+        from: Vec::new(),
+        ccw: Vec::new(),
+        cw: Vec::new(),
+        gone: Vec::new(),
+    };
     mesh.build(&mut ids, Cut::Vertical);
     mesh.triangles()
 }
@@ -301,8 +331,15 @@ struct Scale {
 
 impl Scale {
     fn of(v: &[f64]) -> Scale {
-        let (lo, hi) = v.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &a| (lo.min(a), hi.max(a)));
-        Scale { o: -(hi + lo) / 2.0, s: 1.0 / (hi - lo) }
+        let (lo, hi) = v
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &a| {
+                (lo.min(a), hi.max(a))
+            });
+        Scale {
+            o: -(hi + lo) / 2.0,
+            s: 1.0 / (hi - lo),
+        }
     }
     fn apply(self, v: f64) -> f64 {
         (v + self.o) * self.s
@@ -326,12 +363,28 @@ impl Interpolator {
         let flat = |v: &[f64]| v.iter().all(|&a| a == v[0]);
         if n == 0 || flat(x) || flat(y) {
             let none = Scale { o: 0.0, s: 0.0 };
-            return Interpolator { pts: Vec::new(), z: Vec::new(), tris: Vec::new(), sx: none, sy: none };
+            return Interpolator {
+                pts: Vec::new(),
+                z: Vec::new(),
+                tris: Vec::new(),
+                sx: none,
+                sy: none,
+            };
         }
         let (sx, sy) = (Scale::of(x), Scale::of(y));
-        let pts: Vec<[f64; 2]> = x.iter().zip(y).map(|(&a, &b)| [sx.apply(a), sy.apply(b)]).collect();
+        let pts: Vec<[f64; 2]> = x
+            .iter()
+            .zip(y)
+            .map(|(&a, &b)| [sx.apply(a), sy.apply(b)])
+            .collect();
         let tris = triangulate(&pts);
-        Interpolator { pts, z: z.to_vec(), tris, sx, sy }
+        Interpolator {
+            pts,
+            z: z.to_vec(),
+            tris,
+            sx,
+            sy,
+        }
     }
 
     /// The number of triangles.
@@ -375,12 +428,18 @@ mod tests {
     use super::*;
 
     fn grid(nx: usize, ny: usize) -> Vec<[f64; 2]> {
-        (0..ny).flat_map(|j| (0..nx).map(move |i| [i as f64, j as f64])).collect()
+        (0..ny)
+            .flat_map(|j| (0..nx).map(move |i| [i as f64, j as f64]))
+            .collect()
     }
 
     #[test]
     fn square_with_centre() {
-        let it = Interpolator::new(&[0.0, 1.0, 1.0, 0.0, 0.5], &[0.0, 0.0, 1.0, 1.0, 0.5], &[0.0, 1.0, 2.0, 1.0, 1.0]);
+        let it = Interpolator::new(
+            &[0.0, 1.0, 1.0, 0.0, 0.5],
+            &[0.0, 0.0, 1.0, 1.0, 0.5],
+            &[0.0, 1.0, 2.0, 1.0, 1.0],
+        );
         assert_eq!(it.triangles(), 4);
         assert_eq!(it.interpolate(0.25, 0.5), 0.75);
         assert_eq!(it.interpolate(2.0, 0.5), 0.0);
@@ -401,7 +460,16 @@ mod tests {
         sorted.sort();
         assert_eq!(
             sorted,
-            vec![[0, 1, 3], [1, 2, 4], [1, 3, 4], [2, 4, 5], [3, 4, 6], [4, 5, 7], [4, 6, 7], [5, 7, 8]]
+            vec![
+                [0, 1, 3],
+                [1, 2, 4],
+                [1, 3, 4],
+                [2, 4, 5],
+                [3, 4, 6],
+                [4, 5, 7],
+                [4, 6, 7],
+                [5, 7, 8]
+            ]
         );
     }
 

@@ -10,6 +10,8 @@ To regenerate all 25 figures, cross-experiment theme previews, and synthetic bin
 cargo run --example render_gallery
 ```
 
+> **Cross-Tool Parity:** See **[`hep-fig` vs `matplotlib` + `mplhep` vs `ROOT`](comparison_mplhep.md)** (backed by [`tests/python/test_mplhep_comparison.py`](../tests/python/test_mplhep_comparison.py)) for 3-way side-by-side rendered comparisons produced from the exact same underlying data across 14 HEP plot families (linear/log 1D & 2D histograms, stacks, ratios, contours, limits, matrices, efficiencies, fits, and SR summaries).
+
 ## Cross-Experiment Themes (`--experiment`)
 
 Every plot supports collaboration-authentic styling modeled on official LHC/HEP guidelines and `mplhep` via `--experiment cms|atlas|lhcb|alice|dune|none` and `--status TEXT` (or `"experiment"` / `"status"` / `"label_loc"` / `"extra_lines"` in JSON and Python). The four examples below render the exact same [`brazil.json`](examples/inputs/brazil.json) input under each LHC experiment's typography, stamp formatting, label placement, ticks, grid, and legend conventions:

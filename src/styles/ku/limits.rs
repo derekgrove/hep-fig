@@ -102,7 +102,10 @@ impl<'a> Plane<'a> {
             let Some(first) = values.next() else {
                 return -1.0;
             };
-            values.fold(first, |acc, v| if largest { acc.max(v) } else { acc.min(v) })
+            values.fold(
+                first,
+                |acc, v| if largest { acc.max(v) } else { acc.min(v) },
+            )
         };
         Plane {
             points,
@@ -139,17 +142,29 @@ impl<'a> Plane<'a> {
         let (x, y) = if has_frac {
             let x_max = self.max_mp.ceil() + 1.0;
             let x_bins = (x_max * 2.0).round().clamp(1.0, 2000.0) as usize;
-            let x = Axis { n: x_bins, min: 0.0, max: x_max };
+            let x = Axis {
+                n: x_bins,
+                min: 0.0,
+                max: x_max,
+            };
             let (y_min, y_max) = if dm {
                 (self.min_dm.floor(), self.max_dm.ceil() + 0.5)
             } else {
                 (self.min_mc.floor(), self.max_mc.ceil() + 0.5)
             };
             let y_bins = ((y_max - y_min) * 2.0).round().clamp(1.0, 2000.0) as usize;
-            let y = Axis { n: y_bins, min: y_min, max: y_max };
+            let y = Axis {
+                n: y_bins,
+                min: y_min,
+                max: y_max,
+            };
             (x, y)
         } else {
-            let axis = |bins: i64, min: i64, max: i64| Axis { n: bins.max(1) as usize, min: min as f64, max: max as f64 };
+            let axis = |bins: i64, min: i64, max: i64| Axis {
+                n: bins.max(1) as usize,
+                min: min as f64,
+                max: max as f64,
+            };
             let max_mp = self.max_mp.round() as i64;
             let min_mc = self.min_mc.round() as i64;
             let max_mc = self.max_mc.round() as i64;
@@ -269,7 +284,10 @@ fn edges(h: &Hist, dm: bool) -> Vec<(f64, f64)> {
 fn scale_by_xsec(h: &mut Hist, table: &XsecTable) {
     for (ix, column) in h.c.iter_mut().enumerate() {
         let sigma = table.at(h.x.center(ix));
-        column.iter_mut().filter(|v| **v > 0.0).for_each(|v| *v *= sigma);
+        column
+            .iter_mut()
+            .filter(|v| **v > 0.0)
+            .for_each(|v| *v *= sigma);
     }
 }
 
@@ -285,7 +303,11 @@ fn dash(style: i32) -> Option<Vec<f64>> {
 }
 
 fn stroke(color: Color, width: f64, style: i32) -> Stroke {
-    Stroke { color, width: width * 0.75 / PT, dash: dash(style) }
+    Stroke {
+        color,
+        width: width * 0.75 / PT,
+        dash: dash(style),
+    }
 }
 
 /// What one canvas shows.
@@ -314,14 +336,25 @@ fn paint_hist(v: &View) -> Result<(Canvas, Frame), String> {
     let canvas = PadRect::canvas(W, H);
     let text = canvas.text();
     let black = Stroke::solid(Color::BLACK, v.frame_width * c.line_unit());
-    let grid = Stroke { color: Color::BLACK, width: c.line_unit(), dash: dash(3) };
+    let grid = Stroke {
+        color: Color::BLACK,
+        width: c.line_unit(),
+        dash: dash(3),
+    };
     let h = v.hist;
     let (xmin, xmax) = (h.x.low(v.xr.0), h.x.low(v.xr.1 + 1));
     let (ymin, ymax) = (h.y.low(v.yr.0), h.y.low(v.yr.1 + 1));
     let f = canvas.frame(LEFT, RIGHT, BOTTOM, TOP, xmin, xmax, ymin, ymax);
     for _ in 0..if v.mc { 2 } else { 1 } {
         c.root_box(f.x0, f.top, f.x1, f.bottom, Color::WHITE, 1.0);
-        c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
+        c.rect(
+            f.x0,
+            f.top,
+            f.x1 - f.x0,
+            f.bottom - f.top,
+            None,
+            Some(&black),
+        );
     }
     let z_range = paint_cells(&mut c, &f, h, v.xr, v.yr, v.palette, v.ndivz, v.rasterize)?;
     let pal = |c: &mut Canvas| {
@@ -398,7 +431,9 @@ fn paint_hist(v: &View) -> Result<(Canvas, Frame), String> {
         TitleAlign::Center => (0.5 * (f.top + f.bottom), 22),
         TitleAlign::End => (f.top, 32),
     };
-    Latex::new(&yt, pix(tx), pix(yt_y), 0.05, v.font, yt_align).angle(90.0).draw(&mut c, &text);
+    Latex::new(&yt, pix(tx), pix(yt_y), 0.05, v.font, yt_align)
+        .angle(90.0)
+        .draw(&mut c, &text);
     if v.mc {
         pal(&mut c);
     }
@@ -422,10 +457,17 @@ fn paint_cells(
 ) -> Result<Option<(f64, f64)>, String> {
     let content = |ix: usize, iy: usize| {
         let inside = (1..=h.x.n).contains(&ix) && (1..=h.y.n).contains(&iy);
-        if inside { h.c[ix - 1][iy - 1] } else { 0.0 }
+        if inside {
+            h.c[ix - 1][iy - 1]
+        } else {
+            0.0
+        }
     };
-    let shown = || (xr.0..=xr.1).flat_map(move |ix| (yr.0..=yr.1).map(move |iy| (ix, iy, content(ix, iy))));
-    let (mut lo, hi) = shown().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, _, v)| (lo.min(v), hi.max(v)));
+    let shown =
+        || (xr.0..=xr.1).flat_map(move |ix| (yr.0..=yr.1).map(move |iy| (ix, iy, content(ix, iy))));
+    let (mut lo, hi) = shown().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, _, v)| {
+        (lo.min(v), hi.max(v))
+    });
     if hi.is_nan() || hi <= 0.0 {
         return Ok(None);
     }
@@ -467,7 +509,15 @@ fn paint_cells(
                 rgba[off + 3] = 255;
             }
         }
-        c.raster_rgba(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, nx_shown as u32, ny_shown as u32, &rgba)?;
+        c.raster_rgba(
+            f.x0,
+            f.top,
+            f.x1 - f.x0,
+            f.bottom - f.top,
+            nx_shown as u32,
+            ny_shown as u32,
+            &rgba,
+        )?;
     } else {
         let clamp_x = |x: f64| f.px(f.ux(x).clamp(f.ux_min(), f.ux_max()));
         let clamp_y = |y: f64| f.py(f.uy(y).clamp(f.uy_min(), f.uy_max()));
@@ -511,7 +561,16 @@ fn paint_contours(c: &mut Canvas, f: &Frame, lines: &[(Vec<(f64, f64)>, Stroke)]
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ndc_latex_font(c: &mut Canvas, text: &Pad, s: &str, x: f64, y: f64, size: f64, font: u16, align: u8) {
+fn ndc_latex_font(
+    c: &mut Canvas,
+    text: &Pad,
+    s: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    font: u16,
+    align: u8,
+) {
     let canvas = PadRect::canvas(W, H);
     Latex::new(s, pix(canvas.x(x)), pix(canvas.y(y)), size, font, align).draw(c, text);
 }
@@ -538,13 +597,31 @@ fn draw_contour_key(
     let box_x = canvas.x(x - 0.012);
     let box_y = canvas.y(y + 0.032);
     let box_w = canvas.x(x + 0.255) - box_x;
-    let bot_ndc = if show_obs { y - row_step - 0.032 } else { y - 0.032 };
+    let bot_ndc = if show_obs {
+        y - row_step - 0.032
+    } else {
+        y - 0.032
+    };
     let box_h = canvas.y(bot_ndc) - box_y;
     if framed {
         let border = Stroke::solid(Color(0.75, 0.75, 0.75), c.line_unit());
-        c.rect(box_x, box_y, box_w, box_h, Some(Color::WHITE), Some(&border));
+        c.rect(
+            box_x,
+            box_y,
+            box_w,
+            box_h,
+            Some(Color::WHITE),
+            Some(&border),
+        );
     } else {
-        c.root_box(box_x, box_y, box_x + box_w, box_y + box_h, Color::WHITE, 0.86);
+        c.root_box(
+            box_x,
+            box_y,
+            box_x + box_w,
+            box_y + box_h,
+            Color::WHITE,
+            0.86,
+        );
     }
     let exp_y = if show_obs {
         ndc_latex_font(c, text, "observed", x + 0.05, y, 0.035, font, 12);
@@ -553,10 +630,33 @@ fn draw_contour_key(
     } else {
         y
     };
-    ndc_latex_font(c, text, "expected #pm 1 #sigma", x + 0.05, exp_y, 0.035, font, 12);
+    ndc_latex_font(
+        c,
+        text,
+        "expected #pm 1 #sigma",
+        x + 0.05,
+        exp_y,
+        0.035,
+        font,
+        12,
+    );
     ndc_line(c, x, exp_y, x + 0.04, exp_y, &stroke(solid_color, 2.5, 1));
-    ndc_line(c, x, exp_y + 0.012, x + 0.04, exp_y + 0.012, &stroke(band_color, 2.0, 3));
-    ndc_line(c, x, exp_y - 0.012, x + 0.04, exp_y - 0.012, &stroke(band_color, 2.0, 3));
+    ndc_line(
+        c,
+        x,
+        exp_y + 0.012,
+        x + 0.04,
+        exp_y + 0.012,
+        &stroke(band_color, 2.0, 3),
+    );
+    ndc_line(
+        c,
+        x,
+        exp_y - 0.012,
+        x + 0.04,
+        exp_y - 0.012,
+        &stroke(band_color, 2.0, 3),
+    );
 }
 
 fn data_x_range(h: &Hist, plane: &Plane) -> (usize, usize) {
@@ -568,7 +668,11 @@ fn data_x_range(h: &Hist, plane: &Plane) -> (usize, usize) {
     }
 }
 
-pub(super) fn draw(ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result<Vec<Figure>, String> {
+pub(super) fn draw(
+    ku: &Ku,
+    limits: &Limits,
+    options: &LimitsOptions,
+) -> Result<Vec<Figure>, String> {
     let xsec = match &options.xsec {
         Some(path) => Some(XsecTable::load(path)?),
         None => None,
@@ -589,8 +693,10 @@ pub(super) fn draw(ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result<
     let ztitle = options.z_title.as_deref().unwrap_or(default_z);
 
     let eff_exp = options.experiment.or(ku.experiment);
-    let themed = options.preset == Preset::Generic || ku.preset == Preset::Generic || eff_exp.is_some();
-    let theme = themed.then(|| Theme::for_experiment(eff_exp.unwrap_or(Experiment::Cms), None, None, None, None));
+    let themed =
+        options.preset == Preset::Generic || ku.preset == Preset::Generic || eff_exp.is_some();
+    let theme = themed
+        .then(|| Theme::for_experiment(eff_exp.unwrap_or(Experiment::Cms), None, None, None, None));
     let font = theme.map_or(42, |t| t.font);
     let grid = theme.is_none_or(|t| t.grid);
     let title_align = theme.map_or(TitleAlign::Center, |t| t.title_align);
@@ -610,7 +716,10 @@ pub(super) fn draw(ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result<
 
     let (pal_kind, pal_rev) = match &options.palette {
         Some(name) => NamedPalette::parse_strict(name).ok_or_else(|| {
-            format!("unknown --palette '{name}' (available: {}, optionally with _r suffix)", NamedPalette::ALL_NAMES.join(", "))
+            format!(
+                "unknown --palette '{name}' (available: {}, optionally with _r suffix)",
+                NamedPalette::ALL_NAMES.join(", ")
+            )
         })?,
         None => (NamedPalette::Viridis, false),
     };
@@ -620,13 +729,24 @@ pub(super) fn draw(ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result<
     let decorate = |c: &mut Canvas, f: &Frame, contours: &[(Vec<(f64, f64)>, Stroke)]| {
         paint_contours(c, f, contours);
         if let Some(t) = theme {
-            let header_bot = t.draw_experiment_header(c, &text, f, cms, lumi.unwrap_or(""), &[], 0.04);
+            let header_bot =
+                t.draw_experiment_header(c, &text, f, cms, lumi.unwrap_or(""), &[], 0.04);
             let key_y = if t.label_loc.is_inside_left() {
                 (1.0 - (header_bot + 16.0) / H).clamp(0.24, 0.85)
             } else {
                 0.85
             };
-            draw_contour_key(c, &text, 0.18, key_y, magenta, magenta1, has_obs, font, legend_frame);
+            draw_contour_key(
+                c,
+                &text,
+                0.18,
+                key_y,
+                magenta,
+                magenta1,
+                has_obs,
+                font,
+                legend_frame,
+            );
         } else {
             ndc_latex_font(c, &text, cms, 0.15, 0.95, 0.04, 42, 11);
             if let Some(l) = lumi {
@@ -664,7 +784,10 @@ pub(super) fn draw(ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result<
         (plane.contour(Kind::Down, false), stroke(magenta1, 4.0, 7)),
     ];
     if has_obs {
-        lines.push((plane.contour(Kind::Obs, false), stroke(Color::BLACK, 5.0, 1)));
+        lines.push((
+            plane.contour(Kind::Obs, false),
+            stroke(Color::BLACK, 5.0, 1),
+        ));
     }
     decorate(&mut c, &f, &lines);
     let can_mc = c;
@@ -704,8 +827,14 @@ pub(super) fn draw(ku: &Ku, limits: &Limits, options: &LimitsOptions) -> Result<
 
     let stem = limits.name.replace('.', "_");
     Ok(vec![
-        Figure { name: format!("{stem}_can_MC").into(), pages: vec![can_mc] },
-        Figure { name: format!("{stem}_can_dM").into(), pages: vec![can_dm] },
+        Figure {
+            name: format!("{stem}_can_MC").into(),
+            pages: vec![can_mc],
+        },
+        Figure {
+            name: format!("{stem}_can_dM").into(),
+            pages: vec![can_dm],
+        },
     ])
 }
 
@@ -716,8 +845,22 @@ mod tests {
     /// A grid given top row first, as in `docs/cleanroom/limits_contours.md` section 4.1.
     fn grid(nx: usize, xmax: f64, rows_top_first: &[&[f64]]) -> Hist {
         let ny = rows_top_first.len();
-        let c = (0..nx).map(|i| (0..ny).map(|j| rows_top_first[ny - 1 - j][i]).collect()).collect();
-        Hist { x: Axis { n: nx, min: 0.0, max: xmax }, y: Axis { n: ny, min: 1.0, max: 1.0 + 2.0 * ny as f64 }, c }
+        let c = (0..nx)
+            .map(|i| (0..ny).map(|j| rows_top_first[ny - 1 - j][i]).collect())
+            .collect();
+        Hist {
+            x: Axis {
+                n: nx,
+                min: 0.0,
+                max: xmax,
+            },
+            y: Axis {
+                n: ny,
+                min: 1.0,
+                max: 1.0 + 2.0 * ny as f64,
+            },
+            c,
+        }
     }
 
     #[test]
@@ -730,17 +873,32 @@ mod tests {
                 vec![(25.0, 2.0), (5.0, 4.0)],
             ),
             (
-                grid(5, 50.0, &[&[2.05, 1.0, 0.0, 1.83, 0.51], &[1.57, 1.0, 2.28, 0.0, 1.0]]),
+                grid(
+                    5,
+                    50.0,
+                    &[&[2.05, 1.0, 0.0, 1.83, 0.51], &[1.57, 1.0, 2.28, 0.0, 1.0]],
+                ),
                 vec![(45.0, 2.0), (45.0, 4.0), (15.0, 4.0), (15.0, 2.0)],
                 vec![(45.0, 4.0), (15.0, 4.0), (15.0, 2.0)],
             ),
             (
-                grid(6, 60.0, &[&[0.0, 0.0, 0.78, 1.74, -0.5, 0.0], &[0.0, 0.7, 0.0, 0.03, 1.82, 0.84]]),
+                grid(
+                    6,
+                    60.0,
+                    &[
+                        &[0.0, 0.0, 0.78, 1.74, -0.5, 0.0],
+                        &[0.0, 0.7, 0.0, 0.03, 1.82, 0.84],
+                    ],
+                ),
                 vec![(15.0, 2.0), (25.0, 4.0), (25.0, 4.0), (35.0, 2.0)],
                 vec![(25.0, 4.0), (35.0, 2.0)],
             ),
             (
-                grid(3, 30.0, &[&[1.45, 1.65, 2.01], &[0.0, 2.01, -0.5], &[1.0, 0.26, 2.31]]),
+                grid(
+                    3,
+                    30.0,
+                    &[&[1.45, 1.65, 2.01], &[0.0, 2.01, -0.5], &[1.0, 0.26, 2.31]],
+                ),
                 vec![(15.0, 2.0)],
                 vec![(15.0, 2.0)],
             ),
@@ -767,8 +925,20 @@ mod tests {
                         &[0.77, 1.08, 1.14, 0.29, 0.42, 0.66, 0.27],
                     ],
                 ),
-                vec![(45.0, 4.0), (45.0, 6.0), (45.0, 6.0), (5.0, 4.0), (5.0, 2.0)],
-                vec![(45.0, 4.0), (45.0, 6.0), (45.0, 6.0), (5.0, 4.0), (5.0, 2.0)],
+                vec![
+                    (45.0, 4.0),
+                    (45.0, 6.0),
+                    (45.0, 6.0),
+                    (5.0, 4.0),
+                    (5.0, 2.0),
+                ],
+                vec![
+                    (45.0, 4.0),
+                    (45.0, 6.0),
+                    (45.0, 6.0),
+                    (5.0, 4.0),
+                    (5.0, 2.0),
+                ],
             ),
         ];
         for (i, (h, mc, dm)) in cases.iter().enumerate() {
@@ -792,14 +962,18 @@ mod tests {
     /// `small_grid` of section 5: five parent masses, four daughter masses each.
     fn small_grid() -> Vec<Point> {
         let exp0 = [
-            0.26, 0.32, 0.38, 0.44, 0.51, 0.57, 0.63, 0.69, 0.76, 0.82, 0.88, 0.94, 1.01, 1.07, 1.13, 1.19, 1.26, 1.32,
-            1.38, 1.44,
+            0.26, 0.32, 0.38, 0.44, 0.51, 0.57, 0.63, 0.69, 0.76, 0.82, 0.88, 0.94, 1.01, 1.07,
+            1.13, 1.19, 1.26, 1.32, 1.38, 1.44,
         ];
         (0..20)
             .map(|i| {
                 let mp = (10 + 5 * (i / 4)) as f64;
                 let r = exp0[i];
-                point(mp, mp - 2.0 - 2.0 * (i % 4) as f64, [r, 1.4 * r, 0.7 * r, 1.1 * r])
+                point(
+                    mp,
+                    mp - 2.0 - 2.0 * (i % 4) as f64,
+                    [r, 1.4 * r, 0.7 * r, 1.1 * r],
+                )
             })
             .collect()
     }
@@ -808,9 +982,21 @@ mod tests {
     fn planes_spec_section_5() {
         let points = small_grid();
         let plane = Plane::new(&points);
-        assert_eq!([plane.max_mp, plane.min_mc, plane.max_mc, plane.min_dm, plane.max_dm], [30.0, 2.0, 28.0, 2.0, 8.0]);
+        assert_eq!(
+            [
+                plane.max_mp,
+                plane.min_mc,
+                plane.max_mc,
+                plane.min_dm,
+                plane.max_dm
+            ],
+            [30.0, 2.0, 28.0, 2.0, 8.0]
+        );
         let h = plane.hist(Kind::Exp, false);
-        assert_eq!((h.x.n, h.x.min, h.x.max, h.y.n, h.y.min, h.y.max), (32, 0.0, 31.0, 29, 3.0, 29.0));
+        assert_eq!(
+            (h.x.n, h.x.min, h.x.max, h.y.n, h.y.min, h.y.max),
+            (32, 0.0, 31.0, 29, 3.0, 29.0)
+        );
         assert_eq!(h.c.iter().flatten().filter(|v| **v != 0.0).count(), 347);
         let h = plane.hist(Kind::Exp, true);
         assert_eq!((h.y.n, h.y.min, h.y.max), (7, 3.0, 9.0));
@@ -818,29 +1004,65 @@ mod tests {
         assert!((h.c[10][5] - 0.437045).abs() < 1e-6 && (h.c[30][0] - 1.275634).abs() < 1e-6);
         let near = |got: Vec<(f64, f64)>, want: &[(f64, f64)]| {
             got.len() == want.len()
-                && got.iter().zip(want).all(|(a, b)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9)
+                && got
+                    .iter()
+                    .zip(want)
+                    .all(|(a, b)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9)
         };
-        let dm_exp =
-            [(20.828125, 7.714285714286), (21.796875, 6.857142857143), (21.796875, 6.0), (22.765625, 5.142857142857)];
-        let dm_exp = [&dm_exp[..], &[(22.765625, 4.285714285714), (23.734375, 3.428571428571)]].concat();
+        let dm_exp = [
+            (20.828125, 7.714285714286),
+            (21.796875, 6.857142857143),
+            (21.796875, 6.0),
+            (22.765625, 5.142857142857),
+        ];
+        let dm_exp = [
+            &dm_exp[..],
+            &[(22.765625, 4.285714285714), (23.734375, 3.428571428571)],
+        ]
+        .concat();
         assert!(near(plane.contour(Kind::Exp, true), &dm_exp));
-        let dm_obs =
-            [(18.890625, 7.714285714286), (19.859375, 6.857142857143), (19.859375, 6.0), (20.828125, 5.142857142857)];
-        let dm_obs = [&dm_obs[..], &[(21.796875, 4.285714285714), (21.796875, 3.428571428571)]].concat();
+        let dm_obs = [
+            (18.890625, 7.714285714286),
+            (19.859375, 6.857142857143),
+            (19.859375, 6.0),
+            (20.828125, 5.142857142857),
+        ];
+        let dm_obs = [
+            &dm_obs[..],
+            &[(21.796875, 4.285714285714), (21.796875, 3.428571428571)],
+        ]
+        .concat();
         assert!(near(plane.contour(Kind::Obs, true), &dm_obs));
         let mc = plane.contour(Kind::Exp, false);
         assert_eq!(mc.len(), 42);
-        assert!(near(mc[..2].to_vec(), &[(10.171875, 3.448275862069), (10.171875, 4.344827586207)]));
-        assert!(near(mc[40..].to_vec(), &[(20.828125, 4.344827586207), (20.828125, 3.448275862069)]));
+        assert!(near(
+            mc[..2].to_vec(),
+            &[(10.171875, 3.448275862069), (10.171875, 4.344827586207)]
+        ));
+        assert!(near(
+            mc[40..].to_vec(),
+            &[(20.828125, 4.344827586207), (20.828125, 3.448275862069)]
+        ));
 
         // one point (no triangles): an empty plane; no points: every extreme -1
         let one = [point(12.0, 9.0, [0.5; 4])];
         let plane = Plane::new(&one);
         let h = plane.hist(Kind::Exp, false);
         assert_eq!((h.x.n, h.y.n, h.y.min, h.y.max), (14, 4, 10.0, 10.0));
-        assert!(h.c.iter().flatten().all(|v| *v == 0.0) && plane.contour(Kind::Exp, true).is_empty());
+        assert!(
+            h.c.iter().flatten().all(|v| *v == 0.0) && plane.contour(Kind::Exp, true).is_empty()
+        );
         let none = Plane::new(&[]);
-        assert_eq!([none.max_mp, none.min_mc, none.max_mc, none.min_dm, none.max_dm], [-1.0; 5]);
+        assert_eq!(
+            [
+                none.max_mp,
+                none.min_mc,
+                none.max_mc,
+                none.min_dm,
+                none.max_dm
+            ],
+            [-1.0; 5]
+        );
     }
 
     #[test]
@@ -852,11 +1074,18 @@ mod tests {
                 let m2 = m1 - dm;
                 if m2 >= 20 {
                     let r = 0.25 + ((m1 - 100) as f64 / 160.0) * 1.4;
-                    pts.push(point(m1 as f64, m2 as f64, [r, 1.3 * r, 0.75 * r, 1.05 * r]));
+                    pts.push(point(
+                        m1 as f64,
+                        m2 as f64,
+                        [r, 1.3 * r, 0.75 * r, 1.05 * r],
+                    ));
                 }
             }
         }
-        let limits = Limits { name: "test_plane".into(), points: pts };
+        let limits = Limits {
+            name: "test_plane".into(),
+            points: pts,
+        };
         let opts = LimitsOptions {
             palette: Some("ylgnbu_r".into()),
             n_levels: Some(12),
@@ -867,10 +1096,20 @@ mod tests {
         assert_eq!(figs.len(), 2);
         let mc_canvas = &figs[0].pages[0];
         let svg = mc_canvas.svg();
-        assert!(svg.contains("data:image/png;base64,"), "expected auto-rasterized heatmap in dense limits plane");
+        assert!(
+            svg.contains("data:image/png;base64,"),
+            "expected auto-rasterized heatmap in dense limits plane"
+        );
         let pdf = mc_canvas.to_pdf().unwrap();
-        assert!(pdf.windows(15).any(|w| w == b"/Subtype /Image"), "PDF should embed ImageXObject for dense limits plane");
-        assert!(pdf.len() < 120_000, "rasterized dense limits PDF should stay compact, got {} bytes", pdf.len());
+        assert!(
+            pdf.windows(15).any(|w| w == b"/Subtype /Image"),
+            "PDF should embed ImageXObject for dense limits plane"
+        );
+        assert!(
+            pdf.len() < 120_000,
+            "rasterized dense limits PDF should stay compact, got {} bytes",
+            pdf.len()
+        );
 
         // Verify resvg actually renders coloured heatmap pixels in the PNG output
         let png = mc_canvas.to_png(100.0).unwrap();
@@ -883,12 +1122,20 @@ mod tests {
                 p.alpha() == 255 && ((r - g).abs() > 15 || (g - b).abs() > 15 || (r - b).abs() > 15)
             })
             .count();
-        assert!(non_gray_pixels > 4000, "expected coloured raster heatmap pixels in limits PNG, got {non_gray_pixels}");
+        assert!(
+            non_gray_pixels > 4000,
+            "expected coloured raster heatmap pixels in limits PNG, got {non_gray_pixels}"
+        );
 
         // Also verify vector mode works cleanly with horizontal RLE
-        let vec_opts = LimitsOptions { rasterize: RasterMode::Never, ..opts };
+        let vec_opts = LimitsOptions {
+            rasterize: RasterMode::Never,
+            ..opts
+        };
         let vec_figs = draw(&Ku::new(), &limits, &vec_opts).unwrap();
-        assert!(!vec_figs[0].pages[0].svg().contains("data:image/png;base64,"));
+        assert!(!vec_figs[0].pages[0]
+            .svg()
+            .contains("data:image/png;base64,"));
     }
 
     #[test]
@@ -902,13 +1149,20 @@ mod tests {
                 pts.push(point(m1, m2, [exp0, 1.3 * exp0, 0.75 * exp0, obs]));
             }
         }
-        let limits = Limits { name: "frac_obs".into(), points: pts };
+        let limits = Limits {
+            name: "frac_obs".into(),
+            points: pts,
+        };
         let figs = draw(&Ku::new(), &limits, &LimitsOptions::default()).unwrap();
         assert_eq!(figs.len(), 2);
         for fig in &figs {
             let svg = fig.pages[0].svg();
             assert!(!svg.contains("NaN"));
-            assert!(svg.contains(">observed<"), "expected observed legend entry in {}", fig.name.display());
+            assert!(
+                svg.contains(">observed<"),
+                "expected observed legend entry in {}",
+                fig.name.display()
+            );
             assert!(svg.contains("expected"));
         }
 
@@ -921,13 +1175,24 @@ mod tests {
                 p
             })
             .collect();
-        let figs_no_obs = draw(&Ku::new(), &Limits { name: "no_obs".into(), points: no_obs_pts }, &LimitsOptions::default()).unwrap();
+        let figs_no_obs = draw(
+            &Ku::new(),
+            &Limits {
+                name: "no_obs".into(),
+                points: no_obs_pts,
+            },
+            &LimitsOptions::default(),
+        )
+        .unwrap();
         assert!(!figs_no_obs[0].pages[0].svg().contains(">observed<"));
     }
 
     #[test]
     fn generic_preset_and_themes_customize_limits_while_ku_stays_unchanged() {
-        let limits = Limits { name: "themed_limits".into(), points: small_grid() };
+        let limits = Limits {
+            name: "themed_limits".into(),
+            points: small_grid(),
+        };
         let ku_figs = draw(&Ku::new(), &limits, &LimitsOptions::default()).unwrap();
         let ku_svg = ku_figs[0].pages[0].svg();
         assert!(ku_svg.contains(">CMS<"));
@@ -942,7 +1207,10 @@ mod tests {
         let atlas_svg = atlas_figs[0].pages[0].svg();
         assert!(!atlas_svg.contains("NaN") && !atlas_svg.contains("inf"));
         assert!(atlas_svg.contains(">ATLAS<") && atlas_svg.contains("140 fb"));
-        assert!(atlas_figs[0].pages[0].to_png(100.0).unwrap().starts_with(b"\x89PNG"));
+        assert!(atlas_figs[0].pages[0]
+            .to_png(100.0)
+            .unwrap()
+            .starts_with(b"\x89PNG"));
 
         let lhcb_opts = LimitsOptions {
             experiment: Some(Experiment::Lhcb),

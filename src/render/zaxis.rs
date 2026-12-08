@@ -11,7 +11,9 @@ use super::canvas::{Canvas, Color, Stroke};
 use super::latex::{Latex, Pad};
 
 /// kViridis's anchor positions and colours (0..255 per component).
-pub const VIRIDIS_STOPS: [f64; 9] = [0.0000, 0.1250, 0.2500, 0.3750, 0.5000, 0.6250, 0.7500, 0.8750, 1.0000];
+pub const VIRIDIS_STOPS: [f64; 9] = [
+    0.0000, 0.1250, 0.2500, 0.3750, 0.5000, 0.6250, 0.7500, 0.8750, 1.0000,
+];
 pub const VIRIDIS_RED: [f64; 9] = [26.0, 51.0, 43.0, 33.0, 28.0, 35.0, 74.0, 144.0, 246.0];
 pub const VIRIDIS_GREEN: [f64; 9] = [9.0, 24.0, 55.0, 87.0, 118.0, 150.0, 180.0, 200.0, 222.0];
 pub const VIRIDIS_BLUE: [f64; 9] = [30.0, 96.0, 112.0, 114.0, 112.0, 101.0, 72.0, 35.0, 0.0];
@@ -19,8 +21,17 @@ pub const VIRIDIS_BLUE: [f64; 9] = [30.0, 96.0, 112.0, 114.0, 112.0, 101.0, 72.0
 /// A palette of `ncolors` colours through the anchors (`stops` in 0..1, components in 0..1). Anchor k sits at colour
 /// slot `floor(ncolors x stops[k])`; each slot takes the straight-line mix of the anchors on either side of it, so a
 /// stretch runs from its first anchor (included) towards the next (not included).
-pub fn gradient(stops: &[f64], red: &[f64], green: &[f64], blue: &[f64], ncolors: usize) -> Vec<Color> {
-    let slot: Vec<usize> = stops.iter().map(|s| (ncolors as f64 * s).floor() as usize).collect();
+pub fn gradient(
+    stops: &[f64],
+    red: &[f64],
+    green: &[f64],
+    blue: &[f64],
+    ncolors: usize,
+) -> Vec<Color> {
+    let slot: Vec<usize> = stops
+        .iter()
+        .map(|s| (ncolors as f64 * s).floor() as usize)
+        .collect();
     let (start, end) = (slot[0], slot[slot.len() - 1]);
     (start..end)
         .map(|i| {
@@ -36,7 +47,13 @@ pub fn gradient(stops: &[f64], red: &[f64], green: &[f64], blue: &[f64], ncolors
 /// The kViridis palette, 255 colours.
 pub fn viridis() -> Vec<Color> {
     let unit = |c: [f64; 9]| c.map(|v| v / 255.0);
-    gradient(&VIRIDIS_STOPS, &unit(VIRIDIS_RED), &unit(VIRIDIS_GREEN), &unit(VIRIDIS_BLUE), 255)
+    gradient(
+        &VIRIDIS_STOPS,
+        &unit(VIRIDIS_RED),
+        &unit(VIRIDIS_GREEN),
+        &unit(VIRIDIS_BLUE),
+        255,
+    )
 }
 
 /// The palette index of level `level` of `ndivz` in a palette of `ncolors`: the levels sit evenly over the palette,
@@ -69,7 +86,13 @@ pub fn scale(hmin: f64, hmax: f64, log: bool) -> Option<(f64, f64)> {
 }
 
 /// The bar's boxes: `ndivz` equal boxes from `bottom` up to `top` between `x1` and `x2`, each in its level's colour.
-pub fn paint_boxes(c: &mut Canvas, (x1, x2): (f64, f64), (bottom, top): (f64, f64), colors: &[Color], ndivz: i32) {
+pub fn paint_boxes(
+    c: &mut Canvas,
+    (x1, x2): (f64, f64),
+    (bottom, top): (f64, f64),
+    colors: &[Color],
+    ndivz: i32,
+) {
     let step = (bottom - top) / ndivz as f64;
     for l in 0..ndivz {
         let colour = colors[level_index(l, ndivz, colors.len())];
@@ -148,7 +171,11 @@ fn format_discrete_level(v: f64) -> String {
     let raw = axis::format_g(v.abs(), 5);
     let body = if let Some((mant, exp_s)) = raw.split_once('e') {
         let exp: i32 = exp_s.parse().unwrap_or(0);
-        let exp_str = if exp < 0 { format!("#minus{}", -exp) } else { exp.to_string() };
+        let exp_str = if exp < 0 {
+            format!("#minus{}", -exp)
+        } else {
+            exp.to_string()
+        };
         if mant == "1" {
             format!("10^{{{exp_str}}}")
         } else {
@@ -166,7 +193,11 @@ fn format_discrete_level(v: f64) -> String {
 
 /// Colour of discrete band `band` in `0..n_bands`, matching `crate::plots::cmap::color_index_for`.
 fn discrete_band_color(band: usize, n_bands: usize, colors: &[Color]) -> Color {
-    let frac = if n_bands > 1 { band as f64 / (n_bands - 1) as f64 } else { 0.0 };
+    let frac = if n_bands > 1 {
+        band as f64 / (n_bands - 1) as f64
+    } else {
+        0.0
+    };
     let idx = ((frac * (colors.len() - 1) as f64).round() as usize).min(colors.len() - 1);
     colors[idx]
 }
@@ -213,19 +244,40 @@ impl PaletteAxis<'_> {
 
     /// Draw the colour bar with [`PaletteOptions`] (optional reversed direction and tick orientation).
     pub fn draw_with_options(&self, c: &mut Canvas, pad: &Pad, opts: PaletteOptions) {
-        let Some((lo, hi)) = scale(self.hmin, self.hmax, self.log) else { return };
+        let Some((lo, hi)) = scale(self.hmin, self.hmax, self.log) else {
+            return;
+        };
         if self.colors.is_empty() || self.ndivz < 1 {
             return;
         }
         if opts.reversed {
-            paint_boxes_reversed(c, (self.x1, self.x2), (self.bottom, self.top), self.colors, self.ndivz);
+            paint_boxes_reversed(
+                c,
+                (self.x1, self.x2),
+                (self.bottom, self.top),
+                self.colors,
+                self.ndivz,
+            );
         } else {
-            paint_boxes(c, (self.x1, self.x2), (self.bottom, self.top), self.colors, self.ndivz);
+            paint_boxes(
+                c,
+                (self.x1, self.x2),
+                (self.bottom, self.top),
+                self.colors,
+                self.ndivz,
+            );
         }
         let (w, h) = self.canvas;
-        let raw_divisions =
-            if self.log { axis::log(lo, hi, 10, (self.bottom - self.top) / h) } else { axis::linear(lo, hi, 510) };
-        let divisions = if opts.reversed { reverse_divisions(raw_divisions) } else { raw_divisions };
+        let raw_divisions = if self.log {
+            axis::log(lo, hi, 10, (self.bottom - self.top) / h)
+        } else {
+            axis::linear(lo, hi, 510)
+        };
+        let divisions = if opts.reversed {
+            reverse_divisions(raw_divisions)
+        } else {
+            raw_divisions
+        };
         let line = Stroke::solid(Color::BLACK, c.line_unit());
         VerticalAxis {
             x: self.x2,
@@ -241,7 +293,13 @@ impl PaletteAxis<'_> {
             font: self.font,
             grid_to: None,
         }
-        .draw_with_options(c, pad, &line, &line, AxisOptions::default().tick_dir(opts.tick_dir));
+        .draw_with_options(
+            c,
+            pad,
+            &line,
+            &line,
+            AxisOptions::default().tick_dir(opts.tick_dir),
+        );
         if !self.log && divisions.exponent != 0 {
             let exp_txt = axis::exponent_text(divisions.exponent);
             let exp_size = self.label_size * 0.92;
@@ -252,12 +310,29 @@ impl PaletteAxis<'_> {
                 (0.010 * h).max(8.0)
             };
             let exp_y = (self.top - clear).max(exp_size * pad.height + 2.0);
-            Latex::new(&exp_txt, pixel(self.x1), pixel(exp_y), exp_size, self.font, 11).draw(c, pad);
+            Latex::new(
+                &exp_txt,
+                pixel(self.x1),
+                pixel(exp_y),
+                exp_size,
+                self.font,
+                11,
+            )
+            .draw(c, pad);
         }
         if !self.title.is_empty() {
             let x = self.x2 + 1.6 * self.title_size * self.title_offset * w;
             let y = 0.5 * (self.bottom + self.top);
-            Latex::new(self.title, pixel(x), pixel(y), self.title_size, self.font, 22).angle(90.0).draw(c, pad);
+            Latex::new(
+                self.title,
+                pixel(x),
+                pixel(y),
+                self.title_size,
+                self.font,
+                22,
+            )
+            .angle(90.0)
+            .draw(c, pad);
         }
     }
 
@@ -265,7 +340,13 @@ impl PaletteAxis<'_> {
     /// defining `N - 1` equal-height colour bands), placing crisp major ticks and formatted numeric
     /// boundary labels at the exact band edges (honouring `opts.reversed` so `levels[0]` sits at
     /// the top and `levels[N - 1]` at the bottom when reversed).
-    pub fn draw_discrete_levels(&self, c: &mut Canvas, pad: &Pad, levels: &[f64], opts: PaletteOptions) {
+    pub fn draw_discrete_levels(
+        &self,
+        c: &mut Canvas,
+        pad: &Pad,
+        levels: &[f64],
+        opts: PaletteOptions,
+    ) {
         if self.colors.is_empty() {
             return;
         }
@@ -287,7 +368,10 @@ impl PaletteAxis<'_> {
         }
 
         let ticks: Vec<axis::Tick> = (0..=n_bands)
-            .map(|i| axis::Tick { at: i as f64 / n_bands as f64, rank: 0 })
+            .map(|i| axis::Tick {
+                at: i as f64 / n_bands as f64,
+                rank: 0,
+            })
             .collect();
         let band_h = (self.bottom - self.top).abs() / n_bands as f64;
         let min_gap = (self.label_size * pad.height * 1.05).max(10.0);
@@ -299,9 +383,8 @@ impl PaletteAxis<'_> {
         .max(1);
         let mut labels = Vec::with_capacity(levels.len());
         for (i, &val) in levels.iter().enumerate() {
-            let keep = i == 0
-                || i == n_bands
-                || (i % stride == 0 && (n_bands - i) >= stride.div_ceil(2));
+            let keep =
+                i == 0 || i == n_bands || (i % stride == 0 && (n_bands - i) >= stride.div_ceil(2));
             if keep {
                 labels.push(axis::Label {
                     at: i as f64 / n_bands as f64,
@@ -316,7 +399,11 @@ impl PaletteAxis<'_> {
             low: levels[0],
             high: levels[n_bands],
         };
-        let divisions = if opts.reversed { reverse_divisions(raw_divisions) } else { raw_divisions };
+        let divisions = if opts.reversed {
+            reverse_divisions(raw_divisions)
+        } else {
+            raw_divisions
+        };
 
         let line = Stroke::solid(Color::BLACK, c.line_unit());
         VerticalAxis {
@@ -333,13 +420,28 @@ impl PaletteAxis<'_> {
             font: self.font,
             grid_to: None,
         }
-        .draw_with_options(c, pad, &line, &line, AxisOptions::default().tick_dir(opts.tick_dir));
+        .draw_with_options(
+            c,
+            pad,
+            &line,
+            &line,
+            AxisOptions::default().tick_dir(opts.tick_dir),
+        );
 
         let (w, _) = self.canvas;
         if !self.title.is_empty() {
             let x = self.x2 + 1.6 * self.title_size * self.title_offset * w;
             let y = 0.5 * (self.bottom + self.top);
-            Latex::new(self.title, pixel(x), pixel(y), self.title_size, self.font, 22).angle(90.0).draw(c, pad);
+            Latex::new(
+                self.title,
+                pixel(x),
+                pixel(y),
+                self.title_size,
+                self.font,
+                22,
+            )
+            .angle(90.0)
+            .draw(c, pad);
         }
     }
 }
@@ -353,9 +455,21 @@ mod tests {
         // reference kViridis samples: the first and the last palette box of 20
         let v = viridis();
         assert_eq!(v.len(), 255);
-        let near = |c: Color, r: f64, g: f64, b: f64| (c.0 - r).abs() < 1e-5 && (c.1 - g).abs() < 1e-5 && (c.2 - b).abs() < 1e-5;
-        assert!(near(v[level_index(0, 20, 255)], 0.139911, 0.0580645, 0.217837));
-        assert!(near(v[level_index(19, 20, 255)], 0.952206, 0.867892, 0.00428922));
+        let near = |c: Color, r: f64, g: f64, b: f64| {
+            (c.0 - r).abs() < 1e-5 && (c.1 - g).abs() < 1e-5 && (c.2 - b).abs() < 1e-5
+        };
+        assert!(near(
+            v[level_index(0, 20, 255)],
+            0.139911,
+            0.0580645,
+            0.217837
+        ));
+        assert!(near(
+            v[level_index(19, 20, 255)],
+            0.952206,
+            0.867892,
+            0.00428922
+        ));
         let levels: Vec<usize> = (0..20).map(|l| level_index(l, 20, 255)).collect();
         assert_eq!(levels[..4], [12, 25, 38, 50]);
         assert_eq!(levels[19], 254);
@@ -371,7 +485,10 @@ mod tests {
     fn linear_palette_renders_exponent() {
         let colors = viridis();
         let mut c = Canvas::new(900.0, 700.0, 566.9 / 900.0);
-        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let pad = Pad {
+            height: 700.0,
+            ttf_height: 700.0,
+        };
         PaletteAxis {
             x1: 780.0,
             x2: 808.0,
@@ -393,7 +510,10 @@ mod tests {
         }
         .draw(&mut c, &pad);
         let svg = c.svg();
-        assert!(svg.contains(">×<") && svg.contains(">10<") && svg.contains(">3<"), "missing ×10^3 in {svg}");
+        assert!(
+            svg.contains(">×<") && svg.contains(">10<") && svg.contains(">3<"),
+            "missing ×10^3 in {svg}"
+        );
 
         // Negative exponent (small values)
         let mut c_neg = Canvas::new(900.0, 700.0, 566.9 / 900.0);
@@ -418,13 +538,22 @@ mod tests {
         }
         .draw(&mut c_neg, &pad);
         let svg_neg = c_neg.svg();
-        assert!(svg_neg.contains(">×<") && svg_neg.contains(">10<") && svg_neg.contains(">−<") && svg_neg.contains(">3<"), "{svg_neg}");
+        assert!(
+            svg_neg.contains(">×<")
+                && svg_neg.contains(">10<")
+                && svg_neg.contains(">−<")
+                && svg_neg.contains(">3<"),
+            "{svg_neg}"
+        );
     }
 
     #[test]
     fn reversed_palette_axis_flips_boxes_and_ticks() {
         let colors: Vec<Color> = viridis().into_iter().rev().collect();
-        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let pad = Pad {
+            height: 700.0,
+            ttf_height: 700.0,
+        };
         let pal = PaletteAxis {
             x1: 780.0,
             x2: 808.0,
@@ -459,23 +588,42 @@ mod tests {
         let svg_rev = c_rev.svg();
 
         let text_y = |svg: &str, needle: &str| -> f64 {
-            let ln = svg.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("missing {needle}"));
-            ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap()
+            let ln = svg
+                .lines()
+                .find(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle}"));
+            ln.split("y=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
         };
         // Normal: 1 is below 10 (larger y); Reversed: 1 is above 10 (smaller y)
         assert!(text_y(&svg_std, ">1</text>") > text_y(&svg_std, ">10</text>"));
         assert!(text_y(&svg_rev, ">1</text>") < text_y(&svg_rev, ">10</text>"));
 
         // First painted rect in reversed mode sits at y=top (80.0) with level 0's colour
-        let first_rect = svg_rev.lines().find(|l| l.contains("<rect ") && l.contains("x=\"780.0000\"")).unwrap();
-        assert!(first_rect.contains("y=\"80.0000\""), "expected level-0 box at top y=80: {first_rect}");
+        let first_rect = svg_rev
+            .lines()
+            .find(|l| l.contains("<rect ") && l.contains("x=\"780.0000\""))
+            .unwrap();
+        assert!(
+            first_rect.contains("y=\"80.0000\""),
+            "expected level-0 box at top y=80: {first_rect}"
+        );
     }
 
     #[test]
     fn discrete_levels_places_exact_boundary_ticks_normal_and_reversed() {
         let levels = [0.5, 0.75, 1.0, 1.5, 2.0, 10.0];
         let colors = crate::plots::cmap::quantize_colors(&viridis(), 5);
-        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let pad = Pad {
+            height: 700.0,
+            ttf_height: 700.0,
+        };
         let bottom = 580.0;
         let top = 80.0;
         let pal = PaletteAxis {
@@ -500,8 +648,18 @@ mod tests {
 
         let text_y = |svg: &str, txt: &str| -> f64 {
             let needle = format!(">{txt}</text>");
-            let ln = svg.lines().find(|l| l.contains(&needle)).unwrap_or_else(|| panic!("missing {needle} in {svg}"));
-            ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap()
+            let ln = svg
+                .lines()
+                .find(|l| l.contains(&needle))
+                .unwrap_or_else(|| panic!("missing {needle} in {svg}"));
+            ln.split("y=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
         };
 
         // Normal orientation: 0.5 at bottom (580), 0.75 at 480, 1 at 380, 1.5 at 280, 2 at 180, 10 at top (80).
@@ -511,31 +669,59 @@ mod tests {
         let expected_labels = ["0.5", "0.75", "1", "1.5", "2", "10"];
         // VerticalAxis draws middle-aligned (align=12) text shifted by ~+0.5*ascent from tick y;
         // consecutive boundary labels must be spaced by exact band height (100px)!
-        let ys_norm: Vec<f64> = expected_labels.iter().map(|lbl| text_y(&svg_norm, lbl)).collect();
+        let ys_norm: Vec<f64> = expected_labels
+            .iter()
+            .map(|lbl| text_y(&svg_norm, lbl))
+            .collect();
         for w in ys_norm.windows(2) {
             assert!(
                 ((w[0] - w[1]) - 100.0).abs() <= 2.0,
                 "normal discrete boundary spacing should be 100px: {ys_norm:?}"
             );
         }
-        assert!(!svg_norm.contains(">4</text>") && !svg_norm.contains(">6</text>"), "no spurious linear ticks");
+        assert!(
+            !svg_norm.contains(">4</text>") && !svg_norm.contains(">6</text>"),
+            "no spurious linear ticks"
+        );
 
         // Reversed orientation: 0.5 at top (80), 0.75 at 180, 1 at 280, 1.5 at 380, 2 at 480, 10 at bottom (580).
         let mut c_rev = Canvas::new(900.0, 700.0, 566.9 / 900.0);
-        pal.draw_discrete_levels(&mut c_rev, &pad, &levels, PaletteOptions::new().reversed(true));
+        pal.draw_discrete_levels(
+            &mut c_rev,
+            &pad,
+            &levels,
+            PaletteOptions::new().reversed(true),
+        );
         let svg_rev = c_rev.svg();
-        let ys_rev: Vec<f64> = expected_labels.iter().map(|lbl| text_y(&svg_rev, lbl)).collect();
+        let ys_rev: Vec<f64> = expected_labels
+            .iter()
+            .map(|lbl| text_y(&svg_rev, lbl))
+            .collect();
         for w in ys_rev.windows(2) {
             assert!(
                 ((w[1] - w[0]) - 100.0).abs() <= 2.0,
                 "reversed discrete boundary spacing should be 100px downward: {ys_rev:?}"
             );
         }
-        assert!(ys_rev[0] < ys_rev[5], "0.5 must be above 10 when reversed: {ys_rev:?}");
+        assert!(
+            ys_rev[0] < ys_rev[5],
+            "0.5 must be above 10 when reversed: {ys_rev:?}"
+        );
         // Verify 5 discrete colour rects painted from top=80 with height=100 each
-        let rects: Vec<&str> = svg_rev.lines().filter(|l| l.contains("<rect ") && l.contains("x=\"780.0000\"")).collect();
+        let rects: Vec<&str> = svg_rev
+            .lines()
+            .filter(|l| l.contains("<rect ") && l.contains("x=\"780.0000\""))
+            .collect();
         assert_eq!(rects.len(), 5, "expected 5 discrete colour bands");
-        assert!(rects[0].contains("y=\"80.0000\"") && rects[0].contains("height=\"100.0000\""), "{}", rects[0]);
-        assert!(rects[4].contains("y=\"480.0000\"") && rects[4].contains("height=\"100.0000\""), "{}", rects[4]);
+        assert!(
+            rects[0].contains("y=\"80.0000\"") && rects[0].contains("height=\"100.0000\""),
+            "{}",
+            rects[0]
+        );
+        assert!(
+            rects[4].contains("y=\"480.0000\"") && rects[4].contains("height=\"100.0000\""),
+            "{}",
+            rects[4]
+        );
     }
 }

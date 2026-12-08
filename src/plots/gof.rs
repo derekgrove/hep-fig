@@ -13,8 +13,9 @@ use crate::render::{Canvas, Color, Stroke};
 use crate::stats::ln_gamma;
 
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_meta_header, draw_ref_lines, json_f64_vec, json_opt_f64_vec,
-    place_legend, redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
+    draw_annotations, draw_axes_with_grid, draw_meta_header, draw_ref_lines, json_f64_vec,
+    json_opt_f64_vec, place_legend, redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle,
+    Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r#"{
@@ -54,13 +55,21 @@ pub struct GofSpec {
 impl GofSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-        let observed = v.get("observed").and_then(Value::as_f64).ok_or("missing numeric \"observed\"")?;
+        let observed = v
+            .get("observed")
+            .and_then(Value::as_f64)
+            .ok_or("missing numeric \"observed\"")?;
         let explicit_p = v.get("p_value").and_then(Value::as_f64);
         let ndof = v.get("ndof").and_then(Value::as_f64).filter(|&d| d > 0.0);
-        let stat_label = v.get("stat_label").and_then(Value::as_str).unwrap_or("t_{obs}").to_string();
+        let stat_label = v
+            .get("stat_label")
+            .and_then(Value::as_str)
+            .unwrap_or("t_{obs}")
+            .to_string();
         let meta = Meta::from_json(&v, "Test statistic t", "Toy experiments", false);
 
-        let (edges, counts, computed_p, n_toys) = if let Some(toys) = json_opt_f64_vec(&v, "toys")? {
+        let (edges, counts, computed_p, n_toys) = if let Some(toys) = json_opt_f64_vec(&v, "toys")?
+        {
             if toys.is_empty() {
                 return Err("\"toys\" cannot be empty".into());
             }
@@ -68,7 +77,9 @@ impl GofSpec {
             let tmin = toys.iter().copied().fold(observed, f64::min);
             let tmax = toys.iter().copied().fold(observed, f64::max);
             let span = (tmax - tmin).max(1.0);
-            let (lo, hi) = meta.x_range.unwrap_or(((tmin - 0.06 * span).max(0.0), tmax + 0.10 * span));
+            let (lo, hi) = meta
+                .x_range
+                .unwrap_or(((tmin - 0.06 * span).max(0.0), tmax + 0.10 * span));
             let bw = (hi - lo) / bins as f64;
             let edges: Vec<f64> = (0..=bins).map(|i| lo + i as f64 * bw).collect();
             let mut counts = vec![0.0; bins];
@@ -87,7 +98,9 @@ impl GofSpec {
             let edges = json_f64_vec(&v, "edges")?;
             let counts = json_f64_vec(&v, "counts")?;
             if edges.len() < 2 || counts.len() + 1 != edges.len() {
-                return Err("provide either \"toys\" or matching \"edges\" (N+1) and \"counts\" (N)".into());
+                return Err(
+                    "provide either \"toys\" or matching \"edges\" (N+1) and \"counts\" (N)".into(),
+                );
             }
             let total: f64 = counts.iter().sum();
             let mut tail = 0.0;
@@ -104,8 +117,21 @@ impl GofSpec {
         };
 
         let p_value = explicit_p.unwrap_or(computed_p).clamp(0.0, 1.0);
-        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopRight);
-        Ok(GofSpec { meta, edges, counts, observed, p_value, ndof, stat_label, n_toys, legend_pos })
+        let legend_pos = LegendPos::parse(
+            v.get("legend_pos").and_then(Value::as_str),
+            LegendPos::TopRight,
+        );
+        Ok(GofSpec {
+            meta,
+            edges,
+            counts,
+            observed,
+            p_value,
+            ndof,
+            stat_label,
+            n_toys,
+            legend_pos,
+        })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -137,9 +163,17 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
         let e0 = spec.edges[0];
         let e1 = *spec.edges.last().unwrap();
         let span = (e1 - e0).max(1.0);
-        (e0.min(spec.observed - 0.05 * span), e1.max(spec.observed + 0.08 * span))
+        (
+            e0.min(spec.observed - 0.05 * span),
+            e1.max(spec.observed + 0.08 * span),
+        )
     });
-    let total_area: f64 = spec.counts.iter().enumerate().map(|(i, &n)| n * (spec.edges[i + 1] - spec.edges[i])).sum();
+    let total_area: f64 = spec
+        .counts
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| n * (spec.edges[i + 1] - spec.edges[i]))
+        .sum();
     let max_bin = spec.counts.iter().copied().fold(0.0f64, f64::max);
     let max_chi2 = spec
         .ndof
@@ -152,13 +186,38 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
         .unwrap_or(0.0);
     let theme = spec.meta.theme;
     let ytop_data = max_bin.max(max_chi2).max(1.0);
-    let (ymin, ymax) = spec.meta.y_range.unwrap_or((0.0, ytop_data * if theme.label_loc.is_inside() { 1.45 } else { 1.32 }));
+    let (ymin, ymax) = spec.meta.y_range.unwrap_or((
+        0.0,
+        ytop_data
+            * if theme.label_loc.is_inside() {
+                1.45
+            } else {
+                1.32
+            },
+    ));
 
     let mut f = pad_rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
     f.logy = spec.meta.log_y;
 
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
-    draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
+    draw_axes_with_grid(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.x_title,
+        &spec.meta.y_title,
+        true,
+        theme,
+        spec.meta.grid,
+    );
 
     let blue_fill = Color::hex("#3F90DA").unwrap();
     let blue_line = Color::hex("#1B4F8A").unwrap();
@@ -169,7 +228,14 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
     let mut obstacles = LegendObstacles::default();
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
 
-    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &f,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
 
     // 1. Toy histogram fill (light blue) and tail shading (crimson) for t >= observed
     for (i, &cnt) in spec.counts.iter().enumerate() {
@@ -222,15 +288,35 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
     let arrow_pen = Stroke::solid(obs_col, 3.0 * c.line_unit());
     c.line(ox, arrow_top, ox, arrow_tip - 10.0, &arrow_pen);
     c.fill(
-        &[(ox, arrow_tip), (ox - 8.0, arrow_tip - 15.0), (ox + 8.0, arrow_tip - 15.0)],
+        &[
+            (ox, arrow_tip),
+            (ox - 8.0, arrow_tip - 15.0),
+            (ox + 8.0, arrow_tip - 15.0),
+        ],
         obs_col,
     );
     obstacles.push_segment((ox, arrow_top), (ox, arrow_tip), 1.0);
 
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
@@ -245,7 +331,10 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
             marker_edge: None,
         },
         RichLegendItem {
-            label: format!("{} = {:.2}  (p = {:.3})", spec.stat_label, spec.observed, spec.p_value),
+            label: format!(
+                "{} = {:.2}  (p = {:.3})",
+                spec.stat_label, spec.observed, spec.p_value
+            ),
             fill: Some((tail_col, 0.42)),
             band_lines: None,
             line: Some((obs_col, 2.8, LineStyle::Solid)),
@@ -254,7 +343,11 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
         },
     ];
     if let Some(k) = spec.ndof {
-        let k_str = if (k - k.round()).abs() < 1e-6 { format!("{:.0}", k) } else { format!("{k:.1}") };
+        let k_str = if (k - k.round()).abs() < 1e-6 {
+            format!("{:.0}", k)
+        } else {
+            format!("{k:.1}")
+        };
         items.push(RichLegendItem {
             label: format!("#chi^{{2}} (n_{{dof}} = {k_str})"),
             fill: None,
@@ -264,7 +357,19 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
             marker_edge: None,
         });
     }
-    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.032, 18.0, &obstacles);
+    place_legend(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta,
+        header_bot,
+        spec.legend_pos,
+        &items,
+        0.032,
+        18.0,
+        &obstacles,
+    );
     Ok(c)
 }
 

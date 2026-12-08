@@ -12,9 +12,9 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color};
 
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines, json_f64_vec,
-    json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, LegendObstacles, LegendPos,
-    LineStyle, Meta, RichLegendItem, H, W,
+    draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
+    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color,
+    LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -115,7 +115,10 @@ impl BrazilSpec {
         let n = x.len();
         let check = |name: &str, vec: &Vec<f64>| -> Result<(), String> {
             if vec.len() != n {
-                return Err(format!("\"{name}\" has {} points, expected {n} to match \"x\"", vec.len()));
+                return Err(format!(
+                    "\"{name}\" has {} points, expected {n} to match \"x\"",
+                    vec.len()
+                ));
             }
             Ok(())
         };
@@ -166,17 +169,42 @@ impl BrazilSpec {
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)));
         let theory_color = explicit_theory_color.unwrap_or_else(|| Color::hex("#BD1F01").unwrap());
-        let theory_style = LineStyle::parse(v.get("theory_style").and_then(Value::as_str), LineStyle::Solid);
+        let theory_style = LineStyle::parse(
+            v.get("theory_style").and_then(Value::as_str),
+            LineStyle::Solid,
+        );
         let theory_band_color = v
             .get("theory_band_color")
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)))
-            .unwrap_or_else(|| explicit_theory_color.unwrap_or_else(|| Color::hex("#F49C93").unwrap()));
-        let obs_label = v.get("obs_label").and_then(Value::as_str).unwrap_or("Observed").to_string();
-        let exp_label = v.get("exp_label").and_then(Value::as_str).unwrap_or("Median expected").to_string();
-        let band_1s_label = v.get("band_1s_label").and_then(Value::as_str).unwrap_or("68% expected").to_string();
-        let band_2s_label = v.get("band_2s_label").and_then(Value::as_str).unwrap_or("95% expected").to_string();
-        let theory_label = v.get("theory_label").and_then(Value::as_str).unwrap_or("Theory").to_string();
+            .unwrap_or_else(|| {
+                explicit_theory_color.unwrap_or_else(|| Color::hex("#F49C93").unwrap())
+            });
+        let obs_label = v
+            .get("obs_label")
+            .and_then(Value::as_str)
+            .unwrap_or("Observed")
+            .to_string();
+        let exp_label = v
+            .get("exp_label")
+            .and_then(Value::as_str)
+            .unwrap_or("Median expected")
+            .to_string();
+        let band_1s_label = v
+            .get("band_1s_label")
+            .and_then(Value::as_str)
+            .unwrap_or("68% expected")
+            .to_string();
+        let band_2s_label = v
+            .get("band_2s_label")
+            .and_then(Value::as_str)
+            .unwrap_or("95% expected")
+            .to_string();
+        let theory_label = v
+            .get("theory_label")
+            .and_then(Value::as_str)
+            .unwrap_or("Theory")
+            .to_string();
         let legend_title = v
             .get("legend_title")
             .and_then(Value::as_str)
@@ -196,7 +224,10 @@ impl BrazilSpec {
             .or_else(|| v.get("marker_edge_color"))
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)));
-        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopRight);
+        let legend_pos = LegendPos::parse(
+            v.get("legend_pos").and_then(Value::as_str),
+            LegendPos::TopRight,
+        );
         Ok(BrazilSpec {
             meta,
             x,
@@ -270,7 +301,9 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
         .chain(spec.ref_line.iter())
         .copied()
         .filter(|v| v.is_finite() && (!spec.meta.log_y || *v > 0.0));
-    let (raw_lo, raw_hi) = all_y.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+    let (raw_lo, raw_hi) = all_y.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+        (a.min(v), b.max(v))
+    });
     let (ymin, ymax) = spec.meta.y_range.unwrap_or_else(|| {
         let inside = spec.meta.theme.label_loc.is_inside();
         if spec.meta.log_y {
@@ -296,8 +329,25 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
     f.logy = spec.meta.log_y;
 
     let theme = spec.meta.theme;
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
-    draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
+    draw_axes_with_grid(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.x_title,
+        &spec.meta.y_title,
+        true,
+        theme,
+        spec.meta.grid,
+    );
 
     let pt_xy = |x: f64, y: f64| (f.px(f.ux(x)), f.py(f.uy(y)));
     let band_poly = |lo: &[f64], hi: &[f64]| -> Vec<(f64, f64)> {
@@ -318,7 +368,13 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
             let p_hi1 = pt_xy(xs[i + 1], hi[i + 1]);
             let p_lo0 = pt_xy(xs[i], lo[i]);
             let p_lo1 = pt_xy(xs[i + 1], lo[i + 1]);
-            obstacles.push_rect(p_hi0.0, p_hi0.1.min(p_hi1.1), p_hi1.0, p_lo0.1.max(p_lo1.1), weight);
+            obstacles.push_rect(
+                p_hi0.0,
+                p_hi0.1.min(p_hi1.1),
+                p_hi1.0,
+                p_lo0.1.max(p_lo1.1),
+                weight,
+            );
         }
     };
 
@@ -335,7 +391,14 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
         let s = LineStyle::Dotted.stroke(&c, Color(0.35, 0.35, 0.35), 1.8);
         c.line(f.x0, py, f.x1, py, &s);
     }
-    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &f,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
 
     if let (Some(lo), Some(hi)) = (&th_dn, &th_up) {
         c.fill_alpha(&band_poly(lo, hi), theory_band, 0.45);
@@ -366,24 +429,60 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
             for ((&x, &y), &(px, py)) in xs.iter().zip(ob).zip(&obs_pts) {
                 obstacles.push_point(px, py, 1.0);
                 if spec.meta.clip_markers {
-                    draw_marker_with_edge(&mut c, m, px, py, spec.obs_marker_size, Color::BLACK, spec.obs_marker_edge_color);
-                } else if x >= xmin - eps_x && x <= xmax + eps_x && y >= ymin - eps_y && y <= ymax + eps_y {
+                    draw_marker_with_edge(
+                        &mut c,
+                        m,
+                        px,
+                        py,
+                        spec.obs_marker_size,
+                        Color::BLACK,
+                        spec.obs_marker_edge_color,
+                    );
+                } else if x >= xmin - eps_x
+                    && x <= xmax + eps_x
+                    && y >= ymin - eps_y
+                    && y <= ymax + eps_y
+                {
                     unclipped_obs.push((px, py));
                 }
             }
         }
         obstacles.push_polyline(obs_pts, 1.0);
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
 
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
     if let Some(m) = spec.obs_marker {
         for (px, py) in unclipped_obs {
-            draw_marker_with_edge(&mut c, m, px, py, spec.obs_marker_size, Color::BLACK, spec.obs_marker_edge_color);
+            draw_marker_with_edge(
+                &mut c,
+                m,
+                px,
+                py,
+                spec.obs_marker_size,
+                Color::BLACK,
+                spec.obs_marker_edge_color,
+            );
         }
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
     let mut legend = Vec::new();
@@ -406,7 +505,9 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
                 fill: None,
                 band_lines: None,
                 line: Some((Color::BLACK, 2.5, LineStyle::Solid)),
-                marker: spec.obs_marker.map(|m| (m, spec.obs_marker_size.min(1.0), Color::BLACK)),
+                marker: spec
+                    .obs_marker
+                    .map(|m| (m, spec.obs_marker_size.min(1.0), Color::BLACK)),
                 marker_edge: spec.obs_marker_edge_color,
             });
         }
@@ -441,8 +542,13 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
             });
         }
         if theory.is_some() && !spec.theory_label.is_empty() {
-            let band = if th_dn.is_some() && th_up.is_some() { Some((theory_band, 0.45)) } else { None };
-            let line = (!spec.theory_style.is_none()).then_some((theory_col, 2.5, spec.theory_style));
+            let band = if th_dn.is_some() && th_up.is_some() {
+                Some((theory_band, 0.45))
+            } else {
+                None
+            };
+            let line =
+                (!spec.theory_style.is_none()).then_some((theory_col, 2.5, spec.theory_style));
             legend.push(RichLegendItem {
                 label: spec.theory_label.clone(),
                 fill: band,
@@ -455,7 +561,19 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
     }
     let mut leg_meta = spec.meta.clone();
     leg_meta.legend_entries = None;
-    place_legend(&mut c, &pad, &pad_rect, &f, &leg_meta, header_bot, spec.legend_pos, &legend, 0.033, 14.0, &obstacles);
+    place_legend(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &leg_meta,
+        header_bot,
+        spec.legend_pos,
+        &legend,
+        0.033,
+        14.0,
+        &obstacles,
+    );
     Ok(c)
 }
 
@@ -481,7 +599,9 @@ mod tests {
         }"#;
         let spec = BrazilSpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
-        assert!(!svg.contains("NaN") && svg.contains("Median expected") && svg.contains("Theory (NLO)"));
+        assert!(
+            !svg.contains("NaN") && svg.contains("Median expected") && svg.contains("Theory (NLO)")
+        );
     }
 
     #[test]
@@ -517,7 +637,10 @@ mod tests {
             .and_then(|s| s.split('"').next())
             .and_then(|s| s.parse().ok())
             .unwrap();
-        assert!(x_val < 450.0, "expected auto-legend on left away from rising limit, got x={x_val}");
+        assert!(
+            x_val < 450.0,
+            "expected auto-legend on left away from rising limit, got x={x_val}"
+        );
     }
 
     #[test]
@@ -549,9 +672,19 @@ mod tests {
         let spec = BrazilSpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN"));
-        assert!(svg.contains("#85d1fb") && svg.contains("#ffdf7f") && svg.contains("#0072b2") && svg.contains("#a6cee3"));
+        assert!(
+            svg.contains("#85d1fb")
+                && svg.contains("#ffdf7f")
+                && svg.contains("#0072b2")
+                && svg.contains("#a6cee3")
+        );
         assert!(!svg.contains("#58c458") && !svg.contains("#f7d138"));
-        assert!(svg.contains("95% CL upper limits") && svg.contains("Observed (95% CL)") && svg.contains("Expected limit") && svg.contains("NLO+NLL"));
+        assert!(
+            svg.contains("95% CL upper limits")
+                && svg.contains("Observed (95% CL)")
+                && svg.contains("Expected limit")
+                && svg.contains("NLO+NLL")
+        );
 
         // Explicit `legend_entries` override
         let explicit = r##"{
@@ -564,7 +697,13 @@ mod tests {
                 {"label": "Custom Row B", "fill": "#85D1FB", "fill_alpha": 1.0}
             ]
         }"##;
-        let svg2 = draw(&BrazilSpec::from_json(explicit).unwrap()).unwrap().svg();
-        assert!(svg2.contains("Custom Row A") && svg2.contains("Custom Row B") && !svg2.contains("Median expected"));
+        let svg2 = draw(&BrazilSpec::from_json(explicit).unwrap())
+            .unwrap()
+            .svg();
+        assert!(
+            svg2.contains("Custom Row A")
+                && svg2.contains("Custom Row B")
+                && !svg2.contains("Median expected")
+        );
     }
 }

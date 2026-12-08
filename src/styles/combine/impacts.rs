@@ -80,7 +80,11 @@ struct Setup<'a> {
 
 impl Setup<'_> {
     fn display<'n>(&'n self, name: &'n str) -> &'n str {
-        self.o.translate.iter().find(|(from, _)| from == name).map_or(name, |(_, to)| to.as_str())
+        self.o
+            .translate
+            .iter()
+            .find(|(from, _)| from == name)
+            .map_or(name, |(_, to)| to.as_str())
     }
 }
 
@@ -96,7 +100,12 @@ pub(super) fn draw(file: &impacts::Impacts, o: &ImpactsOptions) -> Result<Vec<Fi
     }
     let poi = o.poi.clone().unwrap_or_else(|| file.pois[0].0.clone());
     let rows = impacts::rows(file, &poi, o.sort)?;
-    let poi_fit = file.pois.iter().find(|(n, _)| *n == poi).map(|(_, f)| *f).unwrap_or_default();
+    let poi_fit = file
+        .pois
+        .iter()
+        .find(|(n, _)| *n == poi)
+        .map(|(_, f)| *f)
+        .unwrap_or_default();
     if o.relative && (poi_fit[2] - poi_fit[1] == 0.0 || poi_fit[1] - poi_fit[0] == 0.0) {
         return Err("relative impacts requested, but the uncertainty on the POI is zero".into());
     }
@@ -105,7 +114,11 @@ pub(super) fn draw(file: &impacts::Impacts, o: &ImpactsOptions) -> Result<Vec<Fi
     let unit = 0.75 / PT_PER_PX;
     let exp = o.experiment.unwrap_or(Experiment::Cms);
     let theme = Theme::for_experiment(exp, None, None, None, None);
-    let font = if o.preset == Preset::Generic || o.experiment == Some(Experiment::Lhcb) { theme.font } else { 42 };
+    let font = if o.preset == Preset::Generic || o.experiment == Some(Experiment::Lhcb) {
+        theme.font
+    } else {
+        42
+    };
     let setup = Setup {
         o,
         poi,
@@ -116,7 +129,11 @@ pub(super) fn draw(file: &impacts::Impacts, o: &ImpactsOptions) -> Result<Vec<Fi
         text: pad.text(),
         font,
         line: Stroke::solid(Color::BLACK, unit),
-        grid: Stroke { color: Color::BLACK, width: unit, dash: Some(vec![1.0 / PT_PER_PX, 2.0 / PT_PER_PX]) },
+        grid: Stroke {
+            color: Color::BLACK,
+            width: unit,
+            dash: Some(vec![1.0 / PT_PER_PX, 2.0 / PT_PER_PX]),
+        },
     };
     let mut kinds_seen: Vec<&str> = Vec::new();
     let mut pages = Vec::new();
@@ -126,9 +143,17 @@ pub(super) fn draw(file: &impacts::Impacts, o: &ImpactsOptions) -> Result<Vec<Fi
                 kinds_seen.push(&r.param.kind);
             }
         }
-        pages.push(page(&setup, page_rows, p * o.per_page.max(1), kinds_seen.len() > 1));
+        pages.push(page(
+            &setup,
+            page_rows,
+            p * o.per_page.max(1),
+            kinds_seen.len() > 1,
+        ));
     }
-    Ok(vec![Figure { name: PathBuf::from("impacts"), pages }])
+    Ok(vec![Figure {
+        name: PathBuf::from("impacts"),
+        pages,
+    }])
 }
 
 /// One page: the rows `rows`, numbered from `first` + 1.
@@ -137,14 +162,41 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     c.set_page(567.0, 466.0);
     let n = rows.len();
     let rows_y = n as f64;
-    let pulls = s.pad.frame(MARGIN_LEFT, 1.0 - SPLIT, MARGIN_BOTTOM, MARGIN_TOP, -PULL_RANGE, PULL_RANGE, 0.0, rows_y);
-    let reach = rows.iter().map(|r| impacts_of(s, r)).fold(0.0f64, |m, (hi, lo)| m.max(hi.abs()).max(lo.abs()));
+    let pulls = s.pad.frame(
+        MARGIN_LEFT,
+        1.0 - SPLIT,
+        MARGIN_BOTTOM,
+        MARGIN_TOP,
+        -PULL_RANGE,
+        PULL_RANGE,
+        0.0,
+        rows_y,
+    );
+    let reach = rows
+        .iter()
+        .map(|r| impacts_of(s, r))
+        .fold(0.0f64, |m, (hi, lo)| m.max(hi.abs()).max(lo.abs()));
     let reach = if reach > 0.0 { 1.1 * reach } else { 1e-6 };
-    let right = s.pad.frame(SPLIT, MARGIN_RIGHT, MARGIN_BOTTOM, MARGIN_TOP, -reach, reach, 0.0, rows_y);
+    let right = s.pad.frame(
+        SPLIT,
+        MARGIN_RIGHT,
+        MARGIN_BOTTOM,
+        MARGIN_TOP,
+        -reach,
+        reach,
+        0.0,
+        rows_y,
+    );
 
     // rows are numbered from the top; slot k (0 at the bottom) is y in [k, k + 1]
     let slot = |i: usize| (n - 1 - i) as f64;
-    let band = |k: f64| if (k as usize).is_multiple_of(2) { colour(18) } else { Color::WHITE };
+    let band = |k: f64| {
+        if (k as usize).is_multiple_of(2) {
+            colour(18)
+        } else {
+            Color::WHITE
+        }
+    };
     for (i, _) in rows.iter().enumerate() {
         let k = slot(i);
         let (top, bottom) = (pulls.py(k + 1.0), pulls.py(k));
@@ -163,18 +215,40 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     let mut pull_points = Vec::new();
     for (i, r) in rows.iter().enumerate() {
         let k = slot(i);
-        let name = format!("#color[{}]{{{}}}", kind_colour(&r.param.kind), s.display(&r.param.name));
+        let name = format!(
+            "#color[{}]{{{}}}",
+            kind_colour(&r.param.kind),
+            s.display(&r.param.name)
+        );
         let y = pulls.py(k + 0.5);
         label(&name, name_x, y, 0.014, s.font, 32).draw(&mut c, &s.text);
         if r.param.constrained() {
-            fits.push(Point { x: r.scaled, y: k + 0.7, exl: r.scaled_lo, exh: r.scaled_hi, eyl: 0.0, eyh: 0.0 });
+            fits.push(Point {
+                x: r.scaled,
+                y: k + 0.7,
+                exl: r.scaled_lo,
+                exh: r.scaled_hi,
+                eyl: 0.0,
+                eyh: 0.0,
+            });
             if r.pull_ok {
-                pull_points.push(Point { x: r.pull, y: k + 0.3, ..Point::default() });
+                pull_points.push(Point {
+                    x: r.pull,
+                    y: k + 0.3,
+                    ..Point::default()
+                });
             }
         } else {
             // the fitted value in place of the pull
             let (x0, x1) = (pulls.px(-PULL_RANGE + 0.001), pulls.px(PULL_RANGE - 0.001));
-            c.root_box(x0, pulls.py(k + 0.995), x1, pulls.py(k + 0.005), band(k), 1.0);
+            c.root_box(
+                x0,
+                pulls.py(k + 0.995),
+                x1,
+                pulls.py(k + 0.005),
+                band(k),
+                1.0,
+            );
             let [lo, v, hi] = r.param.fit;
             let value = with_errors(v, lo, hi);
             label(&value, pulls.px(0.0), y, 0.02, s.font, 22).draw(&mut c, &s.text);
@@ -192,7 +266,13 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     };
     graph::asymm_errors(&mut c, &pulls, &fits, &fit_look);
     let blue = colour(4);
-    let pull_look = Look { marker_style: 5, marker_size: 0.8, marker_color: blue, line_color: blue, ..fit_look };
+    let pull_look = Look {
+        marker_style: 5,
+        marker_size: 0.8,
+        marker_color: blue,
+        line_color: blue,
+        ..fit_look
+    };
     graph::markers(&mut c, &pulls, &pull_points, &pull_look);
 
     // ---- the impacts frame: boxes over the grid, then the ticks and grid lines again on top
@@ -207,7 +287,14 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
         let mut out = Vec::new();
         for (i, r) in rows.iter().enumerate() {
             let width = side(impacts_of(s, r));
-            out.push(Point { x: 0.0, y: slot(i) + 0.5, exl: 0.0, exh: width, eyl: 0.5, eyh: 0.5 });
+            out.push(Point {
+                x: 0.0,
+                y: slot(i) + 0.5,
+                exl: 0.0,
+                exh: width,
+                eyl: 0.5,
+                eyh: 0.5,
+            });
         }
         out
     };
@@ -233,7 +320,9 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     let label_x = if exp_word.is_empty() {
         pulls.x0
     } else if s.o.preset == Preset::Generic || !matches!(exp, Experiment::Cms) {
-        let w = label(exp_word, 0.0, 0.0, 0.048, exp_font, 11).size(&s.text).width;
+        let w = label(exp_word, 0.0, 0.0, 0.048, exp_font, 11)
+            .size(&s.text)
+            .width;
         pulls.x0 + w + 8.0
     } else {
         pulls.x0 + 0.28 * (pulls.x1 - pulls.x0)
@@ -244,7 +333,15 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     if !s.o.blind {
         let [lo, v, hi] = s.poi_fit;
         let text = format!("#hat{{{poi}}} = {}", with_errors(v, lo, hi));
-        label(&text, right.x1, pulls.top - 0.27 * top_margin, 0.036, s.font, 31).draw(&mut c, &s.text);
+        label(
+            &text,
+            right.x1,
+            pulls.top - 0.27 * top_margin,
+            0.036,
+            s.font,
+            31,
+        )
+        .draw(&mut c, &s.text);
     }
     let boxed = |label: &str, fill: Color, alpha: f64| Entry {
         option: "F".into(),
@@ -263,7 +360,11 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
             ..Entry::text("Fit")
         },
         boxed("+1#sigma Impact", s.hi_colour, BOX_ALPHA),
-        Entry { option: "P".into(), marker: Some((5, 0.8, blue)), ..Entry::text("Pull") },
+        Entry {
+            option: "P".into(),
+            marker: Some((5, 0.8, blue)),
+            ..Entry::text("Pull")
+        },
         boxed("-1#sigma Impact", s.lo_colour, BOX_ALPHA),
     ];
     legend.draw(&mut c, &s.pad);
@@ -292,7 +393,14 @@ fn impacts_of(s: &Setup, r: &Row) -> (f64, f64) {
 /// with its ticks pointing down, and the left edge.
 fn frame_axes(c: &mut Canvas, s: &Setup, f: &Frame, ndiv: i32, labels: bool) {
     if labels {
-        c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&s.line));
+        c.rect(
+            f.x0,
+            f.top,
+            f.x1 - f.x0,
+            f.bottom - f.top,
+            None,
+            Some(&s.line),
+        );
     }
     let divisions = axis::linear(f.xmin, f.xmax, ndiv);
     let axis = |y: f64, down: bool, labels: bool, grid_to: Option<f64>| HorizontalAxis {
@@ -336,7 +444,10 @@ mod tests {
     #[test]
     fn pages_rows_and_legends() {
         let file = impacts::parse(SAMPLE).unwrap();
-        let o = ImpactsOptions { per_page: 2, ..ImpactsOptions::default() };
+        let o = ImpactsOptions {
+            per_page: 2,
+            ..ImpactsOptions::default()
+        };
         let figs = draw(&file, &o).unwrap();
         assert_eq!(figs.len(), 1);
         assert_eq!(figs[0].pages.len(), 2);
@@ -346,9 +457,15 @@ mod tests {
         assert!(first.contains(">Gaussian<") && first.contains(">Unconstrained<"));
         // the second page numbers its row 3
         assert!(second.contains(">3<"));
-        let relative = ImpactsOptions { relative: true, ..o.clone() };
+        let relative = ImpactsOptions {
+            relative: true,
+            ..o.clone()
+        };
         assert!(draw(&file, &relative).is_ok());
-        let empty = impacts::Impacts { params: Vec::new(), ..file.clone() };
+        let empty = impacts::Impacts {
+            params: Vec::new(),
+            ..file.clone()
+        };
         assert!(draw(&empty, &o).is_err());
     }
 
@@ -356,6 +473,9 @@ mod tests {
     fn method_colours() {
         assert_eq!(impact_colours(None), (colour(46), colour(38)));
         assert_eq!(impact_colours(Some("robust")).0, Color(0.2, 0.4, 0.8));
-        assert_eq!(with_errors(5.134302896065165, 0.0, 21.225081113984782), "5^{#plus16}_{#minus5}");
+        assert_eq!(
+            with_errors(5.134302896065165, 0.0, 21.225081113984782),
+            "5^{#plus16}_{#minus5}"
+        );
     }
 }

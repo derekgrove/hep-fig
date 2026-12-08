@@ -13,9 +13,9 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex};
 
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines, json_f64_vec,
-    parse_marker, place_legend, redraw_frame_ticks, resolve_color, LegendObstacles, LegendPos, LineStyle, Meta,
-    RichLegendItem, H, W,
+    draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
+    json_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, LegendObstacles,
+    LegendPos, LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -85,38 +85,60 @@ impl RocSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         let rejection = v.get("rejection").and_then(Value::as_bool).unwrap_or(false);
-        let default_y =
-            if rejection { "Background rejection (1 / #varepsilon_{B})" } else { "Background efficiency #varepsilon_{B}" };
+        let default_y = if rejection {
+            "Background rejection (1 / #varepsilon_{B})"
+        } else {
+            "Background efficiency #varepsilon_{B}"
+        };
         let meta = Meta::from_json(&v, "Signal efficiency #varepsilon_{S}", default_y, true);
         let theme = meta.theme;
-        let arr = v.get("curves").and_then(Value::as_array).ok_or("missing array \"curves\"")?;
+        let arr = v
+            .get("curves")
+            .and_then(Value::as_array)
+            .ok_or("missing array \"curves\"")?;
         if arr.is_empty() {
             return Err("\"curves\" cannot be empty".into());
         }
         let mut curves = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item.get("label").and_then(Value::as_str).unwrap_or("Classifier").to_string();
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Classifier")
+                .to_string();
             let sig_eff = json_f64_vec(item, "sig_eff")?;
             let bkg_eff = json_f64_vec(item, "bkg_eff")?;
             if sig_eff.len() < 2 || sig_eff.len() != bkg_eff.len() {
-                return Err(format!("curves[{i}] requires matching \"sig_eff\" and \"bkg_eff\" (>= 2 points)"));
+                return Err(format!(
+                    "curves[{i}] requires matching \"sig_eff\" and \"bkg_eff\" (>= 2 points)"
+                ));
             }
             let color = theme.parse_color(item.get("color").and_then(Value::as_str), i);
-            let style = LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
+            let style =
+                LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
             let mut working_points = Vec::new();
             if let Some(wps) = item.get("working_points").and_then(Value::as_array) {
                 for wp in wps {
-                    let (Some(se), Some(be)) =
-                        (wp.get("sig_eff").and_then(Value::as_f64), wp.get("bkg_eff").and_then(Value::as_f64))
-                    else {
+                    let (Some(se), Some(be)) = (
+                        wp.get("sig_eff").and_then(Value::as_f64),
+                        wp.get("bkg_eff").and_then(Value::as_f64),
+                    ) else {
                         continue;
                     };
                     working_points.push(WorkingPoint {
-                        label: wp.get("label").and_then(Value::as_str).unwrap_or("").to_string(),
+                        label: wp
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
                         sig_eff: se,
                         bkg_eff: be,
                         marker: parse_marker(wp.get("marker"), Some(20)).unwrap_or(20),
-                        marker_size: wp.get("marker_size").and_then(Value::as_f64).unwrap_or(1.45).clamp(0.2, 4.0),
+                        marker_size: wp
+                            .get("marker_size")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(1.45)
+                            .clamp(0.2, 4.0),
                         marker_edge_color: wp
                             .get("marker_edge_color")
                             .and_then(Value::as_str)
@@ -125,13 +147,34 @@ impl RocSpec {
                     });
                 }
             }
-            curves.push(RocCurve { label, sig_eff, bkg_eff, color, style, working_points });
+            curves.push(RocCurve {
+                label,
+                sig_eff,
+                bkg_eff,
+                color,
+                style,
+                working_points,
+            });
         }
         let show_auc = v.get("show_auc").and_then(Value::as_bool).unwrap_or(true);
-        let show_random = v.get("show_random").and_then(Value::as_bool).unwrap_or(true);
-        let default_leg = if rejection { LegendPos::TopRight } else { LegendPos::TopLeft };
+        let show_random = v
+            .get("show_random")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let default_leg = if rejection {
+            LegendPos::TopRight
+        } else {
+            LegendPos::TopLeft
+        };
         let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), default_leg);
-        Ok(RocSpec { meta, curves, rejection, show_auc, show_random, legend_pos })
+        Ok(RocSpec {
+            meta,
+            curves,
+            rejection,
+            show_auc,
+            show_random,
+            legend_pos,
+        })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -198,13 +241,40 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
     f.logx = spec.meta.log_x;
     f.logy = spec.meta.log_y;
 
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
-    draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
+    draw_axes_with_grid(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.x_title,
+        &spec.meta.y_title,
+        true,
+        theme,
+        spec.meta.grid,
+    );
 
     let prefer = if spec.rejection {
-        [LegendPos::TopRight, LegendPos::BottomLeft, LegendPos::TopLeft, LegendPos::BottomRight]
+        [
+            LegendPos::TopRight,
+            LegendPos::BottomLeft,
+            LegendPos::TopLeft,
+            LegendPos::BottomRight,
+        ]
     } else {
-        [LegendPos::TopLeft, LegendPos::BottomRight, LegendPos::TopRight, LegendPos::BottomLeft]
+        [
+            LegendPos::TopLeft,
+            LegendPos::BottomRight,
+            LegendPos::TopRight,
+            LegendPos::BottomLeft,
+        ]
     };
     let mut obstacles = LegendObstacles::with_prefer(&prefer);
     let mut unclipped_wps: Vec<(i32, f64, f64, f64, Color, Option<Color>)> = Vec::new();
@@ -213,7 +283,14 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
 
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
 
-    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &f,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
 
     // Optional random-guess baseline (ε_B = ε_S)
     let rand_col = Color(0.55, 0.55, 0.55);
@@ -248,30 +325,58 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
 
         for wp in &cv.working_points {
             if wp.bkg_eff > 0.0 {
-                let wy_val = if spec.rejection { 1.0 / wp.bkg_eff } else { wp.bkg_eff };
+                let wy_val = if spec.rejection {
+                    1.0 / wp.bkg_eff
+                } else {
+                    wp.bkg_eff
+                };
                 let wx = f.px(f.ux(wp.sig_eff));
                 let wy = f.py(f.uy(wy_val));
                 let cm = wp.clip_markers.unwrap_or(spec.meta.clip_markers);
                 obstacles.push_point(wx, wy, 1.2);
                 if cm {
-                    draw_marker_with_edge(&mut c, wp.marker, wx, wy, wp.marker_size, cv.color, wp.marker_edge_color);
+                    draw_marker_with_edge(
+                        &mut c,
+                        wp.marker,
+                        wx,
+                        wy,
+                        wp.marker_size,
+                        cv.color,
+                        wp.marker_edge_color,
+                    );
                 } else if wp.sig_eff >= xmin - eps_x
                     && wp.sig_eff <= xmax + eps_x
                     && wy_val >= ymin - eps_y
                     && wy_val <= ymax + eps_y
                 {
-                    unclipped_wps.push((wp.marker, wx, wy, wp.marker_size, cv.color, wp.marker_edge_color));
+                    unclipped_wps.push((
+                        wp.marker,
+                        wx,
+                        wy,
+                        wp.marker_size,
+                        cv.color,
+                        wp.marker_edge_color,
+                    ));
                 }
                 if !wp.label.is_empty() {
-                    let tw = Latex::new(&wp.label, 0.0, 0.0, 0.028, theme.font, 12).size(&pad).width;
+                    let tw = Latex::new(&wp.label, 0.0, 0.0, 0.028, theme.font, 12)
+                        .size(&pad)
+                        .width;
                     let (dx, dy, align) = if wx + 10.0 + tw < f.x1 - 10.0 {
                         (10.0, 4.0, 12)
                     } else {
                         (-10.0, 14.0, 32)
                     };
-                    Latex::new(&wp.label, pix(wx + dx), pix(wy + dy), 0.028, theme.font, align)
-                        .color(cv.color)
-                        .draw(&mut c, &pad);
+                    Latex::new(
+                        &wp.label,
+                        pix(wx + dx),
+                        pix(wy + dy),
+                        0.028,
+                        theme.font,
+                        align,
+                    )
+                    .color(cv.color)
+                    .draw(&mut c, &pad);
                     let lx0 = if align == 12 { wx + dx } else { wx + dx - tw };
                     obstacles.push_rect(lx0, wy + dy - 10.0, lx0 + tw, wy + dy + 10.0, 0.9);
                 }
@@ -279,13 +384,29 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
         }
     }
 
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
     for (m, wx, wy, msz, col, edge) in unclipped_wps {
         draw_marker_with_edge(&mut c, m, wx, wy, msz, col, edge);
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
@@ -294,7 +415,11 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
         .iter()
         .map(|cv| {
             let lbl = if spec.show_auc {
-                format!("{}  (AUC = {:.3})", cv.label, trapezoidal_auc(&cv.sig_eff, &cv.bkg_eff))
+                format!(
+                    "{}  (AUC = {:.3})",
+                    cv.label,
+                    trapezoidal_auc(&cv.sig_eff, &cv.bkg_eff)
+                )
             } else {
                 cv.label.clone()
             };
@@ -319,7 +444,19 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
         });
     }
 
-    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.032, 18.0, &obstacles);
+    place_legend(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta,
+        header_bot,
+        spec.legend_pos,
+        &items,
+        0.032,
+        18.0,
+        &obstacles,
+    );
     Ok(c)
 }
 

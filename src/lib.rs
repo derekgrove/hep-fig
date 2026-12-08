@@ -1,8 +1,9 @@
 //! hep-fig: publication figures for HEP fits, without ROOT.
 //!
 //! The pieces, in the order a figure is made:
-//! - [`shapes`]: per-channel yields of a fit, read from a Combine `fitDiagnostics.root` ([`input::fitdiag`]) or
-//!   combine-fit's `diagnostics.json` ([`input::combine_fit`]);
+//! - [`shapes`]: per-channel yields of a fit, read from a Combine `fitDiagnostics.root` ([`input::fitdiag`]),
+//!   combine-fit's `diagnostics.json` ([`input::combine_fit`]), or—with the `uhi` feature—UHI JSON/ZIP/RNTuple
+//!   histograms ([`input::uhi`]);
 //! - [`groups`]: which channels make one figure and which processes are drawn together (FDpattern YAML or TOML);
 //! - [`stack`]: the histograms of one stack figure;
 //! - [`significance`]: expected significances per signal (text, combine-fit / multi-set JSON, or Markdown tables);
@@ -16,6 +17,7 @@
 //! - [`styles`]: the look (`ku`: multi-pad CMS/KU figure suite including [`styles::ku::yield_tables`] and
 //!   [`styles::ku::points`], plus `combine`: Combine's `plotImpacts.py` layout);
 //! - [`render`]: the drawing engine (SVG saved as PDF, PNG or SVG; embedded fonts; ROOT-style text).
+#![forbid(unsafe_code)]
 
 pub mod cli;
 pub(crate) mod cmd;

@@ -70,8 +70,9 @@ pub enum NamedPalette {
 impl NamedPalette {
     /// Canonical lowercase names of all 19 built-in colourmaps (append `_r` to reverse any).
     pub const ALL_NAMES: &'static [&'static str] = &[
-        "viridis", "bird", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "rdbu", "ylgnbu", "ylorrd",
-        "pubu", "pubugn", "bupu", "spectral", "blues", "reds", "greens", "greys",
+        "viridis", "bird", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "rdbu",
+        "ylgnbu", "ylorrd", "pubu", "pubugn", "bupu", "spectral", "blues", "reds", "greens",
+        "greys",
     ];
 
     /// Strictly parse a palette name (with optional `_r` suffix), returning `None` if unknown.
@@ -119,7 +120,15 @@ impl NamedPalette {
     /// Whether low/background values in this palette are light (used for contrasting grid/contour defaults).
     pub fn is_light_background(self, reversed: bool) -> bool {
         if reversed {
-            matches!(self, Self::Viridis | Self::Bird | Self::Plasma | Self::Inferno | Self::Magma | Self::Cividis)
+            matches!(
+                self,
+                Self::Viridis
+                    | Self::Bird
+                    | Self::Plasma
+                    | Self::Inferno
+                    | Self::Magma
+                    | Self::Cividis
+            )
         } else {
             matches!(
                 self,
@@ -195,9 +204,15 @@ impl NamedPalette {
             ),
             Self::YlGnBu => gradient(
                 &[0.0, 0.125, 0.25, 0.375, 0.50, 0.625, 0.75, 0.875, 1.0],
-                &[1.000, 0.929, 0.780, 0.498, 0.255, 0.114, 0.133, 0.145, 0.031],
-                &[1.000, 0.973, 0.914, 0.804, 0.714, 0.569, 0.369, 0.204, 0.114],
-                &[0.851, 0.694, 0.706, 0.733, 0.769, 0.753, 0.659, 0.580, 0.345],
+                &[
+                    1.000, 0.929, 0.780, 0.498, 0.255, 0.114, 0.133, 0.145, 0.031,
+                ],
+                &[
+                    1.000, 0.973, 0.914, 0.804, 0.714, 0.569, 0.369, 0.204, 0.114,
+                ],
+                &[
+                    0.851, 0.694, 0.706, 0.733, 0.769, 0.753, 0.659, 0.580, 0.345,
+                ],
                 255,
             ),
             Self::YlOrRd => gradient(
@@ -280,10 +295,17 @@ pub fn parse_custom_palette(v: &Value, theme: Theme) -> Result<Vec<(f64, Color)>
         }
         let mut out = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let pair = item.as_array().ok_or_else(|| format!("palette_stops[{i}] must be [stop, color]"))?;
-            let t = pair.first().and_then(Value::as_f64).ok_or_else(|| format!("palette_stops[{i}][0] is not a number"))?;
-            let cstr =
-                pair.get(1).and_then(Value::as_str).ok_or_else(|| format!("palette_stops[{i}][1] is not a string"))?;
+            let pair = item
+                .as_array()
+                .ok_or_else(|| format!("palette_stops[{i}] must be [stop, color]"))?;
+            let t = pair
+                .first()
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("palette_stops[{i}][0] is not a number"))?;
+            let cstr = pair
+                .get(1)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("palette_stops[{i}][1] is not a string"))?;
             let col = resolve_color(cstr, Some(theme))
                 .ok_or_else(|| format!("palette_stops[{i}]: unknown colour '{cstr}'"))?;
             out.push((t.clamp(0.0, 1.0), col));
@@ -298,8 +320,11 @@ pub fn parse_custom_palette(v: &Value, theme: Theme) -> Result<Vec<(f64, Color)>
         let n = arr.len();
         let mut out = Vec::with_capacity(n);
         for (i, item) in arr.iter().enumerate() {
-            let cstr = item.as_str().ok_or_else(|| format!("palette[{i}] must be a colour string"))?;
-            let col = resolve_color(cstr, Some(theme)).ok_or_else(|| format!("palette[{i}]: unknown colour '{cstr}'"))?;
+            let cstr = item
+                .as_str()
+                .ok_or_else(|| format!("palette[{i}] must be a colour string"))?;
+            let col = resolve_color(cstr, Some(theme))
+                .ok_or_else(|| format!("palette[{i}]: unknown colour '{cstr}'"))?;
             out.push((i as f64 / (n - 1) as f64, col));
         }
         return Ok(out);
@@ -308,7 +333,11 @@ pub fn parse_custom_palette(v: &Value, theme: Theme) -> Result<Vec<(f64, Color)>
 }
 
 /// Build the 255-entry colour lookup table from `custom_stops` (if non-empty) or built-in `palette`.
-pub fn resolve_palette_colors(palette: NamedPalette, reversed: bool, custom_stops: &[(f64, Color)]) -> Vec<Color> {
+pub fn resolve_palette_colors(
+    palette: NamedPalette,
+    reversed: bool,
+    custom_stops: &[(f64, Color)],
+) -> Vec<Color> {
     if !custom_stops.is_empty() {
         let mut pts = custom_stops.to_vec();
         if pts[0].0 > 0.0 {
@@ -327,8 +356,16 @@ pub fn resolve_palette_colors(palette: NamedPalette, reversed: bool, custom_stop
                 }
                 let (t0, c0) = pts[k];
                 let (t1, c1) = pts[k + 1];
-                let u = if (t1 - t0).abs() > 1e-12 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
-                Color(c0.0 + u * (c1.0 - c0.0), c0.1 + u * (c1.1 - c0.1), c0.2 + u * (c1.2 - c0.2))
+                let u = if (t1 - t0).abs() > 1e-12 {
+                    ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                Color(
+                    c0.0 + u * (c1.0 - c0.0),
+                    c0.1 + u * (c1.1 - c0.1),
+                    c0.2 + u * (c1.2 - c0.2),
+                )
             })
             .collect();
     }
@@ -367,9 +404,15 @@ pub fn color_index_for(
         } else if z >= lv[n_int] {
             n_int - 1
         } else {
-            lv.partition_point(|&e| e <= z).saturating_sub(1).min(n_int - 1)
+            lv.partition_point(|&e| e <= z)
+                .saturating_sub(1)
+                .min(n_int - 1)
         };
-        let frac = if n_int > 1 { bin as f64 / (n_int - 1) as f64 } else { 0.0 };
+        let frac = if n_int > 1 {
+            bin as f64 / (n_int - 1) as f64
+        } else {
+            0.0
+        };
         return ((frac * (colors_len - 1) as f64).round() as usize).min(colors_len - 1);
     }
     let t = if log_z {
@@ -392,7 +435,8 @@ mod tests {
     #[test]
     fn all_named_palettes_resolve_and_reverse() {
         for &name in NamedPalette::ALL_NAMES {
-            let (p, rev) = NamedPalette::parse_strict(name).unwrap_or_else(|| panic!("missing {name}"));
+            let (p, rev) =
+                NamedPalette::parse_strict(name).unwrap_or_else(|| panic!("missing {name}"));
             assert!(!rev);
             let (pr, rev2) = NamedPalette::parse_strict(&format!("{name}_r")).unwrap();
             assert_eq!(p, pr);
@@ -408,13 +452,29 @@ mod tests {
     #[test]
     fn custom_stops_and_quantization_work() {
         let v = serde_json::json!({ "palette_stops": [[0.0, "#000000"], [1.0, "#ffffff"]] });
-        let stops = parse_custom_palette(&v, Theme::for_experiment(super::super::Experiment::None, None, None, None, None)).unwrap();
+        let stops = parse_custom_palette(
+            &v,
+            Theme::for_experiment(super::super::Experiment::None, None, None, None, None),
+        )
+        .unwrap();
         let cols = resolve_palette_colors(NamedPalette::Viridis, false, &stops);
         assert_eq!(cols.len(), 255);
         assert!(cols[0].0 < 1e-6 && (cols[254].0 - 1.0).abs() < 1e-6);
         let q = quantize_colors(&cols, 5);
         assert_eq!(q.len(), 5);
         assert!((q[2].0 - 0.5).abs() < 0.01);
-        assert_eq!(color_index_for(0.5, 0.0, 1.0, false, 0.0, 0.0, Some(&[0.0, 0.2, 0.6, 1.0]), 3), 1);
+        assert_eq!(
+            color_index_for(
+                0.5,
+                0.0,
+                1.0,
+                false,
+                0.0,
+                0.0,
+                Some(&[0.0, 0.2, 0.6, 1.0]),
+                3
+            ),
+            1
+        );
     }
 }

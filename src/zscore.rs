@@ -104,7 +104,11 @@ impl Histogram {
         for i in 1..=self.bins() {
             let (w, x) = (self.contents[i], self.center(i));
             s[0] += w;
-            s[1] += if self.sumw2.is_empty() { w.abs() } else { self.sumw2[i] };
+            s[1] += if self.sumw2.is_empty() {
+                w.abs()
+            } else {
+                self.sumw2[i]
+            };
             s[2] += w * x;
             s[3] += w * x * x;
         }
@@ -163,7 +167,10 @@ impl Histogram {
 
     /// `TH1::GetMaximum()` over all bins (no range).
     pub fn maximum(&self) -> f64 {
-        self.contents[1..=self.bins()].iter().copied().fold(-f64::MAX, f64::max)
+        self.contents[1..=self.bins()]
+            .iter()
+            .copied()
+            .fold(-f64::MAX, f64::max)
     }
 }
 
@@ -218,13 +225,22 @@ pub fn load(path: &Path) -> Result<Vec<Histogram>, String> {
     let latest = hep_root::file::latest_cycles(file.keys());
     let mut out = Vec::new();
     for k in file.keys() {
-        if !matches!(k.class_name.as_str(), "TH1F" | "TH1D" | "TH1I") || !latest.iter().any(|l| std::ptr::eq(*l, k)) {
+        if !matches!(k.class_name.as_str(), "TH1F" | "TH1D" | "TH1I")
+            || !latest.iter().any(|l| std::ptr::eq(*l, k))
+        {
             continue;
         }
-        out.push(file.histogram(k).map_err(|x| format!("{}: {}: {x}", path.display(), k.name))?.into());
+        out.push(
+            file.histogram(k)
+                .map_err(|x| format!("{}: {}: {x}", path.display(), k.name))?
+                .into(),
+        );
     }
     if out.is_empty() {
-        return Err(format!("{}: no TH1F/TH1D/TH1I histograms at the top of the file", path.display()));
+        return Err(format!(
+            "{}: no TH1F/TH1D/TH1I histograms at the top of the file",
+            path.display()
+        ));
     }
     Ok(out)
 }
@@ -243,11 +259,19 @@ pub fn resolve(input: &Path) -> Result<Vec<PathBuf>, String> {
         return Ok(vec![direct]);
     }
     let mut found: Vec<PathBuf> = std::fs::read_dir(input.join("datacards"))
-        .map(|d| d.flatten().map(|e| e.path().join("Analysis.root")).filter(|p| p.is_file()).collect())
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path().join("Analysis.root"))
+                .filter(|p| p.is_file())
+                .collect()
+        })
         .unwrap_or_default();
     found.sort();
     if found.is_empty() {
-        return Err(format!("{}: found neither Analysis.root nor datacards/*/Analysis.root here", input.display()));
+        return Err(format!(
+            "{}: found neither Analysis.root nor datacards/*/Analysis.root here",
+            input.display()
+        ));
     }
     Ok(found)
 }

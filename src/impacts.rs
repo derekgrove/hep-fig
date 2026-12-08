@@ -54,40 +54,71 @@ pub struct Impacts {
 }
 
 fn triple(v: &Value, what: &str) -> Result<[f64; 3], String> {
-    let a = v.as_array().ok_or(format!("{what}: expected [lo, value, hi]"))?;
+    let a = v
+        .as_array()
+        .ok_or(format!("{what}: expected [lo, value, hi]"))?;
     if a.len() < 3 {
         return Err(format!("{what}: expected three numbers, got {}", a.len()));
     }
-    let n = |i: usize| a[i].as_f64().ok_or(format!("{what}: not a number: {}", a[i]));
+    let n = |i: usize| {
+        a[i].as_f64()
+            .ok_or(format!("{what}: not a number: {}", a[i]))
+    };
     Ok([n(0)?, n(1)?, n(2)?])
 }
 
 /// Parse an impacts JSON document.
 pub fn parse(text: &str) -> Result<Impacts, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-    let pois_v = v.get("POIs").and_then(|p| p.as_array()).ok_or("no \"POIs\" list: not a combineTool impacts.json")?;
+    let pois_v = v
+        .get("POIs")
+        .and_then(|p| p.as_array())
+        .ok_or("no \"POIs\" list: not a combineTool impacts.json")?;
     let mut pois = Vec::new();
     for p in pois_v {
-        let name = p.get("name").and_then(|n| n.as_str()).ok_or("a POI without a name")?.to_string();
-        let fit = triple(p.get("fit").unwrap_or(&Value::Null), &format!("POI {name} fit"))?;
+        let name = p
+            .get("name")
+            .and_then(|n| n.as_str())
+            .ok_or("a POI without a name")?
+            .to_string();
+        let fit = triple(
+            p.get("fit").unwrap_or(&Value::Null),
+            &format!("POI {name} fit"),
+        )?;
         pois.push((name, fit));
     }
     if pois.is_empty() {
         return Err("the \"POIs\" list is empty".into());
     }
     let mut params = Vec::new();
-    for p in v.get("params").and_then(|p| p.as_array()).ok_or("no \"params\" list: not a combineTool impacts.json")? {
-        let name = p.get("name").and_then(|n| n.as_str()).ok_or("a parameter without a name")?.to_string();
+    for p in v
+        .get("params")
+        .and_then(|p| p.as_array())
+        .ok_or("no \"params\" list: not a combineTool impacts.json")?
+    {
+        let name = p
+            .get("name")
+            .and_then(|n| n.as_str())
+            .ok_or("a parameter without a name")?
+            .to_string();
         let fit = triple(p.get("fit").unwrap_or(&Value::Null), &format!("{name} fit"))?;
         let prefit = match p.get("prefit") {
             Some(x) if !x.is_null() => triple(x, &format!("{name} prefit"))?,
             _ => [-1.0, 0.0, 1.0],
         };
-        let kind = p.get("type").and_then(|t| t.as_str()).unwrap_or("Gaussian").to_string();
+        let kind = p
+            .get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("Gaussian")
+            .to_string();
         let groups = p
             .get("groups")
             .and_then(|g| g.as_array())
-            .map(|g| g.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .map(|g| {
+                g.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
         let mut poi = Vec::new();
         let mut impact = Vec::new();
@@ -99,10 +130,22 @@ pub fn parse(text: &str) -> Result<Impacts, String> {
                 impact.push((n.clone(), x));
             }
         }
-        params.push(Param { name, fit, prefit, kind, groups, poi, impact });
+        params.push(Param {
+            name,
+            fit,
+            prefit,
+            kind,
+            groups,
+            poi,
+            impact,
+        });
     }
     let method = v.get("method").and_then(|m| m.as_str()).map(String::from);
-    Ok(Impacts { pois, params, method })
+    Ok(Impacts {
+        pois,
+        params,
+        method,
+    })
 }
 
 /// Read an impacts JSON file.
@@ -125,11 +168,19 @@ pub fn resolve(input: &Path) -> Result<Vec<PathBuf>, String> {
         return Ok(vec![direct]);
     }
     let mut found: Vec<PathBuf> = std::fs::read_dir(input.join("datacards"))
-        .map(|d| d.flatten().map(|e| e.path().join("impacts.json")).filter(|p| p.is_file()).collect())
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path().join("impacts.json"))
+                .filter(|p| p.is_file())
+                .collect()
+        })
         .unwrap_or_default();
     found.sort();
     if found.is_empty() {
-        return Err(format!("{}: found neither impacts.json nor datacards/*/impacts.json here", input.display()));
+        return Err(format!(
+            "{}: found neither impacts.json nor datacards/*/impacts.json here",
+            input.display()
+        ));
     }
     Ok(found)
 }
@@ -179,7 +230,10 @@ pub struct Row {
 pub fn rows(impacts: &Impacts, poi: &str, sort: Sort) -> Result<Vec<Row>, String> {
     let Some(&(_, [poi_lo, best, poi_hi])) = impacts.pois.iter().find(|(n, _)| n == poi) else {
         let names: Vec<&str> = impacts.pois.iter().map(|(n, _)| n.as_str()).collect();
-        return Err(format!("no POI '{poi}' in the file (it has {})", names.join(", ")));
+        return Err(format!(
+            "no POI '{poi}' in the file (it has {})",
+            names.join(", ")
+        ));
     };
     let (err_hi, err_lo) = (poi_hi - best, best - poi_lo);
     let relative = |i: f64| match (err_hi > 0.0 && err_lo > 0.0, i >= 0.0) {
@@ -189,7 +243,9 @@ pub fn rows(impacts: &Impacts, poi: &str, sort: Sort) -> Result<Vec<Row>, String
     };
     let mut rows = Vec::with_capacity(impacts.params.len());
     for p in &impacts.params {
-        let r = p.poi(poi).ok_or(format!("parameter {} has no \"{poi}\" values", p.name))?;
+        let r = p
+            .poi(poi)
+            .ok_or(format!("parameter {} has no \"{poi}\" values", p.name))?;
         let (impact_hi, impact_lo) = (r[2] - best, r[0] - best);
         let mut row = Row {
             param: p.clone(),
@@ -208,14 +264,23 @@ pub fn rows(impacts: &Impacts, poi: &str, sort: Sort) -> Result<Vec<Row>, String
             let [pre_lo, nominal, pre_hi] = p.prefit;
             let [fit_lo, fit, fit_hi] = p.fit;
             // a shift from the nominal in units of the pre-fit error on its side
-            let in_sigmas = |d: f64| if d >= 0.0 { d / (pre_hi - nominal) } else { d / (nominal - pre_lo) };
+            let in_sigmas = |d: f64| {
+                if d >= 0.0 {
+                    d / (pre_hi - nominal)
+                } else {
+                    d / (nominal - pre_lo)
+                }
+            };
             row.scaled = in_sigmas(fit - nominal);
             row.scaled_hi = in_sigmas(fit_hi - nominal) - row.scaled;
             row.scaled_lo = row.scaled - in_sigmas(fit_lo - nominal);
             row.constraint = (fit_hi - fit_lo) / (pre_hi - pre_lo);
             // the shift over the width the fit took away, on the side facing the nominal
-            let (pre, post) =
-                if fit > nominal { (nominal - pre_lo, fit - fit_lo) } else { (pre_hi - nominal, fit_hi - fit) };
+            let (pre, post) = if fit > nominal {
+                (nominal - pre_lo, fit - fit_lo)
+            } else {
+                (pre_hi - nominal, fit_hi - fit)
+            };
             let removed = pre * pre - post * post;
             if post <= pre && removed.abs() >= 0.001 * pre * pre {
                 row.pull = (fit - nominal) / removed.sqrt();
@@ -227,7 +292,11 @@ pub fn rows(impacts: &Impacts, poi: &str, sort: Sort) -> Result<Vec<Row>, String
     let descending = |a: f64, b: f64| b.total_cmp(&a);
     match sort {
         Sort::Impact => {
-            let size = |r: &Row| r.param.impact(poi).map_or(r.impact_hi.abs().max(r.impact_lo.abs()), f64::abs);
+            let size = |r: &Row| {
+                r.param
+                    .impact(poi)
+                    .map_or(r.impact_hi.abs().max(r.impact_lo.abs()), f64::abs)
+            };
             rows.sort_by(|a, b| descending(size(a), size(b)));
         }
         Sort::Constraint => rows.sort_by(|a, b| a.constraint.total_cmp(&b.constraint)),
@@ -249,12 +318,20 @@ fn pdg_place(e: f64) -> i32 {
         k += 1;
     }
     let three = leading(k).round();
-    if three <= 354.0 { k - 1 } else { k }
+    if three <= 354.0 {
+        k - 1
+    } else {
+        k
+    }
 }
 
 /// `v` rounded to the decimal place `place` (halves to even), as a plain decimal keeping the zeros down to it.
 fn at_place(v: f64, place: i32) -> String {
-    let digits = if place < 0 { v * 10f64.powi(-place) } else { v / 10f64.powi(place) };
+    let digits = if place < 0 {
+        v * 10f64.powi(-place)
+    } else {
+        v / 10f64.powi(place)
+    };
     let q = digits.round_ties_even() + 0.0; // + 0.0 turns -0 into 0
     if place < 0 {
         let decimals = (-place) as usize;
@@ -270,7 +347,13 @@ pub fn rounded(nom: f64, e_hi: f64, e_lo: f64) -> (String, String, String) {
     let (e_hi, e_lo) = (e_hi.max(0.0), e_lo.max(0.0));
     let deciding = |e: f64| if e > 0.0 { e } else { 1.0 };
     let place = pdg_place(deciding(e_hi).min(deciding(e_lo)));
-    let error = |e: f64| if e > 0.0 { at_place(e, place) } else { "0".to_string() };
+    let error = |e: f64| {
+        if e > 0.0 {
+            at_place(e, place)
+        } else {
+            "0".to_string()
+        }
+    };
     (at_place(nom, place), error(e_hi), error(e_lo))
 }
 
@@ -319,12 +402,18 @@ mod tests {
         // values from Combine's rounding.py (v10.3.1)
         type Case = ((f64, f64, f64), (&'static str, &'static str, &'static str));
         let cases: [Case; 15] = [
-            ((5.134302896065165, 16.090778217919617, 5.134302896065165), ("5", "16", "5")),
+            (
+                (5.134302896065165, 16.090778217919617, 5.134302896065165),
+                ("5", "16", "5"),
+            ),
             ((1.0, 0.123, 0.0456), ("1.00", "0.12", "0.05")),
             ((0.98, 0.25, 0.25), ("0.98", "0.25", "0.25")),
             ((12.3, 4.6, 4.6), ("12", "5", "5")),
             ((1234.5, 321.0, 95.0), ("1230", "320", "100")),
-            ((0.000123, 4.56e-05, 7.89e-05), ("0.00012", "0.00005", "0.00008")),
+            (
+                (0.000123, 4.56e-05, 7.89e-05),
+                ("0.00012", "0.00005", "0.00008"),
+            ),
             ((-0.5, 0.0, 0.3), ("-0.50", "0", "0.30")),
             ((1.0, 0.0, 0.0), ("1.0", "0", "0")),
             ((3.14158, 0.0099, 0.0101), ("3.142", "0.010", "0.010")),
@@ -336,7 +425,11 @@ mod tests {
             ((-3.2, 1.2, -0.4), ("-3.2", "1.2", "0")),
         ];
         for ((n, h, l), (a, b, c)) in cases {
-            assert_eq!(rounded(n, h, l), (a.to_string(), b.to_string(), c.to_string()), "{n} {h} {l}");
+            assert_eq!(
+                rounded(n, h, l),
+                (a.to_string(), b.to_string(), c.to_string()),
+                "{n} {h} {l}"
+            );
         }
     }
 }

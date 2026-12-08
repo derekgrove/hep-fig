@@ -1,4 +1,5 @@
 //! The `hep-fig` command line.
+#![forbid(unsafe_code)]
 
 use std::process::ExitCode;
 

@@ -49,7 +49,14 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Mode; 6] = [Mode::Yield, Mode::SoB, Mode::SoverSqrtB, Mode::Effective, Mode::Zbi, Mode::Raw];
+    pub const ALL: [Mode; 6] = [
+        Mode::Yield,
+        Mode::SoB,
+        Mode::SoverSqrtB,
+        Mode::Effective,
+        Mode::Zbi,
+        Mode::Raw,
+    ];
 
     /// The framework's name (used in file names).
     pub fn name(self) -> &'static str {
@@ -64,7 +71,9 @@ impl Mode {
     }
 
     pub fn parse(s: &str) -> Option<Mode> {
-        Mode::ALL.into_iter().find(|m| m.name().eq_ignore_ascii_case(s))
+        Mode::ALL
+            .into_iter()
+            .find(|m| m.name().eq_ignore_ascii_case(s))
     }
 
     /// Drawn with a logarithmic colour scale.
@@ -121,7 +130,9 @@ impl SumRow {
             return Err("--sum-row cannot be empty".into());
         }
         let (main, after) = match s.rsplit_once('@') {
-            Some((lhs, rhs)) if !rhs.trim().is_empty() => (lhs.trim(), Some(rhs.trim().to_string())),
+            Some((lhs, rhs)) if !rhs.trim().is_empty() => {
+                (lhs.trim(), Some(rhs.trim().to_string()))
+            }
             _ => (s, None),
         };
         let (name, include) = match main.split_once('=') {
@@ -143,7 +154,11 @@ impl SumRow {
         if name.is_empty() {
             return Err(format!("--sum-row '{spec}': missing row name"));
         }
-        Ok(SumRow { name, include, after })
+        Ok(SumRow {
+            name,
+            include,
+            after,
+        })
     }
 }
 
@@ -183,7 +198,11 @@ pub fn resolve(input: &Path) -> Result<Found, String> {
         return Err(format!("{}: no such file or directory", input.display()));
     }
     if input.is_file() {
-        return Ok(Found { yields: input.to_path_buf(), groups: None, lumi: None });
+        return Ok(Found {
+            yields: input.to_path_buf(),
+            groups: None,
+            lumi: None,
+        });
     }
     let flat = input.join("flattened.json");
     if !flat.is_file() {
@@ -198,23 +217,33 @@ pub fn resolve(input: &Path) -> Result<Found, String> {
         return Err(if mine.is_empty() {
             format!("{}: no flattened.json found in directory", input.display())
         } else {
-            format!("{}: pass one of the yields files: {}", input.display(), mine.join(", "))
+            format!(
+                "{}: pass one of the yields files: {}",
+                input.display(),
+                mine.join(", ")
+            )
         });
     }
-    let groups = std::fs::read_dir(input.join("configs")).ok().and_then(|entries| {
-        let mut v: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains("FDpattern") && (n.ends_with(".yaml") || n.ends_with(".yml")))
-            })
-            .collect();
-        v.sort();
-        v.into_iter().next()
-    });
-    Ok(Found { yields: flat, groups, lumi: run_lumi(input) })
+    let groups = std::fs::read_dir(input.join("configs"))
+        .ok()
+        .and_then(|entries| {
+            let mut v: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.contains("FDpattern") && (n.ends_with(".yaml") || n.ends_with(".yml"))
+                    })
+                })
+                .collect();
+            v.sort();
+            v.into_iter().next()
+        });
+    Ok(Found {
+        yields: flat,
+        groups,
+        lumi: run_lumi(input),
+    })
 }
 
 /// Optional `-l`/`--lumi` value recorded in a run directory's `*.debug` log.
@@ -228,12 +257,18 @@ fn run_lumi(dir: &Path) -> Option<i64> {
     logs.sort();
     for log in logs {
         let text = std::fs::read_to_string(&log).ok()?;
-        for line in text.lines().filter(|l| l.contains(" -l ") || l.contains(" --lumi ")) {
+        for line in text
+            .lines()
+            .filter(|l| l.contains(" -l ") || l.contains(" --lumi "))
+        {
             let mut words = line.split_whitespace();
             while let Some(w) = words.next() {
                 if w == "-l" || w == "--lumi" {
                     let v = words.next()?;
-                    let digits: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+                    let digits: String = v
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit() || *c == '-')
+                        .collect();
                     return digits.parse().ok();
                 }
             }
@@ -261,10 +296,14 @@ pub fn parse(text: &str) -> Result<Yields, String> {
 /// `single`: round the contents to single precision.
 fn parse_as(text: &str, single: bool) -> Result<Yields, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-    let top = v.as_object().ok_or("expected {\"<bin>\": {\"<process>\": {\"nominal\": [raw, yield, error]}}}")?;
+    let top = v
+        .as_object()
+        .ok_or("expected {\"<bin>\": {\"<process>\": {\"nominal\": [raw, yield, error]}}}")?;
     let mut y = Yields::default();
     for (bin, procs) in top {
-        let Some(procs) = procs.as_object() else { continue };
+        let Some(procs) = procs.as_object() else {
+            continue;
+        };
         let entry = y.bins.entry(bin.clone()).or_default();
         for (proc, values) in procs {
             if proc.contains("data") || proc.contains("Data") {
@@ -278,7 +317,14 @@ fn parse_as(text: &str, single: bool) -> Result<Yields, String> {
             let num = |i: usize| n[i].as_f64().unwrap_or(0.0);
             // TH1F compatibility keeps contents in single precision and errors in double
             let content = |v: f64| if single { f32_(v) } else { v };
-            entry.insert(proc.clone(), Yield { raw: content(num(0)), value: content(num(1)), error: num(2) });
+            entry.insert(
+                proc.clone(),
+                Yield {
+                    raw: content(num(0)),
+                    value: content(num(1)),
+                    error: num(2),
+                },
+            );
         }
     }
     if y.bins.is_empty() {
@@ -321,17 +367,38 @@ pub struct Group {
 pub fn group(y: &Yields, groups: &Groups) -> Vec<Group> {
     let mut out: BTreeMap<String, Group> = BTreeMap::new();
     for g in &groups.groups {
-        let bins: Vec<String> = y.bins.keys().filter(|b| g.has_channel(b)).cloned().collect();
+        let bins: Vec<String> = y
+            .bins
+            .keys()
+            .filter(|b| g.has_channel(b))
+            .cloned()
+            .collect();
         if bins.is_empty() {
             continue;
         }
-        let merged: Vec<BTreeMap<String, Yield>> = bins.iter().map(|b| merge(&y.bins[b], groups)).collect();
+        let merged: Vec<BTreeMap<String, Yield>> =
+            bins.iter().map(|b| merge(&y.bins[b], groups)).collect();
         let names: BTreeSet<&String> = merged.iter().flat_map(|m| m.keys()).collect();
         let processes = names
             .into_iter()
-            .map(|p| (p.clone(), merged.iter().map(|m| m.get(p).copied().unwrap_or_default()).collect()))
+            .map(|p| {
+                (
+                    p.clone(),
+                    merged
+                        .iter()
+                        .map(|m| m.get(p).copied().unwrap_or_default())
+                        .collect(),
+                )
+            })
             .collect();
-        out.insert(g.name.clone(), Group { name: g.name.clone(), bins, processes });
+        out.insert(
+            g.name.clone(),
+            Group {
+                name: g.name.clone(),
+                bins,
+                processes,
+            },
+        );
     }
     out.into_values().collect()
 }
@@ -342,7 +409,10 @@ fn merge(bin: &BTreeMap<String, Yield>, groups: &Groups) -> BTreeMap<String, Yie
     let mut out: BTreeMap<String, Yield> = BTreeMap::new();
     let mut taken: BTreeSet<&String> = BTreeSet::new();
     for rule in &groups.merges {
-        let matches: Vec<&String> = bin.keys().filter(|p| !taken.contains(p) && rule.takes_process(p)).collect();
+        let matches: Vec<&String> = bin
+            .keys()
+            .filter(|p| !taken.contains(p) && rule.takes_process(p))
+            .collect();
         if matches.is_empty() {
             continue;
         }
@@ -391,7 +461,9 @@ impl Mode {
     /// total is `b`.
     fn entry(self, kind: Kind, y: f64, sigma: f64, b: f64) -> f64 {
         match (self, kind) {
-            (Mode::Yield | Mode::Raw, _) | (Mode::Zbi, Kind::Total | Kind::Sum) | (Mode::SoverSqrtB, Kind::Data) => y,
+            (Mode::Yield | Mode::Raw, _)
+            | (Mode::Zbi, Kind::Total | Kind::Sum)
+            | (Mode::SoverSqrtB, Kind::Data) => y,
             (Mode::SoB, _) => ratio(y, b),
             (Mode::SoverSqrtB, Kind::Total | Kind::Sum) => y.max(0.0).sqrt(),
             (Mode::SoverSqrtB, _) => ratio(y, b.sqrt()),
@@ -417,7 +489,11 @@ impl Summation {
                 let (mut sum, mut lost) = (0.0f64, 0.0f64);
                 for v in values {
                     let t = sum + v;
-                    lost += if sum.abs() >= v.abs() { (sum - t) + v } else { (v - t) + sum };
+                    lost += if sum.abs() >= v.abs() {
+                        (sum - t) + v
+                    } else {
+                        (v - t) + sum
+                    };
                     sum = t;
                 }
                 // the correction is left out when it is zero or not finite (an overflowed sum stays infinite)
@@ -439,7 +515,12 @@ impl Group {
         let mut g = self.clone();
         g.bins.insert(0, "Sum".into());
         for ys in g.processes.values_mut() {
-            let variance = summation.sum(ys.iter().map(|y| y.error).filter(|e| e.is_finite()).map(|e| e * e));
+            let variance = summation.sum(
+                ys.iter()
+                    .map(|y| y.error)
+                    .filter(|e| e.is_finite())
+                    .map(|e| e * e),
+            );
             let merged = Yield {
                 raw: summation.sum(ys.iter().map(|y| y.raw)),
                 value: summation.sum(ys.iter().map(|y| y.value)),
@@ -489,10 +570,18 @@ impl Group {
             (if mode == Mode::Raw { y.raw } else { y.value }, y.error)
         };
         let named = |k: Kind| -> Vec<&str> {
-            self.processes.keys().map(String::as_str).filter(|n| kind_with(n, signal_patterns) == k).collect()
+            self.processes
+                .keys()
+                .map(String::as_str)
+                .filter(|n| kind_with(n, signal_patterns) == k)
+                .collect()
         };
         let (data, backgrounds) = (named(Kind::Data), named(Kind::Background));
-        let signals = if data.is_empty() { named(Kind::Signal) } else { Vec::new() };
+        let signals = if data.is_empty() {
+            named(Kind::Signal)
+        } else {
+            Vec::new()
+        };
 
         // per bin: the background total and its error (finite errors in quadrature)
         let sum_procs = |procs: &[&str]| -> Vec<(f64, f64)> {
@@ -500,7 +589,13 @@ impl Group {
                 .map(|i| {
                     let cells: Vec<(f64, f64)> = procs.iter().map(|p| cell(p, i)).collect();
                     let sum = summation.sum(cells.iter().map(|c| c.0));
-                    let var = summation.sum(cells.iter().map(|c| c.1).filter(|e| e.is_finite()).map(|e| e * e));
+                    let var = summation.sum(
+                        cells
+                            .iter()
+                            .map(|c| c.1)
+                            .filter(|e| e.is_finite())
+                            .map(|e| e * e),
+                    );
                     (sum, var.sqrt())
                 })
                 .collect()
@@ -519,7 +614,11 @@ impl Group {
                     mode.entry(k, y, sigma, b)
                 })
                 .collect();
-            Row { name: name.to_string(), kind: k, values }
+            Row {
+                name: name.to_string(),
+                kind: k,
+                values,
+            }
         };
 
         // Build rows in visual top-to-bottom order so custom `SumRow` placements and "sum rows above"
@@ -534,7 +633,9 @@ impl Group {
             for &b in backgrounds.iter().rev() {
                 visual.push(make_row(b, Kind::Background, None));
             }
-            let has_custom_total = sum_rows.iter().any(|s| s.name.eq_ignore_ascii_case("Total Bkg"));
+            let has_custom_total = sum_rows
+                .iter()
+                .any(|s| s.name.eq_ignore_ascii_case("Total Bkg"));
             if !has_custom_total {
                 visual.push(make_row("Total Bkg", Kind::Total, None));
             }
@@ -555,7 +656,9 @@ impl Group {
                     } else {
                         visual
                             .iter()
-                            .rposition(|r| r.name == *target || crate::groups::wildcard(target, &r.name))
+                            .rposition(|r| {
+                                r.name == *target || crate::groups::wildcard(target, &r.name)
+                            })
                             .map(|idx| idx + 1)
                             .unwrap_or(visual.len())
                     }
@@ -564,7 +667,10 @@ impl Group {
                         .iter()
                         .rposition(|r| {
                             !r.kind.is_summary()
-                                && sr.include.iter().any(|pat| crate::groups::wildcard(pat, &r.name))
+                                && sr
+                                    .include
+                                    .iter()
+                                    .any(|pat| crate::groups::wildcard(pat, &r.name))
                         })
                         .map(|idx| idx + 1)
                         .unwrap_or_else(|| {
@@ -612,15 +718,26 @@ impl Group {
         // Z_bi: the colour scale runs from 0.9 x the smallest to 1.1 x the largest positive signal value
         let z_range = (mode == Mode::Zbi)
             .then(|| {
-                let positive = rows.iter().filter(|r| r.kind == Kind::Signal).flat_map(|r| r.values.iter().copied());
-                positive.filter(|&v| v > 0.0).fold(None, |acc: Option<(f64, f64)>, v| match acc {
-                    None => Some((v, v)),
-                    Some((lo, hi)) => Some((lo.min(v), hi.max(v))),
-                })
+                let positive = rows
+                    .iter()
+                    .filter(|r| r.kind == Kind::Signal)
+                    .flat_map(|r| r.values.iter().copied());
+                positive
+                    .filter(|&v| v > 0.0)
+                    .fold(None, |acc: Option<(f64, f64)>, v| match acc {
+                        None => Some((v, v)),
+                        Some((lo, hi)) => Some((lo.min(v), hi.max(v))),
+                    })
             })
             .flatten()
             .map(|(lo, hi)| (0.9 * lo, 1.1 * hi));
-        Some(Table { group: self.name.clone(), mode, bins: self.bins.clone(), rows, z_range })
+        Some(Table {
+            group: self.name.clone(),
+            mode,
+            bins: self.bins.clone(),
+            rows,
+            z_range,
+        })
     }
 }
 
@@ -639,8 +756,16 @@ mod tests {
 
     fn groups() -> Groups {
         Groups {
-            groups: vec![Pattern { name: "G".into(), include: vec!["Bin_*".into()], exclude: vec![] }],
-            merges: vec![Pattern { name: "top".into(), include: vec!["top*".into()], exclude: vec![] }],
+            groups: vec![Pattern {
+                name: "G".into(),
+                include: vec!["Bin_*".into()],
+                exclude: vec![],
+            }],
+            merges: vec![Pattern {
+                name: "top".into(),
+                include: vec!["top*".into()],
+                exclude: vec![],
+            }],
         }
     }
 
@@ -649,10 +774,21 @@ mod tests {
         let y = parse(JSON).unwrap();
         assert_eq!(y.bins.len(), 3);
         assert!(!y.has_data);
-        assert_eq!(y.bins["Bin_B"]["top_Run2"], Yield { raw: 10.0, value: 4.0, error: 2.0 });
+        assert_eq!(
+            y.bins["Bin_B"]["top_Run2"],
+            Yield {
+                raw: 10.0,
+                value: 4.0,
+                error: 2.0
+            }
+        );
         assert!(!y.bins["Bin_A"].contains_key("bad"));
         assert!(parse("[]").is_err());
-        assert!(parse(r#"{"b": {"data_obs": {"nominal": [1, 1, 1]}}}"#).unwrap().has_data);
+        assert!(
+            parse(r#"{"b": {"data_obs": {"nominal": [1, 1, 1]}}}"#)
+                .unwrap()
+                .has_data
+        );
     }
 
     #[test]
@@ -710,9 +846,21 @@ mod tests {
             SumRow::parse("Top Only=top").unwrap(),
             SumRow::parse("All Signals@bottom").unwrap(),
         ];
-        let t = g[0].table_with_options(Mode::Yield, false, Summation::Plain, &[], &sums).unwrap();
+        let t = g[0]
+            .table_with_options(Mode::Yield, false, Summation::Plain, &[], &sums)
+            .unwrap();
         let visual_names: Vec<&str> = t.rows.iter().rev().map(|r| r.name.as_str()).collect();
-        assert_eq!(visual_names, ["top", "Top Only", "boson_Run2", "Total Bkg", "Signal_300_250", "All Signals"]);
+        assert_eq!(
+            visual_names,
+            [
+                "top",
+                "Top Only",
+                "boson_Run2",
+                "Total Bkg",
+                "Signal_300_250",
+                "All Signals"
+            ]
+        );
         // Top Only matches `top` ([9.0, 5.0])
         let top_only = t.rows.iter().find(|r| r.name == "Top Only").unwrap();
         assert_eq!(top_only.kind, Kind::Sum);

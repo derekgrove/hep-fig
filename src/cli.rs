@@ -199,7 +199,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut input = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value (see hep-fig --help)"));
+        let mut value = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or(format!("{name} needs a value (see hep-fig --help)"))
+        };
         match arg.as_str() {
             "--groups" => a.groups = Some(value("--groups")?.into()),
             "--labels" => a.labels = Some(value("--labels")?.into()),
@@ -288,19 +292,21 @@ fn resolve(input: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
         }
     }
     roots.sort();
-    let pattern = std::fs::read_dir(input.join("configs")).ok().and_then(|entries| {
-        let mut v: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains("FDpattern") && (n.ends_with(".yaml") || n.ends_with(".yml")))
-            })
-            .collect();
-        v.sort();
-        v.into_iter().next()
-    });
+    let pattern = std::fs::read_dir(input.join("configs"))
+        .ok()
+        .and_then(|entries| {
+            let mut v: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.contains("FDpattern") && (n.ends_with(".yaml") || n.ends_with(".yml"))
+                    })
+                })
+                .collect();
+            v.sort();
+            v.into_iter().next()
+        });
     match roots.len() {
         0 => Err(format!(
             "{}: found neither diagnostics.json nor datacards/*/fitDiagnostics.Test.root here",
@@ -310,7 +316,11 @@ fn resolve(input: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
         _ => Err(format!(
             "{}: several fitDiagnostics files; pass one of them:\n  {}",
             input.display(),
-            roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join("\n  ")
+            roots
+                .iter()
+                .map(|r| r.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n  ")
         )),
     }
 }
@@ -348,12 +358,24 @@ fn significance(a: &Args, quiet: bool) -> Result<Vec<PathBuf>, String> {
         .filter(|s| !s.points.is_empty())
         .collect();
     if selected.is_empty() {
-        let names: Vec<&str> = sets.iter().filter(|s| !s.points.is_empty()).map(|s| s.name.as_str()).collect();
-        return Err(format!("--set {} matches none of: {}", a.sets.join(", "), names.join(", ")));
+        let names: Vec<&str> = sets
+            .iter()
+            .filter(|s| !s.points.is_empty())
+            .map(|s| s.name.as_str())
+            .collect();
+        return Err(format!(
+            "--set {} matches none of: {}",
+            a.sets.join(", "),
+            names.join(", ")
+        ));
     }
     if a.list {
         for s in &selected {
-            let name = if s.name.is_empty() { "(one figure)" } else { &s.name };
+            let name = if s.name.is_empty() {
+                "(one figure)"
+            } else {
+                &s.name
+            };
             say!("{:<40} {:>3} signals", name, s.points.len());
         }
         return Ok(Vec::new());
@@ -396,7 +418,11 @@ fn cutflow2d(a: &Args, quiet: bool) -> Result<Vec<PathBuf>, String> {
         .collect();
     if selected.is_empty() {
         return Err(if a.only.is_empty() {
-            format!("no group of {} matches any bin of {}", groups_path.display(), found.yields.display())
+            format!(
+                "no group of {} matches any bin of {}",
+                groups_path.display(),
+                found.yields.display()
+            )
         } else {
             format!(
                 "--group {} matches no group with bins; `hep-fig cutflow2d {} --list` shows them",
@@ -407,7 +433,12 @@ fn cutflow2d(a: &Args, quiet: bool) -> Result<Vec<PathBuf>, String> {
     }
     if a.list {
         for g in &selected {
-            say!("{:<45} {:>3} bins {:>3} processes", g.name, g.bins.len(), g.processes.len());
+            say!(
+                "{:<45} {:>3} bins {:>3} processes",
+                g.name,
+                g.bins.len(),
+                g.processes.len()
+            );
         }
         return Ok(Vec::new());
     }
@@ -428,7 +459,13 @@ fn cutflow2d(a: &Args, quiet: bool) -> Result<Vec<PathBuf>, String> {
         .iter()
         .flat_map(|g| {
             a.modes.iter().filter_map(|&m| {
-                g.table_with_options(m, yields.has_data, crate::cutflow::Summation::Plain, &a.signals, &a.sum_rows)
+                g.table_with_options(
+                    m,
+                    yields.has_data,
+                    crate::cutflow::Summation::Plain,
+                    &a.signals,
+                    &a.sum_rows,
+                )
             })
         })
         .collect();
@@ -440,7 +477,11 @@ fn cutflow2d(a: &Args, quiet: bool) -> Result<Vec<PathBuf>, String> {
     let mut written = Vec::new();
     for t in &tables {
         let canvas = style.cutflow2d(t, lumi)?;
-        let path = output(&out, single, style.cutflow2d_path(&t.group, t.mode.name(), &a.format));
+        let path = output(
+            &out,
+            single,
+            style.cutflow2d_path(&t.group, t.mode.name(), &a.format),
+        );
         canvas.save(&path, a.dpi)?;
         if !quiet {
             say!("{}", path.display());
@@ -527,7 +568,9 @@ pub fn run_collect(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String>
         return Ok(Vec::new());
     }
     if figure == "groups" {
-        let [file] = rest else { return Err("usage: hep-fig groups <FDpattern.yaml or groups.toml>".into()) };
+        let [file] = rest else {
+            return Err("usage: hep-fig groups <FDpattern.yaml or groups.toml>".into());
+        };
         print!("{}", Groups::load(Path::new(file))?.to_toml());
         return Ok(Vec::new());
     }
@@ -585,11 +628,17 @@ pub fn run_collect(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String>
     let selected: Vec<_> = groups
         .assign(&shapes.channels)
         .into_iter()
-        .filter(|(g, _)| a.only.is_empty() || a.only.iter().any(|o| crate::groups::wildcard(o, &g.name)))
+        .filter(|(g, _)| {
+            a.only.is_empty() || a.only.iter().any(|o| crate::groups::wildcard(o, &g.name))
+        })
         .collect();
     if selected.is_empty() {
         return Err(if a.only.is_empty() {
-            format!("no group of {} matches any channel of {}", groups_path.display(), source.display())
+            format!(
+                "no group of {} matches any channel of {}",
+                groups_path.display(),
+                source.display()
+            )
         } else {
             format!(
                 "--group {} matches no group with channels; `hep-fig stack {} --list` shows them",
@@ -621,9 +670,14 @@ pub fn run_collect(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String>
     }
     let mut written = Vec::new();
     for &fit in &a.fits {
-        let f = shapes.fit(fit).ok_or(format!("{}: no {fit}", source.display()))?;
+        let f = shapes
+            .fit(fit)
+            .ok_or(format!("{}: no {fit}", source.display()))?;
         for (g, channels) in &selected {
-            let given = labels.iter().find(|(name, _)| *name == g.name).map(|(_, l)| l);
+            let given = labels
+                .iter()
+                .find(|(name, _)| *name == g.name)
+                .map(|(_, l)| l);
             let mut channels = channels.clone();
             match given {
                 Some(l) => {
@@ -643,7 +697,13 @@ pub fn run_collect(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String>
                 None => style.order_channels(&mut channels),
             }
             let stack = stack::build_with_signals(f, &channels, &groups.merges, &a.signals);
-            let figure = StackFigure { group: g, all_groups: &groups.groups, labels: given, fit, stack };
+            let figure = StackFigure {
+                group: g,
+                all_groups: &groups.groups,
+                labels: given,
+                fit,
+                stack,
+            };
             let canvas = style.stack(&figure)?;
             let path = match &single_ext {
                 Some(_) => out.clone(),

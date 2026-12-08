@@ -13,9 +13,9 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Stroke};
 
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines, json_f64_vec,
-    json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, LegendObstacles, LegendPos,
-    LineStyle, Meta, RichLegendItem, H, W,
+    draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
+    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color,
+    LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -109,33 +109,58 @@ impl SpectrumSpec {
         let meta = Meta::from_json(&v, "p_{T} [GeV/c]", "R_{AA}", false);
         let theme = meta.theme;
 
-        let arr = v.get("series").and_then(Value::as_array).ok_or("missing array \"series\"")?;
+        let arr = v
+            .get("series")
+            .and_then(Value::as_array)
+            .ok_or("missing array \"series\"")?;
         if arr.is_empty() {
             return Err("\"series\" cannot be empty".into());
         }
         let mut series = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item.get("label").and_then(Value::as_str).unwrap_or("Data").to_string();
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Data")
+                .to_string();
             let x = json_f64_vec(item, "x")?;
             let y = json_f64_vec(item, "y")?;
             if x.is_empty() || x.len() != y.len() {
-                return Err(format!("series[{i}] requires non-empty equal-length \"x\" and \"y\""));
+                return Err(format!(
+                    "series[{i}] requires non-empty equal-length \"x\" and \"y\""
+                ));
             }
             let n = x.len();
             let stat = json_opt_f64_vec(item, "stat")?;
-            let stat_lo = json_opt_f64_vec(item, "stat_lo")?.or_else(|| stat.clone()).unwrap_or_else(|| vec![0.0; n]);
-            let stat_hi = json_opt_f64_vec(item, "stat_hi")?.or(stat).unwrap_or_else(|| vec![0.0; n]);
+            let stat_lo = json_opt_f64_vec(item, "stat_lo")?
+                .or_else(|| stat.clone())
+                .unwrap_or_else(|| vec![0.0; n]);
+            let stat_hi = json_opt_f64_vec(item, "stat_hi")?
+                .or(stat)
+                .unwrap_or_else(|| vec![0.0; n]);
             let syst = json_opt_f64_vec(item, "syst")?;
-            let syst_lo = json_opt_f64_vec(item, "syst_lo")?.or_else(|| syst.clone()).unwrap_or_else(|| vec![0.0; n]);
-            let syst_hi = json_opt_f64_vec(item, "syst_hi")?.or(syst).unwrap_or_else(|| vec![0.0; n]);
-            if stat_lo.len() != n || stat_hi.len() != n || syst_lo.len() != n || syst_hi.len() != n {
+            let syst_lo = json_opt_f64_vec(item, "syst_lo")?
+                .or_else(|| syst.clone())
+                .unwrap_or_else(|| vec![0.0; n]);
+            let syst_hi = json_opt_f64_vec(item, "syst_hi")?
+                .or(syst)
+                .unwrap_or_else(|| vec![0.0; n]);
+            if stat_lo.len() != n || stat_hi.len() != n || syst_lo.len() != n || syst_hi.len() != n
+            {
                 return Err(format!("series[{i}] uncertainty array length mismatch"));
             }
-            let box_width = item.get("box_width").and_then(Value::as_f64).filter(|&w| w > 0.0);
+            let box_width = item
+                .get("box_width")
+                .and_then(Value::as_f64)
+                .filter(|&w| w > 0.0);
             let color = theme.parse_color(item.get("color").and_then(Value::as_str), i);
             let marker = parse_marker(item.get("marker"), Some(MARKERS[i % MARKERS.len()]))
                 .unwrap_or(MARKERS[i % MARKERS.len()]);
-            let marker_size = item.get("marker_size").and_then(Value::as_f64).unwrap_or(1.25).clamp(0.2, 4.0);
+            let marker_size = item
+                .get("marker_size")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.25)
+                .clamp(0.2, 4.0);
             let marker_edge_color = item
                 .get("marker_edge_color")
                 .and_then(Value::as_str)
@@ -161,32 +186,70 @@ impl SpectrumSpec {
         let mut theory = Vec::new();
         if let Some(tarr) = v.get("theory").and_then(Value::as_array) {
             for (i, item) in tarr.iter().enumerate() {
-                let label = item.get("label").and_then(Value::as_str).unwrap_or("Theory").to_string();
+                let label = item
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Theory")
+                    .to_string();
                 let x = json_f64_vec(item, "x")?;
                 let y = json_f64_vec(item, "y")?;
                 if x.len() < 2 || x.len() != y.len() {
-                    return Err(format!("theory[{i}] requires matching \"x\" and \"y\" (>= 2 points)"));
+                    return Err(format!(
+                        "theory[{i}] requires matching \"x\" and \"y\" (>= 2 points)"
+                    ));
                 }
                 let err_lo = json_opt_f64_vec(item, "err_lo")?;
                 let err_hi = json_opt_f64_vec(item, "err_hi")?;
-                let color = theme.parse_color(item.get("color").and_then(Value::as_str), series.len() + i);
-                let style = LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
-                let fill_alpha = item.get("fill_alpha").and_then(Value::as_f64).unwrap_or(0.22).clamp(0.0, 1.0);
-                theory.push(TheoryCurve { label, x, y, err_lo, err_hi, color, style, fill_alpha });
+                let color =
+                    theme.parse_color(item.get("color").and_then(Value::as_str), series.len() + i);
+                let style =
+                    LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
+                let fill_alpha = item
+                    .get("fill_alpha")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.22)
+                    .clamp(0.0, 1.0);
+                theory.push(TheoryCurve {
+                    label,
+                    x,
+                    y,
+                    err_lo,
+                    err_hi,
+                    color,
+                    style,
+                    fill_alpha,
+                });
             }
         }
 
         let ref_line = v.get("ref_line").and_then(Value::as_f64);
-        let norm_err = v.get("norm_err").and_then(Value::as_f64).map(f64::abs).filter(|&e| e > 0.0);
+        let norm_err = v
+            .get("norm_err")
+            .and_then(Value::as_f64)
+            .map(f64::abs)
+            .filter(|&e| e > 0.0);
         let norm_label = v
             .get("norm_label")
             .and_then(Value::as_str)
             .map(String::from)
             .unwrap_or_else(|| {
-                norm_err.map(|e| format!("Global norm. (#pm {:.1}%)", e * 100.0)).unwrap_or_default()
+                norm_err
+                    .map(|e| format!("Global norm. (#pm {:.1}%)", e * 100.0))
+                    .unwrap_or_default()
             });
-        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::BottomRight);
-        Ok(SpectrumSpec { meta, series, theory, ref_line, norm_err, norm_label, legend_pos })
+        let legend_pos = LegendPos::parse(
+            v.get("legend_pos").and_then(Value::as_str),
+            LegendPos::BottomRight,
+        );
+        Ok(SpectrumSpec {
+            meta,
+            series,
+            theory,
+            ref_line,
+            norm_err,
+            norm_label,
+            legend_pos,
+        })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -242,7 +305,14 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
             ((lo.max(1e-6) * 0.3), hi.max(1e-3) * 15.0)
         } else {
             let span = (hi - lo.min(0.0)).max(0.5);
-            (lo.min(0.0), hi + if theme.label_loc.is_inside() { 0.42 * span } else { 0.25 * span })
+            (
+                lo.min(0.0),
+                hi + if theme.label_loc.is_inside() {
+                    0.42 * span
+                } else {
+                    0.25 * span
+                },
+            )
         }
     });
 
@@ -250,8 +320,25 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
     f.logx = spec.meta.log_x;
     f.logy = spec.meta.log_y;
 
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
-    draw_axes_with_grid(&mut c, &pad, &pad_rect, &f, &spec.meta.x_title, &spec.meta.y_title, true, theme, spec.meta.grid);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
+    draw_axes_with_grid(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.x_title,
+        &spec.meta.y_title,
+        true,
+        theme,
+        spec.meta.grid,
+    );
 
     let clamp_lo = if f.logy { f.ymin * 0.5 } else { f.ymin };
     let mut obstacles = LegendObstacles::with_prefer(&[
@@ -265,7 +352,14 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
     let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
 
-    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &f,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
 
     // 1. Optional horizontal reference line + global normalization uncertainty box
     let norm_col = Color(0.65, 0.65, 0.65);
@@ -279,7 +373,14 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
             let yb = f.py(f.uy((rl - ne).max(clamp_lo)));
             c.root_box(f.x1 - bw - 6.0, yt, f.x1 - 6.0, yb, norm_col, 0.55);
             let outline = Stroke::solid(Color(0.35, 0.35, 0.35), 1.0 * c.line_unit());
-            c.rect(f.x1 - bw - 6.0, yt, bw, (yb - yt).abs(), None, Some(&outline));
+            c.rect(
+                f.x1 - bw - 6.0,
+                yt,
+                bw,
+                (yb - yt).abs(),
+                None,
+                Some(&outline),
+            );
             obstacles.push_rect(f.x1 - bw - 6.0, yt, f.x1 - 6.0, yb, 0.9);
         }
     }
@@ -298,13 +399,20 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
             for i in 0..th.x.len().saturating_sub(1) {
                 let x0 = f.px(f.ux(th.x[i]));
                 let x1 = f.px(f.ux(th.x[i + 1]));
-                let yt = f.py(f.uy((th.y[i] + ehi[i]).max(clamp_lo))).min(f.py(f.uy((th.y[i + 1] + ehi[i + 1]).max(clamp_lo))));
-                let yb = f.py(f.uy((th.y[i] - elo[i]).max(clamp_lo))).max(f.py(f.uy((th.y[i + 1] - elo[i + 1]).max(clamp_lo))));
+                let yt = f
+                    .py(f.uy((th.y[i] + ehi[i]).max(clamp_lo)))
+                    .min(f.py(f.uy((th.y[i + 1] + ehi[i + 1]).max(clamp_lo))));
+                let yb = f
+                    .py(f.uy((th.y[i] - elo[i]).max(clamp_lo)))
+                    .max(f.py(f.uy((th.y[i + 1] - elo[i + 1]).max(clamp_lo))));
                 obstacles.push_rect(x0, yt, x1, yb, 0.5);
             }
         }
         let pts: Vec<(f64, f64)> =
-            th.x.iter().zip(&th.y).map(|(&x, &y)| (f.px(f.ux(x)), f.py(f.uy(y.max(clamp_lo))))).collect();
+            th.x.iter()
+                .zip(&th.y)
+                .map(|(&x, &y)| (f.px(f.ux(x)), f.py(f.uy(y.max(clamp_lo)))))
+                .collect();
         let pen = th.style.stroke(&c, th.color, 2.3);
         c.polyline(&pts, &pen);
         obstacles.push_polyline(pts, 0.9);
@@ -325,7 +433,14 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
             let y_top = f.py(f.uy((s.y[i] + s.syst_hi[i]).max(clamp_lo)));
             let y_bot = f.py(f.uy((s.y[i] - s.syst_lo[i]).max(clamp_lo)));
             c.root_box(cx - half_px, y_top, cx + half_px, y_bot, s.color, 0.16);
-            c.rect(cx - half_px, y_top, 2.0 * half_px, (y_bot - y_top).abs(), None, Some(&box_outline));
+            c.rect(
+                cx - half_px,
+                y_top,
+                2.0 * half_px,
+                (y_bot - y_top).abs(),
+                None,
+                Some(&box_outline),
+            );
             obstacles.push_rect(cx - half_px, y_top, cx + half_px, y_bot, 0.8);
         }
     }
@@ -343,20 +458,55 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
             obstacles.push_segment((cx, y_bot), (cx, y_top), 0.7);
             obstacles.push_point(cx, cy, 1.0);
             if cm {
-                draw_marker_with_edge(&mut c, s.marker, cx, cy, s.marker_size, s.color, s.marker_edge_color);
-            } else if s.x[i] >= xmin - eps_x && s.x[i] <= xmax + eps_x && s.y[i] >= ymin - eps_y && s.y[i] <= ymax + eps_y {
-                unclipped_markers.push((s.marker, cx, cy, s.marker_size, s.color, s.marker_edge_color));
+                draw_marker_with_edge(
+                    &mut c,
+                    s.marker,
+                    cx,
+                    cy,
+                    s.marker_size,
+                    s.color,
+                    s.marker_edge_color,
+                );
+            } else if s.x[i] >= xmin - eps_x
+                && s.x[i] <= xmax + eps_x
+                && s.y[i] >= ymin - eps_y
+                && s.y[i] <= ymax + eps_y
+            {
+                unclipped_markers.push((
+                    s.marker,
+                    cx,
+                    cy,
+                    s.marker_size,
+                    s.color,
+                    s.marker_edge_color,
+                ));
             }
         }
     }
 
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
     for (m, cx, cy, msz, col, edge) in unclipped_markers {
         draw_marker_with_edge(&mut c, m, cx, cy, msz, col, edge);
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
@@ -397,7 +547,19 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
         });
     }
 
-    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.031, 20.0, &obstacles);
+    place_legend(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta,
+        header_bot,
+        spec.legend_pos,
+        &items,
+        0.031,
+        20.0,
+        &obstacles,
+    );
     Ok(c)
 }
 

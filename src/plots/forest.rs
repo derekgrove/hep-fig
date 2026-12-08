@@ -14,8 +14,8 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    dotted_grid, draw_annotations, draw_marker_with_edge, draw_ref_lines, parse_marker, resolve_color, LineStyle, Meta,
-    TitleAlign,
+    dotted_grid, draw_annotations, draw_marker_with_edge, draw_ref_lines, parse_marker,
+    resolve_color, LineStyle, Meta, TitleAlign,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -85,13 +85,20 @@ impl ForestSpec {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         let meta = Meta::from_json(&v, "Measured value", "", false);
         let theme = meta.theme;
-        let arr = v.get("entries").and_then(Value::as_array).ok_or("missing array \"entries\"")?;
+        let arr = v
+            .get("entries")
+            .and_then(Value::as_array)
+            .ok_or("missing array \"entries\"")?;
         if arr.is_empty() {
             return Err("\"entries\" cannot be empty".into());
         }
         let mut entries = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item.get("label").and_then(Value::as_str).unwrap_or("Entry").to_string();
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Entry")
+                .to_string();
             let value = item
                 .get("value")
                 .and_then(Value::as_f64)
@@ -104,20 +111,28 @@ impl ForestSpec {
             let syst_lo = f("syst_lo").or(syst);
             let syst_hi = f("syst_hi").or(syst);
             let tot = f("tot");
-            let tot_lo = f("tot_lo").or(tot).unwrap_or_else(|| match (stat_lo, syst_lo) {
-                (Some(a), Some(b)) => a.hypot(b),
-                (Some(a), None) => a,
-                (None, Some(b)) => b,
-                (None, None) => 0.0,
-            });
-            let tot_hi = f("tot_hi").or(tot).unwrap_or_else(|| match (stat_hi, syst_hi) {
-                (Some(a), Some(b)) => a.hypot(b),
-                (Some(a), None) => a,
-                (None, Some(b)) => b,
-                (None, None) => 0.0,
-            });
+            let tot_lo = f("tot_lo")
+                .or(tot)
+                .unwrap_or_else(|| match (stat_lo, syst_lo) {
+                    (Some(a), Some(b)) => a.hypot(b),
+                    (Some(a), None) => a,
+                    (None, Some(b)) => b,
+                    (None, None) => 0.0,
+                });
+            let tot_hi = f("tot_hi")
+                .or(tot)
+                .unwrap_or_else(|| match (stat_hi, syst_hi) {
+                    (Some(a), Some(b)) => a.hypot(b),
+                    (Some(a), None) => a,
+                    (None, Some(b)) => b,
+                    (None, None) => 0.0,
+                });
             let bold = item.get("bold").and_then(Value::as_bool).unwrap_or(false);
-            let default_col = if bold { Color::BLACK } else { Color::hex("#1F5A99").unwrap() };
+            let default_col = if bold {
+                Color::BLACK
+            } else {
+                Color::hex("#1F5A99").unwrap()
+            };
             let color = item
                 .get("color")
                 .and_then(Value::as_str)
@@ -130,7 +145,10 @@ impl ForestSpec {
                 .and_then(Value::as_str)
                 .and_then(|s| resolve_color(s, Some(theme)));
             let clip_markers = item.get("clip_markers").and_then(Value::as_bool);
-            let divider_above = item.get("divider_above").and_then(Value::as_bool).unwrap_or(false);
+            let divider_above = item
+                .get("divider_above")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             entries.push(ForestEntry {
                 label,
                 value,
@@ -148,11 +166,31 @@ impl ForestSpec {
         }
         let ref_value = v.get("ref_value").and_then(Value::as_f64);
         let ref_err = v.get("ref_err").and_then(Value::as_f64).map(f64::abs);
-        let ref_label = v.get("ref_label").and_then(Value::as_str).unwrap_or("SM prediction").to_string();
-        let show_values = v.get("show_values").and_then(Value::as_bool).unwrap_or(true);
+        let ref_label = v
+            .get("ref_label")
+            .and_then(Value::as_str)
+            .unwrap_or("SM prediction")
+            .to_string();
+        let show_values = v
+            .get("show_values")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let precision = v.get("precision").and_then(Value::as_u64).unwrap_or(2) as usize;
-        let unit = v.get("unit").and_then(Value::as_str).unwrap_or("").to_string();
-        Ok(ForestSpec { meta, entries, ref_value, ref_err, ref_label, show_values, precision, unit })
+        let unit = v
+            .get("unit")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Ok(ForestSpec {
+            meta,
+            entries,
+            ref_value,
+            ref_err,
+            ref_label,
+            show_values,
+            precision,
+            unit,
+        })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -166,10 +204,21 @@ fn format_value(e: &ForestEntry, prec: usize, unit: &str) -> String {
     let base = if (e.tot_lo - e.tot_hi).abs() <= eps {
         format!("{:.*} #pm {:.*}", prec, e.value, prec, e.tot_hi)
     } else {
-        format!("{:.*} ^{{+{:.*}}}_{{-{:.*}}}", prec, e.value, prec, e.tot_hi, prec, e.tot_lo)
+        format!(
+            "{:.*} ^{{+{:.*}}}_{{-{:.*}}}",
+            prec, e.value, prec, e.tot_hi, prec, e.tot_lo
+        )
     };
-    let with_unit = if unit.is_empty() { base } else { format!("{base} {unit}") };
-    if e.bold { format!("#bf{{{with_unit}}}") } else { with_unit }
+    let with_unit = if unit.is_empty() {
+        base
+    } else {
+        format!("{base} {unit}")
+    };
+    if e.bold {
+        format!("#bf{{{with_unit}}}")
+    } else {
+        with_unit
+    }
 }
 
 /// Render a horizontal measurement summary / forest plot.
@@ -181,7 +230,10 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     let top_px = 58.0;
     let bot_px = 86.0;
     let frame_h = key_band + n as f64 * row_h;
-    let h = spec.meta.height.unwrap_or((top_px + frame_h + bot_px).max(400.0));
+    let h = spec
+        .meta
+        .height
+        .unwrap_or((top_px + frame_h + bot_px).max(400.0));
     let pt = 566.929_133_858_267_7 / w;
     let mut c = Canvas::new(w, h, pt);
     c.set_page((w * pt).ceil(), (h * pt).ceil());
@@ -207,12 +259,28 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     let theme = spec.meta.theme;
     let left_frac = 0.23;
     let right_frac = if spec.show_values { 0.23 } else { 0.04 };
-    let f = pad_rect.frame(left_frac, right_frac, bot_px / h, top_px / h, xmin, xmax, 0.0, n as f64);
+    let f = pad_rect.frame(
+        left_frac,
+        right_frac,
+        bot_px / h,
+        top_px / h,
+        xmin,
+        xmax,
+        0.0,
+        n as f64,
+    );
     let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
     let grid = dotted_grid(&c);
     let xdiv = axis::linear(f.xmin, f.xmax, 508);
 
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
 
     // X-axis & vertical grid
     HorizontalAxis {
@@ -239,14 +307,28 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
     c.begin_clip(f.x0, data_top, f.x1 - f.x0, f.bottom - data_top);
 
-    draw_ref_lines(&mut c, &pad, &data_frame, &spec.meta.vlines, &spec.meta.hlines, theme);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &data_frame,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
 
     // Optional reference prediction vertical band + line
     let ref_col = Color::hex("#3D9350").unwrap();
     if let Some(rv) = spec.ref_value {
         if let Some(re) = spec.ref_err {
             if re > 0.0 {
-                c.root_box(f.px(rv - re), data_top, f.px(rv + re), f.bottom, ref_col, 0.20);
+                c.root_box(
+                    f.px(rv - re),
+                    data_top,
+                    f.px(rv + re),
+                    f.bottom,
+                    ref_col,
+                    0.20,
+                );
             }
         }
         let rpen = LineStyle::Dashed.stroke(&c, ref_col, 1.8);
@@ -255,11 +337,21 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     }
 
     // Alternating subtle row tinting & optional section dividers
-    let has_stat = spec.entries.iter().any(|e| e.stat_lo.is_some() || e.stat_hi.is_some());
+    let has_stat = spec
+        .entries
+        .iter()
+        .any(|e| e.stat_lo.is_some() || e.stat_hi.is_some());
     for (i, e) in spec.entries.iter().enumerate() {
         let cy = data_top + (i as f64 + 0.5) * row_h;
         if e.bold {
-            c.root_box(f.x0, cy - 0.5 * row_h, f.x1, cy + 0.5 * row_h, Color(0.94, 0.96, 0.99), 1.0);
+            c.root_box(
+                f.x0,
+                cy - 0.5 * row_h,
+                f.x1,
+                cy + 0.5 * row_h,
+                Color(0.94, 0.96, 0.99),
+                1.0,
+            );
         }
         if e.divider_above {
             let div_y = cy - 0.5 * row_h;
@@ -293,12 +385,28 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
         let msz = if e.bold { 1.45 } else { 1.3 };
         let cm = e.clip_markers.unwrap_or(spec.meta.clip_markers);
         if cm {
-            draw_marker_with_edge(&mut c, e.marker, x_val, cy, msz, e.color, e.marker_edge_color);
+            draw_marker_with_edge(
+                &mut c,
+                e.marker,
+                x_val,
+                cy,
+                msz,
+                e.color,
+                e.marker_edge_color,
+            );
         } else if e.value >= xmin - eps_x && e.value <= xmax + eps_x {
             unclipped_markers.push((e.marker, x_val, cy, msz, e.color, e.marker_edge_color));
         }
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &data_frame, &spec.meta.annotations, theme.font, true);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &data_frame,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
 
     // Horizontal legend strip inside top of frame (guaranteed zero overlap with points)
@@ -316,14 +424,20 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
         marker::draw(&mut c, 20, kx + 16.0, key_y, 1.2, ex_col);
         let lbl = "Stat. (thick) / Total (thin)";
         Latex::new(lbl, pix(kx + 40.0), pix(key_y), key_sz, theme.font, 12).draw(&mut c, &pad);
-        kx += 56.0 + Latex::new(lbl, 0.0, 0.0, key_sz, theme.font, 12).size(&pad).width;
+        kx += 56.0
+            + Latex::new(lbl, 0.0, 0.0, key_sz, theme.font, 12)
+                .size(&pad)
+                .width;
     } else {
         let outer = Stroke::solid(ex_col, 1.9 * c.line_unit());
         c.line(kx, key_y, kx + 28.0, key_y, &outer);
         marker::draw(&mut c, 20, kx + 14.0, key_y, 1.2, ex_col);
         let lbl = "Measurement #pm Total";
         Latex::new(lbl, pix(kx + 36.0), pix(key_y), key_sz, theme.font, 12).draw(&mut c, &pad);
-        kx += 52.0 + Latex::new(lbl, 0.0, 0.0, key_sz, theme.font, 12).size(&pad).width;
+        kx += 52.0
+            + Latex::new(lbl, 0.0, 0.0, key_sz, theme.font, 12)
+                .size(&pad)
+                .width;
     }
     if spec.ref_value.is_some() {
         if spec.ref_err.unwrap_or(0.0) > 0.0 {
@@ -331,7 +445,15 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
         }
         let rpen = LineStyle::Dashed.stroke(&c, ref_col, 1.8);
         c.line(kx + 12.0, key_y - 9.0, kx + 12.0, key_y + 9.0, &rpen);
-        Latex::new(&spec.ref_label, pix(kx + 32.0), pix(key_y), key_sz, theme.font, 12).draw(&mut c, &pad);
+        Latex::new(
+            &spec.ref_label,
+            pix(kx + 32.0),
+            pix(key_y),
+            key_sz,
+            theme.font,
+            12,
+        )
+        .draw(&mut c, &pad);
     }
 
     // Frame outline + top/bottom x-ticks
@@ -342,11 +464,26 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
         c.line(x, f.bottom - len, x, f.bottom, &black);
         c.line(x, f.top, x, f.top + len * 0.65, &black);
     }
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        None,
+        Some(&black),
+    );
     for (m, x_val, cy, msz, col, edge) in unclipped_markers {
         draw_marker_with_edge(&mut c, m, x_val, cy, msz, col, edge);
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &data_frame, &spec.meta.annotations, theme.font, false);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &data_frame,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
 
     // Left-hand row labels (auto-fitted into left margin)
     let left_avail = (f.x0 - 24.0).max(80.0);
@@ -355,8 +492,14 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
         .entries
         .iter()
         .map(|e| {
-            let txt = if e.bold { format!("#bf{{{}}}", e.label) } else { e.label.clone() };
-            Latex::new(&txt, 0.0, 0.0, lsz, theme.font, 32).size(&pad).width
+            let txt = if e.bold {
+                format!("#bf{{{}}}", e.label)
+            } else {
+                e.label.clone()
+            };
+            Latex::new(&txt, 0.0, 0.0, lsz, theme.font, 32)
+                .size(&pad)
+                .width
         })
         .fold(0.0f64, f64::max);
     if max_lw > left_avail && max_lw > 0.0 {
@@ -364,7 +507,11 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     }
     for (i, e) in spec.entries.iter().enumerate() {
         let cy = data_top + (i as f64 + 0.5) * row_h;
-        let txt = if e.bold { format!("#bf{{{}}}", e.label) } else { e.label.clone() };
+        let txt = if e.bold {
+            format!("#bf{{{}}}", e.label)
+        } else {
+            e.label.clone()
+        };
         Latex::new(&txt, pix(f.x0 - 12.0), pix(cy), lsz, theme.font, 32).draw(&mut c, &pad);
         if e.divider_above {
             let div_y = cy - 0.5 * row_h;
@@ -379,11 +526,19 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     // Right-hand numeric column
     if spec.show_values {
         let right_avail = (w - f.x1 - 24.0).max(80.0);
-        let formatted: Vec<String> = spec.entries.iter().map(|e| format_value(e, spec.precision, &spec.unit)).collect();
+        let formatted: Vec<String> = spec
+            .entries
+            .iter()
+            .map(|e| format_value(e, spec.precision, &spec.unit))
+            .collect();
         let mut rsz = 0.034;
         let max_rw = formatted
             .iter()
-            .map(|s| Latex::new(s, 0.0, 0.0, rsz, theme.font, 12).size(&pad).width)
+            .map(|s| {
+                Latex::new(s, 0.0, 0.0, rsz, theme.font, 12)
+                    .size(&pad)
+                    .width
+            })
             .fold(0.0f64, f64::max);
         if max_rw > right_avail && max_rw > 0.0 {
             rsz *= right_avail / max_rw;
@@ -397,7 +552,15 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     // Header aligned across full plot area (left of frame to right of value column)
     let hdr_y = pix(f.top - 10.0);
     if !spec.meta.cms_label.is_empty() {
-        Latex::new(&spec.meta.cms_label, pix(f.x0), hdr_y, 0.042, theme.font, 11).draw(&mut c, &pad);
+        Latex::new(
+            &spec.meta.cms_label,
+            pix(f.x0),
+            hdr_y,
+            0.042,
+            theme.font,
+            11,
+        )
+        .draw(&mut c, &pad);
     }
     if !spec.meta.lumi_label.is_empty() {
         let rx = if spec.show_values { w - 18.0 } else { f.x1 };
@@ -408,8 +571,15 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
             TitleAlign::Center => (0.5 * (f.x0 + f.x1), 22),
             TitleAlign::End => (f.x1, 32),
         };
-        Latex::new(&spec.meta.x_title, pix(tx), pix(f.bottom + 54.0), 0.042, theme.font, align)
-            .draw(&mut c, &pad);
+        Latex::new(
+            &spec.meta.x_title,
+            pix(tx),
+            pix(f.bottom + 54.0),
+            0.042,
+            theme.font,
+            align,
+        )
+        .draw(&mut c, &pad);
     }
     Ok(c)
 }

@@ -37,7 +37,8 @@ pub const PT: f64 = 566.929_133_858_267_7 / W;
 
 /// Petroff's CMS colourblind-safe categorical palette (arXiv:2107.02270).
 pub const PALETTE: [&str; 10] = [
-    "#3F90DA", "#FFA90E", "#BD1F01", "#832DB6", "#A96B59", "#3D9350", "#E76300", "#94A4A2", "#6CA3A8", "#717581",
+    "#3F90DA", "#FFA90E", "#BD1F01", "#832DB6", "#A96B59", "#3D9350", "#E76300", "#94A4A2",
+    "#6CA3A8", "#717581",
 ];
 
 /// Configurable major/minor grid styling shared across plots.
@@ -76,16 +77,42 @@ impl GridConfig {
         let base_grid = v.get("grid").and_then(Value::as_bool);
         let gx = v.get("grid_x").and_then(Value::as_bool);
         let gy = v.get("grid_y").and_then(Value::as_bool);
-        let minor = v.get("minor_grid").and_then(Value::as_bool).unwrap_or(false);
+        let minor = v
+            .get("minor_grid")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let explicit = base_grid.is_some() || gx.is_some() || gy.is_some() || minor;
         let def = base_grid.unwrap_or(theme.grid);
         let x = gx.unwrap_or(def);
         let y = gy.unwrap_or(def);
-        let style = LineStyle::parse(v.get("grid_style").and_then(Value::as_str), LineStyle::Dotted);
-        let color = v.get("grid_color").and_then(Value::as_str).and_then(|s| resolve_color(s, Some(theme)));
-        let width = v.get("grid_width").and_then(Value::as_f64).unwrap_or(0.9).clamp(0.2, 6.0);
-        let alpha = v.get("grid_alpha").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
-        Self { x, y, minor, explicit, style, color, width, alpha }
+        let style = LineStyle::parse(
+            v.get("grid_style").and_then(Value::as_str),
+            LineStyle::Dotted,
+        );
+        let color = v
+            .get("grid_color")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)));
+        let width = v
+            .get("grid_width")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.9)
+            .clamp(0.2, 6.0);
+        let alpha = v
+            .get("grid_alpha")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        Self {
+            x,
+            y,
+            minor,
+            explicit,
+            style,
+            color,
+            width,
+            alpha,
+        }
     }
 }
 
@@ -119,14 +146,20 @@ impl RefLine {
             .or_else(|| item.get("value"))
             .and_then(Value::as_f64)
             .filter(|x| x.is_finite())?;
-        let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+        let label = item
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let color = item
             .get("color")
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)))
             .unwrap_or(Color(0.25, 0.25, 0.25));
         let style = LineStyle::parse(
-            item.get("style").or_else(|| item.get("line_style")).and_then(Value::as_str),
+            item.get("style")
+                .or_else(|| item.get("line_style"))
+                .and_then(Value::as_str),
             LineStyle::Dashed,
         );
         let width = item
@@ -142,10 +175,22 @@ impl RefLine {
                 _ => None,
             }
         });
-        Some(Self { pos, label, color, style, width, label_right })
+        Some(Self {
+            pos,
+            label,
+            color,
+            style,
+            width,
+            label_right,
+        })
     }
 
-    pub fn parse_list(v: &Value, key: &str, axis_key: &str, theme: Theme) -> Result<Vec<Self>, String> {
+    pub fn parse_list(
+        v: &Value,
+        key: &str,
+        axis_key: &str,
+        theme: Theme,
+    ) -> Result<Vec<Self>, String> {
         let Some(arr) = v.get(key).and_then(Value::as_array) else {
             return Ok(Vec::new());
         };
@@ -163,7 +208,9 @@ impl RefLine {
         let Some(arr) = v.get(key).and_then(Value::as_array) else {
             return Vec::new();
         };
-        arr.iter().filter_map(|item| Self::parse_one(item, axis_key, theme)).collect()
+        arr.iter()
+            .filter_map(|item| Self::parse_one(item, axis_key, theme))
+            .collect()
     }
 }
 
@@ -181,7 +228,10 @@ pub enum LegendPos {
 
 impl LegendPos {
     pub fn parse(s: Option<&str>, default: Self) -> Self {
-        match s.map(|v| v.trim().to_ascii_lowercase().replace(['_', ' '], "-")).as_deref() {
+        match s
+            .map(|v| v.trim().to_ascii_lowercase().replace(['_', ' '], "-"))
+            .as_deref()
+        {
             Some("auto" | "best") => Self::Auto,
             Some("top-right" | "upper-right" | "right") => Self::TopRight,
             Some("top-left" | "upper-left" | "left") => Self::TopLeft,
@@ -234,7 +284,11 @@ fn parse_align(v: Option<&Value>, default: u8) -> u8 {
             return n as u8;
         }
     }
-    match v.as_str().map(|s| s.trim().to_ascii_lowercase().replace(['_', ' '], "-")).as_deref() {
+    match v
+        .as_str()
+        .map(|s| s.trim().to_ascii_lowercase().replace(['_', ' '], "-"))
+        .as_deref()
+    {
         Some("left" | "center-left" | "middle-left") => 12,
         Some("center" | "centre" | "middle") => 22,
         Some("right" | "center-right" | "middle-right") => 32,
@@ -258,24 +312,36 @@ impl Annotation {
             let Some(text) = item.get("text").and_then(Value::as_str) else {
                 continue;
             };
-            let (Some(x), Some(y)) = (item.get("x").and_then(Value::as_f64), item.get("y").and_then(Value::as_f64)) else {
+            let (Some(x), Some(y)) = (
+                item.get("x").and_then(Value::as_f64),
+                item.get("y").and_then(Value::as_f64),
+            ) else {
                 continue;
             };
             if !x.is_finite() || !y.is_finite() {
                 continue;
             }
-            let coords = match item.get("coords").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+            let coords = match item
+                .get("coords")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
                 Some("axes" | "frame" | "rel" | "relative") => AnnotationCoords::Axes,
                 Some("ndc" | "canvas" | "figure") => AnnotationCoords::Ndc,
                 _ => AnnotationCoords::Data,
             };
-            let angle = item.get("angle").and_then(Value::as_f64).filter(|a| a.is_finite());
+            let angle = item
+                .get("angle")
+                .and_then(Value::as_f64)
+                .filter(|a| a.is_finite());
             let angle_data = item
                 .get("angle_data")
                 .and_then(Value::as_array)
                 .and_then(|a| {
                     let (dx, dy) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
-                    (dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0)).then_some((dx, dy))
+                    (dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0))
+                        .then_some((dx, dy))
                 })
                 .or_else(|| {
                     item.get("slope")
@@ -288,15 +354,42 @@ impl Annotation {
                 .and_then(Value::as_str)
                 .and_then(|s| resolve_color(s, Some(theme)))
                 .unwrap_or(Color::BLACK);
-            let size = item.get("size").and_then(Value::as_f64).unwrap_or(0.032).clamp(0.010, 0.12);
+            let size = item
+                .get("size")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.032)
+                .clamp(0.010, 0.12);
             let align = parse_align(item.get("align"), 22);
             let default_clip = coords == AnnotationCoords::Data;
-            let clip = item.get("clip").and_then(Value::as_bool).unwrap_or(default_clip);
-            let bg = item.get("bg_color").and_then(Value::as_str).and_then(|s| resolve_color(s, Some(theme))).map(|c| {
-                let a = item.get("bg_alpha").and_then(Value::as_f64).unwrap_or(0.82).clamp(0.0, 1.0);
-                (c, a)
+            let clip = item
+                .get("clip")
+                .and_then(Value::as_bool)
+                .unwrap_or(default_clip);
+            let bg = item
+                .get("bg_color")
+                .and_then(Value::as_str)
+                .and_then(|s| resolve_color(s, Some(theme)))
+                .map(|c| {
+                    let a = item
+                        .get("bg_alpha")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.82)
+                        .clamp(0.0, 1.0);
+                    (c, a)
+                });
+            out.push(Self {
+                text: text.to_string(),
+                x,
+                y,
+                coords,
+                angle,
+                angle_data,
+                color,
+                size,
+                align,
+                clip,
+                bg,
             });
-            out.push(Self { text: text.to_string(), x, y, coords, angle, angle_data, color, size, align, clip, bg });
         }
         out
     }
@@ -329,9 +422,19 @@ impl Annotation {
             let span_x = (f.xmax - f.xmin).abs().max(1e-9);
             let span_y = (f.ymax - f.ymin).abs().max(1e-9);
             let eps = 1e-3;
-            let step_x = if f.logx { x0.abs().max(f.xmin.max(1e-9)) * eps } else { span_x * eps };
-            let step_y = if f.logy { y0.abs().max(f.ymin.max(1e-9)) * eps } else { span_y * eps };
-            let scale = (step_x / dx.abs().max(1e-12)).min(step_y / dy.abs().max(1e-12)).min(1.0);
+            let step_x = if f.logx {
+                x0.abs().max(f.xmin.max(1e-9)) * eps
+            } else {
+                span_x * eps
+            };
+            let step_y = if f.logy {
+                y0.abs().max(f.ymin.max(1e-9)) * eps
+            } else {
+                span_y * eps
+            };
+            let scale = (step_x / dx.abs().max(1e-12))
+                .min(step_y / dy.abs().max(1e-12))
+                .min(1.0);
             let (x1, y1) = (x0 + dx * scale, y0 + dy * scale);
             if (!f.logx || (x0 > 0.0 && x1 > 0.0)) && (!f.logy || (y0 > 0.0 && y1 > 0.0)) {
                 let dpx = f.px(f.ux(x1)) - f.px(f.ux(x0));
@@ -345,7 +448,13 @@ impl Annotation {
     }
 
     /// Approximate axis-aligned pixel bounding box `(x0, y0, x1, y1)` for auto-legend collision scoring.
-    pub fn bbox(&self, f: &Frame, pad_rect: &PadRect, pad: &Pad, font: u16) -> Option<(f64, f64, f64, f64)> {
+    pub fn bbox(
+        &self,
+        f: &Frame,
+        pad_rect: &PadRect,
+        pad: &Pad,
+        font: u16,
+    ) -> Option<(f64, f64, f64, f64)> {
         let (px, py) = self.pixel_pos(f, pad_rect)?;
         let sz = Latex::new(&self.text, 0.0, 0.0, self.size, font, self.align).size(pad);
         let rad = self.resolved_angle(f).to_radians();
@@ -401,7 +510,8 @@ pub fn draw_annotations(
                 }
             }
         }
-        let mut ltx = Latex::new(&ann.text, pix(px), pix(py), ann.size, font, ann.align).color(ann.color);
+        let mut ltx =
+            Latex::new(&ann.text, pix(px), pix(py), ann.size, font, ann.align).color(ann.color);
         if ang.abs() > 1e-6 {
             ltx = ltx.angle(ang);
         }
@@ -466,10 +576,18 @@ impl Meta {
                 _ => None,
             }
         });
-        let theme = Theme::for_experiment(experiment, label_loc, grid_bool, legend_frame, title_align);
+        let theme =
+            Theme::for_experiment(experiment, label_loc, grid_bool, legend_frame, title_align);
         let grid = GridConfig::from_json(v, theme);
-        let default_status = if experiment == Experiment::None { "" } else { "Preliminary" };
-        let status = v.get("status").and_then(Value::as_str).unwrap_or(default_status);
+        let default_status = if experiment == Experiment::None {
+            ""
+        } else {
+            "Preliminary"
+        };
+        let status = v
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or(default_status);
         let explicit_label = v
             .get("exp_label")
             .and_then(Value::as_str)
@@ -481,22 +599,47 @@ impl Meta {
         let extra_lines: Vec<String> = v
             .get("extra_lines")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
-        let log_x = v.get("log_x").and_then(Value::as_bool).or_else(|| scale_is_log("x_scale")).unwrap_or(false);
+        let log_x = v
+            .get("log_x")
+            .and_then(Value::as_bool)
+            .or_else(|| scale_is_log("x_scale"))
+            .unwrap_or(false);
         let log_y = v
             .get("log_y")
             .and_then(Value::as_bool)
             .or_else(|| scale_is_log("y_scale"))
             .unwrap_or(default_log_y);
-        let width = v.get("width").and_then(Value::as_f64).filter(|&x| x.is_finite() && (400.0..=2400.0).contains(&x));
-        let height =
-            v.get("height").and_then(Value::as_f64).filter(|&x| x.is_finite() && (320.0..=2000.0).contains(&x));
-        let legend_alpha = v.get("legend_alpha").and_then(Value::as_f64).map(|a| a.clamp(0.0, 1.0));
-        let legend_bg = v.get("legend_bg").and_then(Value::as_str).and_then(|c| resolve_color(c, Some(theme)));
-        let legend_size = v.get("legend_size").and_then(Value::as_f64).map(|s| s.clamp(0.014, 0.070));
+        let width = v
+            .get("width")
+            .and_then(Value::as_f64)
+            .filter(|&x| x.is_finite() && (400.0..=2400.0).contains(&x));
+        let height = v
+            .get("height")
+            .and_then(Value::as_f64)
+            .filter(|&x| x.is_finite() && (320.0..=2000.0).contains(&x));
+        let legend_alpha = v
+            .get("legend_alpha")
+            .and_then(Value::as_f64)
+            .map(|a| a.clamp(0.0, 1.0));
+        let legend_bg = v
+            .get("legend_bg")
+            .and_then(Value::as_str)
+            .and_then(|c| resolve_color(c, Some(theme)));
+        let legend_size = v
+            .get("legend_size")
+            .and_then(Value::as_f64)
+            .map(|s| s.clamp(0.014, 0.070));
         let legend_entries = parse_explicit_legend_entries(v, theme);
-        let clip_markers = v.get("clip_markers").and_then(Value::as_bool).unwrap_or(true);
+        let clip_markers = v
+            .get("clip_markers")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let vlines = RefLine::parse_list_lenient(v, "vlines", "x", theme);
         let hlines = RefLine::parse_list_lenient(v, "hlines", "y", theme);
         let annotations = Annotation::parse_list(v, theme);
@@ -593,7 +736,8 @@ pub fn resolve_color(spec: &str, theme: Option<Theme>) -> Option<Color> {
 }
 
 pub fn parse_color(spec: Option<&str>, fallback_idx: usize) -> Color {
-    spec.and_then(|s| resolve_color(s, None)).unwrap_or_else(|| palette_color(fallback_idx))
+    spec.and_then(|s| resolve_color(s, None))
+        .unwrap_or_else(|| palette_color(fallback_idx))
 }
 
 /// Line dash style (`solid`, `dashed`, `dotted`, `dashdot`, `longdash`, `dashdotdot`,
@@ -651,11 +795,17 @@ impl LineStyle {
             LineStyle::Dotted => Some(vec![1.8 * u, 3.0 * u]),
             LineStyle::DashDot => Some(vec![6.0 * u, 3.0 * u, 1.8 * u, 3.0 * u]),
             LineStyle::LongDash => Some(vec![11.0 * u, 4.5 * u]),
-            LineStyle::DashDotDot => Some(vec![6.5 * u, 2.5 * u, 1.6 * u, 2.5 * u, 1.6 * u, 2.5 * u]),
+            LineStyle::DashDotDot => {
+                Some(vec![6.5 * u, 2.5 * u, 1.6 * u, 2.5 * u, 1.6 * u, 2.5 * u])
+            }
             LineStyle::LooselyDashed => Some(vec![5.0 * u, 7.5 * u]),
             LineStyle::DenselyDotted => Some(vec![1.3 * u, 1.8 * u]),
         };
-        Stroke { color, width: width_units * u, dash }
+        Stroke {
+            color,
+            width: width_units * u,
+            dash,
+        }
     }
 }
 
@@ -790,7 +940,12 @@ pub fn parse_marker(v: Option<&Value>, default: Option<i32>) -> Option<i32> {
         "" => return None,
         _ => {}
     }
-    match s.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+    match s
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
         "none" | "off" => None,
         "circle" | "filled_circle" => Some(20),
         "open_circle" | "hollow_circle" => Some(24),
@@ -814,7 +969,11 @@ pub fn parse_marker(v: Option<&Value>, default: Option<i32>) -> Option<i32> {
 
 pub fn dotted_grid(c: &Canvas) -> Stroke {
     let u = c.line_unit();
-    Stroke { color: Color(0.75, 0.75, 0.75), width: 0.9 * u, dash: Some(vec![1.5 * u, 3.0 * u]) }
+    Stroke {
+        color: Color(0.75, 0.75, 0.75),
+        width: 0.9 * u,
+        dash: Some(vec![1.5 * u, 3.0 * u]),
+    }
 }
 
 /// Draw configurable major (and optional minor) x/y grid lines inside `f`.
@@ -831,7 +990,11 @@ pub fn draw_grid_lines(
         return;
     }
     let col = cfg.color.unwrap_or(default_color);
-    let alpha = if cfg.color.is_some() || cfg.alpha < 1.0 { cfg.alpha } else { default_alpha };
+    let alpha = if cfg.color.is_some() || cfg.alpha < 1.0 {
+        cfg.alpha
+    } else {
+        default_alpha
+    };
     let major_pen = cfg.style.stroke(c, col, cfg.width);
     let minor_pen = LineStyle::Dotted.stroke(c, col, (cfg.width * 0.72).max(0.45));
     let minor_alpha = (alpha * 0.55).clamp(0.08, 1.0);
@@ -867,7 +1030,14 @@ pub fn draw_grid_lines(
 }
 
 /// Draw vertical and horizontal reference lines (`vlines` / `hlines`) inside a clipped frame.
-pub fn draw_ref_lines(c: &mut Canvas, pad: &Pad, f: &Frame, vlines: &[RefLine], hlines: &[RefLine], theme: Theme) {
+pub fn draw_ref_lines(
+    c: &mut Canvas,
+    pad: &Pad,
+    f: &Frame,
+    vlines: &[RefLine],
+    hlines: &[RefLine],
+    theme: Theme,
+) {
     for rl in vlines {
         if f.logx && rl.pos <= 0.0 {
             continue;
@@ -883,10 +1053,21 @@ pub fn draw_ref_lines(c: &mut Canvas, pad: &Pad, f: &Frame, vlines: &[RefLine], 
         }
         if !rl.label.is_empty() {
             let right_side = rl.label_right.unwrap_or(x < f.x0 + 0.45 * (f.x1 - f.x0));
-            let (lx, align) = if right_side { (x + 8.0, 13) } else { (x - 8.0, 33) };
-            Latex::new(&rl.label, pix(lx), pix(f.top + 18.0), 0.029, theme.font, align)
-                .color(rl.color)
-                .draw(c, pad);
+            let (lx, align) = if right_side {
+                (x + 8.0, 13)
+            } else {
+                (x - 8.0, 33)
+            };
+            Latex::new(
+                &rl.label,
+                pix(lx),
+                pix(f.top + 18.0),
+                0.029,
+                theme.font,
+                align,
+            )
+            .color(rl.color)
+            .draw(c, pad);
         }
     }
     for rl in hlines {
@@ -903,9 +1084,16 @@ pub fn draw_ref_lines(c: &mut Canvas, pad: &Pad, f: &Frame, vlines: &[RefLine], 
             c.line(f.x0, y, f.x1, y, &pen);
         }
         if !rl.label.is_empty() {
-            Latex::new(&rl.label, pix(f.x1 - 10.0), pix(y - 6.0), 0.028, theme.font, 31)
-                .color(rl.color)
-                .draw(c, pad);
+            Latex::new(
+                &rl.label,
+                pix(f.x1 - 10.0),
+                pix(y - 6.0),
+                0.028,
+                theme.font,
+                31,
+            )
+            .color(rl.color)
+            .draw(c, pad);
         }
     }
 }
@@ -913,7 +1101,15 @@ pub fn draw_ref_lines(c: &mut Canvas, pad: &Pad, f: &Frame, vlines: &[RefLine], 
 /// Draw experiment label, luminosity/energy text, and any extra lines using the resolved [`Theme`].
 /// Returns the bottom y-coordinate (pixels) of any inside-frame label block.
 pub fn draw_meta_header(c: &mut Canvas, pad: &Pad, f: &Frame, meta: &Meta, size: f64) -> f64 {
-    meta.theme.draw_experiment_header(c, pad, f, &meta.cms_label, &meta.lumi_label, &meta.extra_lines, size)
+    meta.theme.draw_experiment_header(
+        c,
+        pad,
+        f,
+        &meta.cms_label,
+        &meta.lumi_label,
+        &meta.extra_lines,
+        size,
+    )
 }
 
 /// Draw experiment label above the frame (for full-bleed plots such as matrices and forest summaries).
@@ -951,7 +1147,14 @@ pub fn draw_axes_with_grid(
 
     draw_grid_lines(c, f, &xdiv, &ydiv, grid_cfg, Color(0.75, 0.75, 0.75), 1.0);
 
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        None,
+        Some(&black),
+    );
     HorizontalAxis {
         y: f.bottom,
         left: f.x0,
@@ -973,7 +1176,13 @@ pub fn draw_axes_with_grid(
     let top_tick = theme.x_tick_size * (f.x1 - f.x0) / pad_rect.w * pad_rect.h;
     for t in &xdiv.ticks {
         let x = f.x0 + t.at * (f.x1 - f.x0);
-        c.line(x, f.top, x, f.top + top_tick * 0.5f64.powi(t.rank as i32), &black);
+        c.line(
+            x,
+            f.top,
+            x,
+            f.top + top_tick * 0.5f64.powi(t.rank as i32),
+            &black,
+        );
     }
 
     VerticalAxis {
@@ -996,7 +1205,13 @@ pub fn draw_axes_with_grid(
     let right_tick = theme.y_tick_size * (f.bottom - f.top) / pad_rect.h * pad_rect.w;
     for t in &ydiv.ticks {
         let y = f.bottom - t.at * (f.bottom - f.top);
-        c.line(f.x1, y, f.x1 - right_tick * 0.5f64.powi(t.rank as i32), y, &black);
+        c.line(
+            f.x1,
+            y,
+            f.x1 - right_tick * 0.5f64.powi(t.rank as i32),
+            y,
+            &black,
+        );
     }
 
     // Factored-out linear axis powers of ten (×10^n)
@@ -1038,9 +1253,12 @@ pub fn draw_axes_with_grid(
                     x_exp_right_reserve = exp_sz.width + 14.0;
                 }
                 TitleAlign::Center => {
-                    let tw = Latex::new(x_title, 0.0, 0.0, 0.044, theme.font, 22).size(pad).width;
+                    let tw = Latex::new(x_title, 0.0, 0.0, 0.044, theme.font, 22)
+                        .size(pad)
+                        .width;
                     if 0.5 * tw > 0.5 * (f.x1 - f.x0) - exp_sz.width - 8.0 {
-                        let title_sz = Latex::new(x_title, 0.0, 0.0, 0.044, theme.font, 22).size(pad);
+                        let title_sz =
+                            Latex::new(x_title, 0.0, 0.0, 0.044, theme.font, 22).size(pad);
                         let max_y = pad_rect.y + pad_rect.h - title_sz.under - 4.0;
                         let target_y = (exp_y + 6.0 + 0.5 * title_sz.over).min(max_y);
                         x_exp_extra_y = (target_y - (f.bottom + 54.0)).max(0.0);
@@ -1056,7 +1274,15 @@ pub fn draw_axes_with_grid(
             TitleAlign::End => ((f.x1 - x_exp_right_reserve).max(f.x0 + 20.0), 32),
         };
         let extra_y = if f.logx { 4.0 } else { x_exp_extra_y };
-        Latex::new(x_title, pix(tx), pix(f.bottom + 54.0 + extra_y), 0.044, theme.font, align).draw(c, pad);
+        Latex::new(
+            x_title,
+            pix(tx),
+            pix(f.bottom + 54.0 + extra_y),
+            0.044,
+            theme.font,
+            align,
+        )
+        .draw(c, pad);
     }
     if !y_title.is_empty() {
         let (ty, align) = match theme.title_align {
@@ -1081,7 +1307,17 @@ pub fn draw_axes_and_titles(
     draw_x_labels: bool,
     theme: Theme,
 ) {
-    draw_axes_with_grid(c, pad, pad_rect, f, x_title, y_title, draw_x_labels, theme, GridConfig::from_theme(theme));
+    draw_axes_with_grid(
+        c,
+        pad,
+        pad_rect,
+        f,
+        x_title,
+        y_title,
+        draw_x_labels,
+        theme,
+        GridConfig::from_theme(theme),
+    );
 }
 
 /// Redraw clean black frame border + ticks on top of plotted bands/curves.
@@ -1111,7 +1347,14 @@ pub fn redraw_frame_ticks(c: &mut Canvas, pad_rect: &PadRect, f: &Frame, theme: 
         c.line(f.x0, y, f.x0 + len, y, &black);
         c.line(f.x1 - len, y, f.x1, y, &black);
     }
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        None,
+        Some(&black),
+    );
 }
 
 /// A flexible legend entry supporting dashed/dotted lines, filled bands, markers, and text-only rows.
@@ -1171,7 +1414,9 @@ pub fn parse_legend_band_lines(
             .and_then(|s| resolve_color(s, Some(theme)))
             .unwrap_or(fallback_col);
         let style = LineStyle::parse(
-            obj.get("style").or_else(|| obj.get("line_style")).and_then(Value::as_str),
+            obj.get("style")
+                .or_else(|| obj.get("line_style"))
+                .and_then(Value::as_str),
             LineStyle::Dotted,
         );
         let width = obj
@@ -1190,7 +1435,11 @@ pub fn parse_explicit_legend_entries(v: &Value, theme: Theme) -> Option<Vec<Rich
     let arr = v.get("legend_entries").and_then(Value::as_array)?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
-        let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+        let label = item
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         if label.is_empty() {
             continue;
         }
@@ -1204,7 +1453,11 @@ pub fn parse_explicit_legend_entries(v: &Value, theme: Theme) -> Option<Vec<Rich
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)))
             .map(|c| {
-                let a = item.get("fill_alpha").and_then(Value::as_f64).unwrap_or(0.30).clamp(0.0, 1.0);
+                let a = item
+                    .get("fill_alpha")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.30)
+                    .clamp(0.0, 1.0);
                 (c, a)
             });
         let line_style = item
@@ -1219,17 +1472,33 @@ pub fn parse_explicit_legend_entries(v: &Value, theme: Theme) -> Option<Vec<Rich
                 .and_then(Value::as_str)
                 .and_then(|s| resolve_color(s, Some(theme)))
                 .unwrap_or(base_col);
-            let lw = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
+            let lw = item
+                .get("line_width")
+                .and_then(Value::as_f64)
+                .unwrap_or(2.2)
+                .clamp(0.4, 10.0);
             (!ls.is_none()).then_some((lcol, lw, ls))
-        } else if let Some(lcol) = item.get("line").and_then(Value::as_str).and_then(|s| resolve_color(s, Some(theme))) {
-            let lw = item.get("line_width").and_then(Value::as_f64).unwrap_or(2.2).clamp(0.4, 10.0);
+        } else if let Some(lcol) = item
+            .get("line")
+            .and_then(Value::as_str)
+            .and_then(|s| resolve_color(s, Some(theme)))
+        {
+            let lw = item
+                .get("line_width")
+                .and_then(Value::as_f64)
+                .unwrap_or(2.2)
+                .clamp(0.4, 10.0);
             Some((lcol, lw, LineStyle::Solid))
         } else {
             None
         };
         let band_lines = parse_legend_band_lines(item.get("band_lines"), base_col, theme);
         let marker = parse_marker(item.get("marker"), None).map(|m| {
-            let ms = item.get("marker_size").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0);
+            let ms = item
+                .get("marker_size")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0)
+                .clamp(0.2, 4.0);
             let mc = item
                 .get("marker_color")
                 .and_then(Value::as_str)
@@ -1241,7 +1510,14 @@ pub fn parse_explicit_legend_entries(v: &Value, theme: Theme) -> Option<Vec<Rich
             .get("marker_edge_color")
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)));
-        out.push(RichLegendItem { label, fill, band_lines, line, marker, marker_edge });
+        out.push(RichLegendItem {
+            label,
+            fill,
+            band_lines,
+            line,
+            marker,
+            marker_edge,
+        });
     }
     Some(out)
 }
@@ -1275,7 +1551,13 @@ impl LegendBoxStyle {
         let alpha = meta.legend_alpha.unwrap_or(if frame { 1.0 } else { 0.0 });
         let bg = meta.legend_bg.unwrap_or(Color::WHITE);
         let border = frame.then_some(Color(0.78, 0.78, 0.78));
-        Self { frame, bg, alpha, border, font: meta.theme.font }
+        Self {
+            frame,
+            bg,
+            alpha,
+            border,
+            font: meta.theme.font,
+        }
     }
 
     pub fn from_theme(theme: Theme) -> Self {
@@ -1290,7 +1572,12 @@ impl LegendBoxStyle {
 }
 
 /// Compute `(width, height)` in pixels of a legend box for `items`.
-pub fn rich_legend_box_size(items: &[RichLegendItem], pad: &Pad, text_size: f64, style: LegendBoxStyle) -> (f64, f64) {
+pub fn rich_legend_box_size(
+    items: &[RichLegendItem],
+    pad: &Pad,
+    text_size: f64,
+    style: LegendBoxStyle,
+) -> (f64, f64) {
     if items.is_empty() {
         return (0.0, 0.0);
     }
@@ -1302,9 +1589,16 @@ pub fn rich_legend_box_size(items: &[RichLegendItem], pad: &Pad, text_size: f64,
     let row_h = (text_size * pad.height * 1.48).max(24.0);
     let max_tw = items
         .iter()
-        .map(|it| Latex::new(&it.label, 0.0, 0.0, text_size, style.font, 12).size(pad).width)
+        .map(|it| {
+            Latex::new(&it.label, 0.0, 0.0, text_size, style.font, 12)
+                .size(pad)
+                .width
+        })
         .fold(0.0f64, f64::max);
-    (pad_x + sym_w + gap + max_tw + pad_x, 2.0 * pad_y + items.len() as f64 * row_h)
+    (
+        pad_x + sym_w + gap + max_tw + pad_x,
+        2.0 * pad_y + items.len() as f64 * row_h,
+    )
 }
 
 /// Compute the height (pixels) of a legend box rendered by [`draw_legend_box`].
@@ -1340,7 +1634,11 @@ pub fn draw_rich_legend_box(
     let gap = 10.0;
     let row_h = (text_size * pad.height * 1.48).max(24.0);
     let (box_w, box_h) = rich_legend_box_size(items, pad, text_size, style);
-    let bx = if right_align { x_anchor - box_w } else { x_anchor };
+    let bx = if right_align {
+        x_anchor - box_w
+    } else {
+        x_anchor
+    };
     if has_box {
         let fill = (style.alpha > 0.0).then_some((style.bg, style.alpha));
         let border = style.border.map(|col| Stroke::solid(col, c.line_unit()));
@@ -1377,7 +1675,15 @@ pub fn draw_rich_legend_box(
                 }
             }
         }
-        Latex::new(&it.label, pix(sx1 + gap), pix(cy), text_size, style.font, 12).draw(c, pad);
+        Latex::new(
+            &it.label,
+            pix(sx1 + gap),
+            pix(cy),
+            text_size,
+            style.font,
+            12,
+        )
+        .draw(c, pad);
     }
 }
 
@@ -1395,7 +1701,16 @@ pub fn draw_legend_box(
     theme: Theme,
 ) {
     let rich: Vec<RichLegendItem> = items.iter().map(RichLegendItem::from).collect();
-    draw_rich_legend_box(c, pad, &rich, x_anchor, y_top, right_align, text_size, LegendBoxStyle::from_theme(theme));
+    draw_rich_legend_box(
+        c,
+        pad,
+        &rich,
+        x_anchor,
+        y_top,
+        right_align,
+        text_size,
+        LegendBoxStyle::from_theme(theme),
+    );
 }
 
 /// Geometric obstacles (in canvas pixel coordinates) used by [`place_legend`] to pick the cleanest
@@ -1418,14 +1733,22 @@ impl Default for LegendObstacles {
             polylines: Vec::new(),
             rects: Vec::new(),
             points: Vec::new(),
-            prefer: vec![LegendPos::TopRight, LegendPos::TopLeft, LegendPos::BottomRight, LegendPos::BottomLeft],
+            prefer: vec![
+                LegendPos::TopRight,
+                LegendPos::TopLeft,
+                LegendPos::BottomRight,
+                LegendPos::BottomLeft,
+            ],
         }
     }
 }
 
 impl LegendObstacles {
     pub fn with_prefer(prefer: &[LegendPos]) -> Self {
-        Self { prefer: prefer.to_vec(), ..Self::default() }
+        Self {
+            prefer: prefer.to_vec(),
+            ..Self::default()
+        }
     }
 
     pub fn push_polyline(&mut self, pts: Vec<(f64, f64)>, weight: f64) {
@@ -1572,12 +1895,18 @@ pub fn compute_header_box_measured(
     };
     let sub_size = base_size * 0.84;
     let status_size = base_size * 0.90;
-    let align = if theme.label_loc.is_inside_right() { 33 } else { 13 };
+    let align = if theme.label_loc.is_inside_right() {
+        33
+    } else {
+        13
+    };
     let measure = |txt: &str, sz: f64| -> f64 {
         if txt.is_empty() {
             0.0
         } else {
-            Latex::new(txt, 0.0, 0.0, sz, theme.font, align).size(pad).width
+            Latex::new(txt, 0.0, 0.0, sz, theme.font, align)
+                .size(pad)
+                .width
         }
     };
 
@@ -1621,7 +1950,8 @@ pub fn compute_header_box_measured(
         }
         LabelLoc::InsideTopLeft | LabelLoc::AtlasInside => {
             consider(&meta.cms_label, stamp_size);
-            if !(theme.label_loc == LabelLoc::InsideTopLeft && theme.experiment == Experiment::Cms) {
+            if !(theme.label_loc == LabelLoc::InsideTopLeft && theme.experiment == Experiment::Cms)
+            {
                 consider(&meta.lumi_label, sub_size);
             }
             for line in &meta.extra_lines {
@@ -1645,7 +1975,11 @@ pub fn compute_header_box_measured(
         let x_left = (f.x1 - 24.0 - max_w - 10.0).max(f.x0 + 8.0);
         Some((x_left, f.top + 8.0, f.x1 - 12.0, header_bot + 4.0))
     } else {
-        let x_in_offset = if theme.label_loc == LabelLoc::AboveLeft { 22.0 } else { 24.0 };
+        let x_in_offset = if theme.label_loc == LabelLoc::AboveLeft {
+            22.0
+        } else {
+            24.0
+        };
         let x_right = (f.x0 + x_in_offset + max_w + 10.0).min(f.x1 - 8.0);
         Some((f.x0 + 12.0, f.top + 8.0, x_right, header_bot + 4.0))
     }
@@ -1654,9 +1988,14 @@ pub fn compute_header_box_measured(
 /// Measure the inside-frame experiment header bounding box `(x0, y0, x1, y1)` for auto-legend avoidance.
 pub fn compute_header_box(f: &Frame, meta: &Meta, header_bot: f64) -> Option<(f64, f64, f64, f64)> {
     let w = meta.width.unwrap_or_else(|| ((f.x1 - f.x0) / 0.81).max(W));
-    let h = meta.height.unwrap_or_else(|| ((f.bottom - f.top) / 0.78).max(H));
+    let h = meta
+        .height
+        .unwrap_or_else(|| ((f.bottom - f.top) / 0.78).max(H));
     let ph = w.min(h);
-    let pad = Pad { height: ph, ttf_height: ph.trunc() };
+    let pad = Pad {
+        height: ph,
+        ttf_height: ph.trunc(),
+    };
     compute_header_box_measured(f, &pad, meta, header_bot, 0.042)
 }
 
@@ -1685,7 +2024,8 @@ pub fn score_legend_rect(
     }
     let pad_box = (bx.0 - 6.0, bx.1 - 6.0, bx.2 + 6.0, bx.3 + 6.0);
     let box_area = ((pad_box.2 - pad_box.0) * (pad_box.3 - pad_box.1)).max(1.0);
-    let in_box = |px: f64, py: f64| px >= pad_box.0 && px <= pad_box.2 && py >= pad_box.1 && py <= pad_box.3;
+    let in_box =
+        |px: f64, py: f64| px >= pad_box.0 && px <= pad_box.2 && py >= pad_box.1 && py <= pad_box.3;
 
     // 2. Rotated annotations (exact centerline segment clipping)
     for ann in &meta.annotations {
@@ -1784,27 +2124,48 @@ where
     let has_inside_left = header_box.is_some() && !meta.theme.label_loc.is_inside_right();
     let has_inside_right = meta.theme.label_loc.is_inside_right() && header_box.is_some();
 
-    let top_left_y = if has_inside_left { header_bot + 6.0 } else { f.top + 16.0 };
-    let top_right_y = if has_inside_right { header_bot + 6.0 } else { f.top + 16.0 };
+    let top_left_y = if has_inside_left {
+        header_bot + 6.0
+    } else {
+        f.top + 16.0
+    };
+    let top_right_y = if has_inside_right {
+        header_bot + 6.0
+    } else {
+        f.top + 16.0
+    };
     let bot_y = (f.bottom - inset - lh).max(f.top + 16.0);
     let top_center_x = 0.5 * (f.x0 + f.x1) - 0.5 * lw;
 
     let rect_for = |pos: LegendPos| -> (f64, f64, f64, f64) {
         match pos {
-            LegendPos::TopRight | LegendPos::Auto | LegendPos::None => {
-                (f.x1 - inset - lw, top_right_y, f.x1 - inset, top_right_y + lh)
-            }
+            LegendPos::TopRight | LegendPos::Auto | LegendPos::None => (
+                f.x1 - inset - lw,
+                top_right_y,
+                f.x1 - inset,
+                top_right_y + lh,
+            ),
             LegendPos::TopLeft => (f.x0 + inset, top_left_y, f.x0 + inset + lw, top_left_y + lh),
             LegendPos::BottomRight => (f.x1 - inset - lw, bot_y, f.x1 - inset, bot_y + lh),
             LegendPos::BottomLeft => (f.x0 + inset, bot_y, f.x0 + inset + lw, bot_y + lh),
-            LegendPos::TopCenter => (top_center_x, f.top + 16.0, top_center_x + lw, f.top + 16.0 + lh),
+            LegendPos::TopCenter => (
+                top_center_x,
+                f.top + 16.0,
+                top_center_x + lw,
+                f.top + 16.0 + lh,
+            ),
         }
     };
 
     let chosen = match requested {
         LegendPos::Auto => {
             let candidates: &[LegendPos] = if obstacles.prefer.is_empty() {
-                &[LegendPos::TopRight, LegendPos::TopLeft, LegendPos::BottomRight, LegendPos::BottomLeft]
+                &[
+                    LegendPos::TopRight,
+                    LegendPos::TopLeft,
+                    LegendPos::BottomRight,
+                    LegendPos::BottomLeft,
+                ]
             } else {
                 &obstacles.prefer
             };
@@ -1812,7 +2173,8 @@ where
             let mut best_score = f64::INFINITY;
             for &pos in candidates {
                 let rect = rect_for(pos);
-                let sc = score_legend_rect(rect, f, pad_rect, pad, meta, header_box, obstacles) + extra_score(rect);
+                let sc = score_legend_rect(rect, f, pad_rect, pad, meta, header_box, obstacles)
+                    + extra_score(rect);
                 if sc < best_score - 1e-6 {
                     best_score = sc;
                     best = pos;
@@ -1830,7 +2192,16 @@ where
         LegendPos::TopCenter => (top_center_x, false),
         LegendPos::Auto | LegendPos::None => return None,
     };
-    draw_rich_legend_box(c, pad, items, x_anchor, rect.1, right_align, text_size, style);
+    draw_rich_legend_box(
+        c,
+        pad,
+        items,
+        x_anchor,
+        rect.1,
+        right_align,
+        text_size,
+        style,
+    );
     Some((chosen, rect))
 }
 
@@ -1898,20 +2269,35 @@ where
     let has_inside_left = header_box.is_some() && !meta.theme.label_loc.is_inside_right();
     let has_inside_right = header_box.is_some() && meta.theme.label_loc.is_inside_right();
 
-    let top_left_y = if has_inside_left { header_bot + 6.0 } else { f.top + 16.0 };
-    let top_right_y = if has_inside_right { header_bot + 6.0 } else { f.top + 16.0 };
+    let top_left_y = if has_inside_left {
+        header_bot + 6.0
+    } else {
+        f.top + 16.0
+    };
+    let top_right_y = if has_inside_right {
+        header_bot + 6.0
+    } else {
+        f.top + 16.0
+    };
     let bot_y = (f.bottom - inset - lh).max(f.top + 16.0);
     let center_x = 0.5 * (f.x0 + f.x1) - 0.5 * lw;
 
     let rect_for = |pos: LegendPlacement| -> (f64, f64, f64, f64) {
         match pos {
-            LegendPlacement::TopRight | LegendPlacement::Auto | LegendPlacement::None => {
-                (f.x1 - inset - lw, top_right_y, f.x1 - inset, top_right_y + lh)
+            LegendPlacement::TopRight | LegendPlacement::Auto | LegendPlacement::None => (
+                f.x1 - inset - lw,
+                top_right_y,
+                f.x1 - inset,
+                top_right_y + lh,
+            ),
+            LegendPlacement::TopLeft => {
+                (f.x0 + inset, top_left_y, f.x0 + inset + lw, top_left_y + lh)
             }
-            LegendPlacement::TopLeft => (f.x0 + inset, top_left_y, f.x0 + inset + lw, top_left_y + lh),
             LegendPlacement::BottomRight => (f.x1 - inset - lw, bot_y, f.x1 - inset, bot_y + lh),
             LegendPlacement::BottomLeft => (f.x0 + inset, bot_y, f.x0 + inset + lw, bot_y + lh),
-            LegendPlacement::TopCenter => (center_x, f.top + 16.0, center_x + lw, f.top + 16.0 + lh),
+            LegendPlacement::TopCenter => {
+                (center_x, f.top + 16.0, center_x + lw, f.top + 16.0 + lh)
+            }
             LegendPlacement::BottomCenter => (center_x, bot_y, center_x + lw, bot_y + lh),
             LegendPlacement::Anchor(fx, fy) => {
                 let ax = f.x0 + fx * (f.x1 - f.x0);
@@ -1957,7 +2343,8 @@ where
             let mut best_score = f64::INFINITY;
             for pos in candidates {
                 let rect = rect_for(pos);
-                let sc = score_legend_rect(rect, f, pad_rect, pad, meta, header_box, obstacles) + extra_score(rect);
+                let sc = score_legend_rect(rect, f, pad_rect, pad, meta, header_box, obstacles)
+                    + extra_score(rect);
                 if sc < best_score - 1e-6 {
                     best_score = sc;
                     best = pos;
@@ -2010,7 +2397,10 @@ pub fn json_f64_vec(v: &Value, key: &str) -> Result<Vec<f64>, String> {
         .ok_or_else(|| format!("missing numeric array \"{key}\""))?;
     arr.iter()
         .enumerate()
-        .map(|(i, x)| x.as_f64().ok_or_else(|| format!("\"{key}\"[{i}] is not a number")))
+        .map(|(i, x)| {
+            x.as_f64()
+                .ok_or_else(|| format!("\"{key}\"[{i}] is not a number"))
+        })
         .collect()
 }
 
@@ -2044,8 +2434,16 @@ pub fn clopper_pearson(k: f64, n: f64) -> (f64, f64, f64) {
         }
         0.5 * (lo + hi)
     };
-    let lower = if k <= 0.0 { 0.0 } else { invert_beta(k, n - k + 1.0, alpha_half) };
-    let upper = if k >= n { 1.0 } else { invert_beta(k + 1.0, n - k, 1.0 - alpha_half) };
+    let lower = if k <= 0.0 {
+        0.0
+    } else {
+        invert_beta(k, n - k + 1.0, alpha_half)
+    };
+    let upper = if k >= n {
+        1.0
+    } else {
+        invert_beta(k + 1.0, n - k, 1.0 - alpha_half)
+    };
     (eff, (eff - lower).max(0.0), (upper - eff).max(0.0))
 }
 
@@ -2095,7 +2493,9 @@ pub fn schema(name: &str) -> Option<&'static str> {
         "hist" | "hist1d" => Some(hist::SCHEMA),
         "hist2d" => Some(hist2d::SCHEMA),
         "figure" => Some(crate::scene::SCHEMA),
-        "dist1d" | "plane2d" | "curve1d" | "table2d" | "summary1d" => crate::scene::archetypes::schema(name),
+        "dist1d" | "plane2d" | "curve1d" | "table2d" | "summary1d" => {
+            crate::scene::archetypes::schema(name)
+        }
         "stack" => Some(
             r##"{
   "command": "hep-fig stack <diagnostics.json|fitDiagnostics.Test.root> [--groups FILE] [--labels FILE] [--processes FILE] [--fit prefit,fit_b] [--signal PAT] [--out PATH]",
@@ -2195,13 +2595,19 @@ mod tests {
         assert_eq!(e0, 0.0);
         assert_eq!(lo0, 0.0);
         let alpha_half = 0.158_655_253_931_457_07f64;
-        assert!((hi0 - (1.0 - alpha_half.powf(0.1))).abs() < 1e-6, "hi0={hi0}");
+        assert!(
+            (hi0 - (1.0 - alpha_half.powf(0.1))).abs() < 1e-6,
+            "hi0={hi0}"
+        );
 
         // k = 10, n = 10: lower = (alpha/2)^(1/10)
         let (e1, lo1, hi1) = clopper_pearson(10.0, 10.0);
         assert_eq!(e1, 1.0);
         assert_eq!(hi1, 0.0);
-        assert!(((1.0 - lo1) - alpha_half.powf(0.1)).abs() < 1e-6, "lo1={lo1}");
+        assert!(
+            ((1.0 - lo1) - alpha_half.powf(0.1)).abs() < 1e-6,
+            "lo1={lo1}"
+        );
 
         // k = 5, n = 10: symmetric around 0.5
         let (e5, lo5, hi5) = clopper_pearson(5.0, 10.0);
@@ -2228,14 +2634,32 @@ mod tests {
         let atlas = Theme::for_experiment(Experiment::Atlas, None, None, None, None);
         assert_eq!(resolve_color("C0", Some(atlas)), Some(atlas.color(0)));
 
-        assert_eq!(LineStyle::parse(Some("--"), LineStyle::Solid), LineStyle::Dashed);
-        assert_eq!(LineStyle::parse(Some("-."), LineStyle::Solid), LineStyle::DashDot);
-        assert_eq!(LineStyle::parse(Some("longdash"), LineStyle::Solid), LineStyle::LongDash);
-        assert_eq!(LineStyle::parse(Some("none"), LineStyle::Solid), LineStyle::None);
+        assert_eq!(
+            LineStyle::parse(Some("--"), LineStyle::Solid),
+            LineStyle::Dashed
+        );
+        assert_eq!(
+            LineStyle::parse(Some("-."), LineStyle::Solid),
+            LineStyle::DashDot
+        );
+        assert_eq!(
+            LineStyle::parse(Some("longdash"), LineStyle::Solid),
+            LineStyle::LongDash
+        );
+        assert_eq!(
+            LineStyle::parse(Some("none"), LineStyle::Solid),
+            LineStyle::None
+        );
 
         assert_eq!(parse_marker(Some(&serde_json::json!("o")), None), Some(20));
-        assert_eq!(parse_marker(Some(&serde_json::json!("open_square")), None), Some(25));
-        assert_eq!(parse_marker(Some(&serde_json::json!("none")), Some(20)), None);
+        assert_eq!(
+            parse_marker(Some(&serde_json::json!("open_square")), None),
+            Some(25)
+        );
+        assert_eq!(
+            parse_marker(Some(&serde_json::json!("none")), Some(20)),
+            None
+        );
         assert_eq!(parse_marker(Some(&serde_json::json!(29)), None), Some(29));
     }
 
@@ -2260,9 +2684,20 @@ mod tests {
             );
             let svg = c.svg();
             // Both X and Y axes have exponent = 3 (×10^3)
-            assert_eq!(svg.matches(">×<").count(), 2, "{exp:?}: expected both x & y exponents in {svg}");
-            assert_eq!(svg.matches(">10<").count(), 2, "{exp:?}: expected two '10' bases in {svg}");
-            assert!(svg.matches(">3<").count() >= 2, "{exp:?}: expected exponent '3' in {svg}");
+            assert_eq!(
+                svg.matches(">×<").count(),
+                2,
+                "{exp:?}: expected both x & y exponents in {svg}"
+            );
+            assert_eq!(
+                svg.matches(">10<").count(),
+                2,
+                "{exp:?}: expected two '10' bases in {svg}"
+            );
+            assert!(
+                svg.matches(">3<").count() >= 2,
+                "{exp:?}: expected exponent '3' in {svg}"
+            );
         }
     }
 
@@ -2279,9 +2714,13 @@ mod tests {
             "y",
             false,
         );
-        let hb_short = compute_header_box_measured(&f, &pad, &meta_short, f.top + 55.0, 0.042).unwrap();
+        let hb_short =
+            compute_header_box_measured(&f, &pad, &meta_short, f.top + 55.0, 0.042).unwrap();
         let w_short = hb_short.2 - hb_short.0;
-        assert!(w_short < 180.0, "short ATLAS stamp should measure compactly, got {w_short}px");
+        assert!(
+            w_short < 180.0,
+            "short ATLAS stamp should measure compactly, got {w_short}px"
+        );
 
         // Long SUSY extra_line should expand past legacy hardcoded 280 px
         let meta_long = Meta::from_json(
@@ -2295,9 +2734,13 @@ mod tests {
             "y",
             false,
         );
-        let hb_long = compute_header_box_measured(&f, &pad, &meta_long, f.top + 115.0, 0.042).unwrap();
+        let hb_long =
+            compute_header_box_measured(&f, &pad, &meta_long, f.top + 115.0, 0.042).unwrap();
         let w_long = hb_long.2 - hb_long.0;
-        assert!(w_long > 310.0, "long SUSY subtitle should measure >310px, got {w_long}px");
+        assert!(
+            w_long > 310.0,
+            "long SUSY subtitle should measure >310px, got {w_long}px"
+        );
 
         // AboveLeft with no extra_lines has no inside-frame header box
         let meta_above = Meta::from_json(
@@ -2324,10 +2767,24 @@ mod tests {
         let mut obs = LegendObstacles::default();
         obs.push_rect(f.x1 - 220.0, f.top, f.x1, f.top + 160.0, 10.0);
         let mut c = Canvas::new(W, H, PT);
-        let (chosen, rect) =
-            place_unified_legend(&mut c, &pad, &pad_rect, &f, &meta, f.top + 24.0, LegendPlacement::Auto, &leg, 16.0, &obs)
-                .unwrap();
-        assert_ne!(chosen, LegendPlacement::TopRight, "Auto should dodge obstacle in TopRight");
+        let (chosen, rect) = place_unified_legend(
+            &mut c,
+            &pad,
+            &pad_rect,
+            &f,
+            &meta,
+            f.top + 24.0,
+            LegendPlacement::Auto,
+            &leg,
+            16.0,
+            &obs,
+        )
+        .unwrap();
+        assert_ne!(
+            chosen,
+            LegendPlacement::TopRight,
+            "Auto should dodge obstacle in TopRight"
+        );
         assert!(rect.2 > rect.0 && rect.3 > rect.1);
 
         // Anchor(0.5, 0.75) places top-left at exact axes fraction
@@ -2387,7 +2844,8 @@ mod tests {
     #[test]
     fn phase1_axes_legend_showcase_renders_png() {
         use crate::render::axis::{
-            bracket_tiers_height, draw_bracket_tiers, AxisOptions, BracketTierSpec, CategoricalAxis, TickDir,
+            bracket_tiers_height, draw_bracket_tiers, AxisOptions, BracketTierSpec,
+            CategoricalAxis, TickDir,
         };
         use crate::render::zaxis::{self, PaletteAxis};
 
@@ -2399,7 +2857,18 @@ mod tests {
 
         // Main panel frame
         let (x0, x1, top, bottom) = (155.0, 795.0, 105.0, 485.0);
-        let f = Frame { x0, x1, top, bottom, xmin: 0.0, xmax: 8.0, ymin: 0.0, ymax: 500.0, logx: false, logy: false };
+        let f = Frame {
+            x0,
+            x1,
+            top,
+            bottom,
+            xmin: 0.0,
+            xmax: 8.0,
+            ymin: 0.0,
+            ymax: 500.0,
+            logx: false,
+            logy: false,
+        };
         let black = Stroke::solid(Color::BLACK, 1.15 * c.line_unit());
         let grid = dotted_grid(&c);
 
@@ -2412,7 +2881,14 @@ mod tests {
             let bx1 = x0 + (i + 1) as f64 * bin_w - 4.0;
             let by = f.py(val);
             c.root_box(bx0, by, bx1, bottom, bar_col, 0.35);
-            c.rect(bx0, by, bx1 - bx0, bottom - by, None, Some(&Stroke::solid(bar_col, 1.2 * c.line_unit())));
+            c.rect(
+                bx0,
+                by,
+                bx1 - bx0,
+                bottom - by,
+                None,
+                Some(&Stroke::solid(bar_col, 1.2 * c.line_unit())),
+            );
         }
 
         // Left Y-axis (standard inward ticks)
@@ -2451,9 +2927,22 @@ mod tests {
             font: 42,
             grid_to: None,
         }
-        .draw_top_labels_with_options(&mut c, &pad, &black, &grid, AxisOptions::new().tick_dir(TickDir::Out));
-        Latex::new("H_{T} [GeV] (secondary top axis)", pix(0.5 * (x0 + x1)), pix(top - 48.0), 0.032, 42, 22)
-            .draw(&mut c, &pad);
+        .draw_top_labels_with_options(
+            &mut c,
+            &pad,
+            &black,
+            &grid,
+            AxisOptions::new().tick_dir(TickDir::Out),
+        );
+        Latex::new(
+            "H_{T} [GeV] (secondary top axis)",
+            pix(0.5 * (x0 + x1)),
+            pix(top - 48.0),
+            0.032,
+            42,
+            22,
+        )
+        .draw(&mut c, &pad);
 
         // Secondary colored Right Y-axis (straddling ticks + crimson spine/labels/title)
         let crimson = Color::hex("#BD1F01").unwrap();
@@ -2474,7 +2963,14 @@ mod tests {
         };
         let right_opts = AxisOptions::new().tick_dir(TickDir::Both).color(crimson);
         right_y.draw_with_options(&mut c, &pad, &black, &grid, right_opts);
-        right_y.draw_title_with_options(&mut c, &pad, "Acceptance #times Eff. [%]", 0.034, 1.35, right_opts);
+        right_y.draw_title_with_options(
+            &mut c,
+            &pad,
+            "Acceptance #times Eff. [%]",
+            0.034,
+            1.35,
+            right_opts,
+        );
 
         // Rotated categorical X-axis (-45 deg) + 2 bracket tiers underneath
         let cat_labels: Vec<String> = vec![
@@ -2507,11 +3003,17 @@ mod tests {
             ),
             BracketTierSpec::new(
                 "Region Category",
-                vec![(1, 4, "Signal Regions (SR)".into()), (5, 8, "Background CR / VR".into())],
+                vec![
+                    (1, 4, "Signal Regions (SR)".into()),
+                    (5, 8, "Background CR / VR".into()),
+                ],
             ),
         ];
         let end_y = draw_bracket_tiers(&mut c, x0, x1, 8, &tiers, bracket_y, 0.028, pad);
-        assert!(end_y < ch - 8.0, "brackets should stay cleanly inside canvas height (end_y={end_y}, ch={ch})");
+        assert!(
+            end_y < ch - 8.0,
+            "brackets should stay cleanly inside canvas height (end_y={end_y}, ch={ch})"
+        );
         assert!((end_y - (bracket_y + bracket_tiers_height(&tiers, 0.028, pad))).abs() < 1e-9);
 
         // 2-column UnifiedLegend with title, section header, Data error-bar, composite ±1σ, hatch, and marker+edge
@@ -2578,7 +3080,11 @@ mod tests {
         .draw_reversed(&mut c, &pad);
 
         let png = c.to_png(150.0).expect("render showcase PNG");
-        assert!(png.len() > 2000, "unexpectedly small PNG ({} bytes)", png.len());
+        assert!(
+            png.len() > 2000,
+            "unexpectedly small PNG ({} bytes)",
+            png.len()
+        );
         if let Ok(out_path) = std::env::var("HEP_FIG_VERIFY_PNG") {
             let p = std::path::Path::new(&out_path);
             if let Some(dir) = p.parent() {

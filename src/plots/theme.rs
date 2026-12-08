@@ -100,17 +100,28 @@ impl Experiment {
         match self {
             // Petroff CMS 10-colour palette (arXiv:2107.02270)
             Self::Cms | Self::None => &[
-                "#3F90DA", "#FFA90E", "#BD1F01", "#832DB6", "#A96B59", "#3D9350", "#E76300", "#94A4A2", "#6CA3A8",
-                "#717581",
+                "#3F90DA", "#FFA90E", "#BD1F01", "#832DB6", "#A96B59", "#3D9350", "#E76300",
+                "#94A4A2", "#6CA3A8", "#717581",
             ],
             // ATLAS CVD-safe Okabe-Ito palette (mplhep ATLAS2)
-            Self::Atlas => &["#D55E00", "#0072B2", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", "#F0E442", "#333333"],
+            Self::Atlas => &[
+                "#D55E00", "#0072B2", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", "#F0E442",
+                "#333333",
+            ],
             // LHCb2 vivid palette (mplhep LHCb2)
-            Self::Lhcb => &["#0078FF", "#FF6600", "#0AAFB6", "#FF3333", "#0000FF", "#00CC00", "#BF8040", "#FF33CC"],
+            Self::Lhcb => &[
+                "#0078FF", "#FF6600", "#0AAFB6", "#FF3333", "#0000FF", "#00CC00", "#BF8040",
+                "#FF33CC",
+            ],
             // ALICE high-contrast publication palette
-            Self::Alice => &["#D62728", "#0072B2", "#009E73", "#E69F00", "#832DB6", "#17BECF", "#333333", "#A96B59"],
+            Self::Alice => &[
+                "#D62728", "#0072B2", "#009E73", "#E69F00", "#832DB6", "#17BECF", "#333333",
+                "#A96B59",
+            ],
             // DUNE / Okabe-Ito palette
-            Self::Dune => &["#0072B2", "#D55E00", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", "#333333"],
+            Self::Dune => &[
+                "#0072B2", "#D55E00", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", "#333333",
+            ],
         }
     }
 }
@@ -146,7 +157,13 @@ impl LabelLoc {
                 _ => None,
             };
         }
-        match v.as_str()?.trim().to_ascii_lowercase().replace(['-', '_'], " ").as_str() {
+        match v
+            .as_str()?
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['-', '_'], " ")
+            .as_str()
+        {
             "above" | "over left" | "above left" | "outside" | "0" => Some(Self::AboveLeft),
             "inside" | "top left" | "upper left" | "1" => Some(Self::InsideTopLeft),
             "stacked" | "multiline" | "2" => Some(Self::InsideTopLeftStacked),
@@ -162,7 +179,10 @@ impl LabelLoc {
     }
 
     pub fn is_inside_left(self) -> bool {
-        matches!(self, Self::InsideTopLeft | Self::InsideTopLeftStacked | Self::Split | Self::AtlasInside)
+        matches!(
+            self,
+            Self::InsideTopLeft | Self::InsideTopLeftStacked | Self::Split | Self::AtlasInside
+        )
     }
 
     pub fn is_inside_right(self) -> bool {
@@ -289,7 +309,8 @@ impl Theme {
     /// Parse an optional colour specification (`#RRGGBB`, `#RGB`, CSS/matplotlib/ROOT colour name,
     /// or `C0`..`C9` cycle index) or fall back to this experiment's palette.
     pub fn parse_color(self, spec: Option<&str>, fallback_idx: usize) -> Color {
-        spec.and_then(|s| super::resolve_color(s, Some(self))).unwrap_or_else(|| self.color(fallback_idx))
+        spec.and_then(|s| super::resolve_color(s, Some(self)))
+            .unwrap_or_else(|| self.color(fallback_idx))
     }
 
     /// Draw the experiment logo/status stamp, luminosity/energy label, and optional extra physics
@@ -319,12 +340,17 @@ impl Theme {
         let min_stamp_step = (stamp_size * pad.height * 1.32).max(28.0);
         let line_gap = (sub_size * pad.height * 0.34).max(7.0);
 
-        let draw_stacked_line =
-            |c: &mut Canvas, text: &str, x: f64, cur_y: &mut f64, sz: f64, min_step: f64, align: u8| {
-                let ext = Latex::new(text, 0.0, 0.0, sz, self.font, align).size(pad);
-                Latex::new(text, x, pix(*cur_y), sz, self.font, align).draw(c, pad);
-                *cur_y += (ext.height() + line_gap).max(min_step);
-            };
+        let draw_stacked_line = |c: &mut Canvas,
+                                 text: &str,
+                                 x: f64,
+                                 cur_y: &mut f64,
+                                 sz: f64,
+                                 min_step: f64,
+                                 align: u8| {
+            let ext = Latex::new(text, 0.0, 0.0, sz, self.font, align).size(pad);
+            Latex::new(text, x, pix(*cur_y), sz, self.font, align).draw(c, pad);
+            *cur_y += (ext.height() + line_gap).max(min_step);
+        };
 
         match self.label_loc {
             LabelLoc::AboveLeft => {
@@ -348,7 +374,15 @@ impl Theme {
                 // Experiment name above frame, secondary status + luminosity + extra lines inside top-left
                 let (primary, secondary) = split_stamp(stamp);
                 if !primary.is_empty() {
-                    Latex::new(primary, pix(f.x0), pix(f.top - 10.0), stamp_size, self.font, 11).draw(c, pad);
+                    Latex::new(
+                        primary,
+                        pix(f.x0),
+                        pix(f.top - 10.0),
+                        stamp_size,
+                        self.font,
+                        11,
+                    )
+                    .draw(c, pad);
                 }
                 let x_in = pix(f.x0 + 24.0);
                 let mut cur_y = f.top + 22.0;
@@ -378,7 +412,15 @@ impl Theme {
                 }
                 if !lumi.is_empty() {
                     if self.experiment == Experiment::Cms {
-                        Latex::new(lumi, pix(f.x1), pix(f.top - 10.0), base_size * 0.95, self.font, 31).draw(c, pad);
+                        Latex::new(
+                            lumi,
+                            pix(f.x1),
+                            pix(f.top - 10.0),
+                            base_size * 0.95,
+                            self.font,
+                            31,
+                        )
+                        .draw(c, pad);
                     } else {
                         draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 13);
                     }
@@ -397,9 +439,19 @@ impl Theme {
                     draw_stacked_line(c, stamp, x_in, &mut cur_y, stamp_size, min_stamp_step, 13);
                 }
                 if !lumi.is_empty() {
-                    if self.label_loc == LabelLoc::InsideTopLeft && self.experiment == Experiment::Cms {
+                    if self.label_loc == LabelLoc::InsideTopLeft
+                        && self.experiment == Experiment::Cms
+                    {
                         // CMS inside-left still keeps lumi above the top-right corner
-                        Latex::new(lumi, pix(f.x1), pix(f.top - 10.0), base_size * 0.95, self.font, 31).draw(c, pad);
+                        Latex::new(
+                            lumi,
+                            pix(f.x1),
+                            pix(f.top - 10.0),
+                            base_size * 0.95,
+                            self.font,
+                            31,
+                        )
+                        .draw(c, pad);
                     } else {
                         draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 13);
                     }
@@ -456,7 +508,11 @@ fn split_stamp(stamp: &str) -> (&str, Option<&str>) {
 
 /// Inject or override `"experiment"` and `"status"` inside a JSON specification string (for CLI
 /// `--experiment` / `--status` flags).
-pub fn apply_json_overrides(text: &str, experiment: Option<&str>, status: Option<&str>) -> Result<String, String> {
+pub fn apply_json_overrides(
+    text: &str,
+    experiment: Option<&str>,
+    status: Option<&str>,
+) -> Result<String, String> {
     if experiment.is_none() && status.is_none() {
         return Ok(text.to_string());
     }
@@ -490,51 +546,117 @@ mod tests {
 
     #[test]
     fn experiment_stamps_and_fonts() {
-        assert_eq!(Experiment::Cms.format_stamp("Preliminary"), "#bf{CMS} #it{Preliminary}");
-        assert_eq!(Experiment::Atlas.format_stamp("Internal"), "#bf{#it{ATLAS}} Internal");
-        assert_eq!(Experiment::Lhcb.format_stamp("Preliminary"), "LHCb Preliminary");
-        assert_eq!(Experiment::Alice.format_stamp("Performance"), "#bf{ALICE} Performance");
-        assert_eq!(Experiment::Dune.format_stamp("Simulation"), "#bf{DUNE} Simulation");
+        assert_eq!(
+            Experiment::Cms.format_stamp("Preliminary"),
+            "#bf{CMS} #it{Preliminary}"
+        );
+        assert_eq!(
+            Experiment::Atlas.format_stamp("Internal"),
+            "#bf{#it{ATLAS}} Internal"
+        );
+        assert_eq!(
+            Experiment::Lhcb.format_stamp("Preliminary"),
+            "LHCb Preliminary"
+        );
+        assert_eq!(
+            Experiment::Alice.format_stamp("Performance"),
+            "#bf{ALICE} Performance"
+        );
+        assert_eq!(
+            Experiment::Dune.format_stamp("Simulation"),
+            "#bf{DUNE} Simulation"
+        );
         assert_eq!(Experiment::None.format_stamp(""), "");
 
-        assert_eq!(Theme::for_experiment(Experiment::Lhcb, None, None, None, None).font, 132);
-        assert_eq!(Theme::for_experiment(Experiment::Atlas, None, None, None, None).label_loc, LabelLoc::AtlasInside);
+        assert_eq!(
+            Theme::for_experiment(Experiment::Lhcb, None, None, None, None).font,
+            132
+        );
+        assert_eq!(
+            Theme::for_experiment(Experiment::Atlas, None, None, None, None).label_loc,
+            LabelLoc::AtlasInside
+        );
         assert!(!Theme::for_experiment(Experiment::Atlas, None, None, None, None).grid);
         assert!(!Theme::for_experiment(Experiment::Atlas, None, None, None, None).legend_frame);
-        assert_eq!(Theme::for_experiment(Experiment::Alice, None, None, None, None).title_align, TitleAlign::End);
+        assert_eq!(
+            Theme::for_experiment(Experiment::Alice, None, None, None, None).title_align,
+            TitleAlign::End
+        );
     }
 
     #[test]
     fn split_and_stacked_label_locs_and_extra_line_spacing() {
         use crate::render::pad::PadRect;
 
-        assert_eq!(split_stamp("#bf{CMS} #it{Preliminary}"), ("#bf{CMS}", Some("#it{Preliminary}")));
-        assert_eq!(split_stamp("#bf{#it{ATLAS}} Work in Progress"), ("#bf{#it{ATLAS}}", Some("Work in Progress")));
+        assert_eq!(
+            split_stamp("#bf{CMS} #it{Preliminary}"),
+            ("#bf{CMS}", Some("#it{Preliminary}"))
+        );
+        assert_eq!(
+            split_stamp("#bf{#it{ATLAS}} Work in Progress"),
+            ("#bf{#it{ATLAS}}", Some("Work in Progress"))
+        );
         assert_eq!(split_stamp("#bf{CMS}"), ("#bf{CMS}", None));
 
         let pad_rect = PadRect::canvas(900.0, 700.0);
         let pad = pad_rect.text();
         let f = pad_rect.frame(0.14, 0.04, 0.13, 0.08, 0.0, 1.0, 0.0, 1.0);
         let find_y = |svg: &str, needle: &str| -> f64 {
-            let ln = svg.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("missing {needle} in {svg}"));
-            ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse::<f64>().unwrap()
+            let ln = svg
+                .lines()
+                .find(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle} in {svg}"));
+            ln.split("y=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
         };
 
         // LabelLoc::Split places primary stamp above f.top and secondary + lumi inside f.top
         let mut c_split = Canvas::new(900.0, 700.0, 566.9 / 900.0);
-        let t_split = Theme::for_experiment(Experiment::Cms, Some(LabelLoc::Split), None, None, None);
-        t_split.draw_experiment_header(&mut c_split, &pad, &f, "#bf{CMS} #it{Preliminary}", "138 fb^{-1}", &[], 0.042);
+        let t_split =
+            Theme::for_experiment(Experiment::Cms, Some(LabelLoc::Split), None, None, None);
+        t_split.draw_experiment_header(
+            &mut c_split,
+            &pad,
+            &f,
+            "#bf{CMS} #it{Preliminary}",
+            "138 fb^{-1}",
+            &[],
+            0.042,
+        );
         let svg_split = c_split.svg();
         let y_cms = find_y(&svg_split, ">CMS<");
         let y_prelim = find_y(&svg_split, ">Preliminary<");
         let y_lumi = find_y(&svg_split, ">138 fb<");
-        assert!(y_cms < f.top, "CMS should sit above frame (y={y_cms}, top={})", f.top);
-        assert!(y_prelim > f.top, "Preliminary should sit inside frame (y={y_prelim}, top={})", f.top);
-        assert!(y_lumi > y_prelim + 15.0, "lumi should stack below Preliminary (y_lumi={y_lumi}, y_prelim={y_prelim})");
+        assert!(
+            y_cms < f.top,
+            "CMS should sit above frame (y={y_cms}, top={})",
+            f.top
+        );
+        assert!(
+            y_prelim > f.top,
+            "Preliminary should sit inside frame (y={y_prelim}, top={})",
+            f.top
+        );
+        assert!(
+            y_lumi > y_prelim + 15.0,
+            "lumi should stack below Preliminary (y_lumi={y_lumi}, y_prelim={y_prelim})"
+        );
 
         // LabelLoc::InsideTopLeftStacked puts CMS and Preliminary on distinct vertical lines inside the frame
         let mut c_stack = Canvas::new(900.0, 700.0, 566.9 / 900.0);
-        let t_stack = Theme::for_experiment(Experiment::Cms, Some(LabelLoc::InsideTopLeftStacked), None, None, None);
+        let t_stack = Theme::for_experiment(
+            Experiment::Cms,
+            Some(LabelLoc::InsideTopLeftStacked),
+            None,
+            None,
+            None,
+        );
         let bot_stack = t_stack.draw_experiment_header(
             &mut c_stack,
             &pad,
@@ -548,11 +670,20 @@ mod tests {
         let y_cms_s = find_y(&svg_stack, ">CMS<");
         let y_prelim_s = find_y(&svg_stack, ">Preliminary<");
         assert!(y_cms_s > f.top, "CMS should sit inside frame");
-        assert!(y_prelim_s > y_cms_s + 20.0, "Preliminary should sit on line below CMS ({y_cms_s} vs {y_prelim_s})");
+        assert!(
+            y_prelim_s > y_cms_s + 20.0,
+            "Preliminary should sit on line below CMS ({y_cms_s} vs {y_prelim_s})"
+        );
 
         // Compare against InsideTopLeft (single line): stacked block must extend lower than single-line
         let mut c_single = Canvas::new(900.0, 700.0, 566.9 / 900.0);
-        let t_single = Theme::for_experiment(Experiment::Cms, Some(LabelLoc::InsideTopLeft), None, None, None);
+        let t_single = Theme::for_experiment(
+            Experiment::Cms,
+            Some(LabelLoc::InsideTopLeft),
+            None,
+            None,
+            None,
+        );
         let bot_single = t_single.draw_experiment_header(
             &mut c_single,
             &pad,
@@ -562,7 +693,10 @@ mod tests {
             &[],
             0.042,
         );
-        assert!(bot_stack > bot_single + 20.0, "stacked header ({bot_stack}) should be taller than single-line ({bot_single})");
+        assert!(
+            bot_stack > bot_single + 20.0,
+            "stacked header ({bot_stack}) should be taller than single-line ({bot_single})"
+        );
 
         // Tall SUSY extra_lines must advance further than plain extra_lines so subscripts don't graze the next line
         let mut c_plain = Canvas::new(900.0, 700.0, 566.9 / 900.0);
@@ -583,9 +717,15 @@ mod tests {
             &f,
             "#bf{#it{ATLAS}}",
             "",
-            &["pp #rightarrow #tilde{#chi}^{#pm}_{1}#tilde{#chi}^{0}_{2}".into(), "m(#tilde{#chi}^{0}_{1})".into()],
+            &[
+                "pp #rightarrow #tilde{#chi}^{#pm}_{1}#tilde{#chi}^{0}_{2}".into(),
+                "m(#tilde{#chi}^{0}_{1})".into(),
+            ],
             0.042,
         );
-        assert!(bot_tall > bot_plain + 8.0, "tall scripts should get extra vertical spacing ({bot_tall} vs {bot_plain})");
+        assert!(
+            bot_tall > bot_plain + 8.0,
+            "tall scripts should get extra vertical spacing ({bot_tall} vs {bot_plain})"
+        );
     }
 }

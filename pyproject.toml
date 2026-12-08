@@ -62,7 +62,7 @@ hep-fig = "hep_fig._cli:main"
 [tool.maturin]
 python-source = "python"
 module-name = "hep_fig._native"
-features = ["python"]
+features = ["python", "pyo3/extension-module"]
 bindings = "pyo3"
 strip = true
-exclude = ["docs/examples/figures/", ".avatar/", ".github/"]
+exclude = ["docs/examples/figures/", "docs/examples/comparison/", ".avatar/", ".github/"]

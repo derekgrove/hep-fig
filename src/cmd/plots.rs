@@ -5,7 +5,8 @@
 use std::path::PathBuf;
 
 use crate::plots::{
-    self, brazil, eff, forest, gof, hist, hist2d, massfit, matrix, nll, overlay, roc, spectrum, theme,
+    self, brazil, eff, forest, gof, hist, hist2d, massfit, matrix, nll, overlay, roc, spectrum,
+    theme,
 };
 use crate::render::Canvas;
 use crate::styles::Figure;
@@ -130,7 +131,11 @@ pub fn run(kind: &str, args: &[String], quiet: bool) -> Result<Vec<PathBuf>, Str
         match k.as_str() {
             "--experiment" | "--exp" => experiment = v,
             "--status" => status = v,
-            other => return Err(format!("unknown option {other} (see `hep-fig {kind} --help`)")),
+            other => {
+                return Err(format!(
+                    "unknown option {other} (see `hep-fig {kind} --help`)"
+                ))
+            }
         }
     }
     let path = input.ok_or_else(|| format!("missing <spec.json> (see `hep-fig {kind} --help`)"))?;
@@ -138,7 +143,10 @@ pub fn run(kind: &str, args: &[String], quiet: bool) -> Result<Vec<PathBuf>, Str
     let text = theme::apply_json_overrides(&raw, experiment.as_deref(), status.as_deref())?;
     let canvas = draw_json(kind, &text).map_err(|e| format!("{}: {e}", path.display()))?;
     let out = o.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
-    let fig = Figure { name: PathBuf::from(kind), pages: vec![canvas] };
+    let fig = Figure {
+        name: PathBuf::from(kind),
+        pages: vec![canvas],
+    };
     save(&[fig], &out, &o, "give a directory", quiet)
 }
 

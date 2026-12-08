@@ -39,7 +39,13 @@ pub struct Output {
 
 impl Default for Output {
     fn default() -> Self {
-        Output { out: None, format: "pdf".into(), dpi: 200.0, style: None, preset: None }
+        Output {
+            out: None,
+            format: "pdf".into(),
+            dpi: 200.0,
+            style: None,
+            preset: None,
+        }
     }
 }
 
@@ -48,35 +54,51 @@ pub type Options = Vec<(String, Option<String>)>;
 
 /// Split the arguments into the input, the output options, and the rest for the subcommand.
 /// `flags` are the subcommand's options that take no value.
-pub fn split(args: &[String], flags: &[&str]) -> Result<(Option<PathBuf>, Output, Options), String> {
+pub fn split(
+    args: &[String],
+    flags: &[&str],
+) -> Result<(Option<PathBuf>, Output, Options), String> {
     let mut input = None;
     let mut o = Output::default();
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value (see --help)"));
+        let mut value = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or(format!("{name} needs a value (see --help)"))
+        };
         match arg.as_str() {
             "--out" | "-o" => o.out = Some(value("--out")?.into()),
             "--format" => {
-                o.format = value("--format")?.trim_start_matches('.').to_ascii_lowercase();
+                o.format = value("--format")?
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase();
                 if !["pdf", "png", "svg"].contains(&o.format.as_str()) {
                     return Err(format!("--format: '{}' is not pdf, png or svg", o.format));
                 }
             }
-            "--dpi" => o.dpi = value("--dpi")?.parse().map_err(|_| "--dpi needs a number".to_string())?,
+            "--dpi" => {
+                o.dpi = value("--dpi")?
+                    .parse()
+                    .map_err(|_| "--dpi needs a number".to_string())?
+            }
             "--style" => o.style = Some(value("--style")?),
             "--preset" => {
                 let v = value("--preset")?;
-                o.preset = Some(Preset::parse(&v).ok_or_else(|| {
-                    format!("unknown --preset '{v}' (use ku or generic)")
-                })?);
+                o.preset = Some(
+                    Preset::parse(&v)
+                        .ok_or_else(|| format!("unknown --preset '{v}' (use ku or generic)"))?,
+                );
             }
             s if flags.contains(&s) => rest.push((s.to_string(), None)),
             s if s.starts_with("--") => {
                 let v = value(s)?;
                 rest.push((s.to_string(), Some(v)));
             }
-            s if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option {s} (see --help)")),
+            s if s.starts_with('-') && s.len() > 1 => {
+                return Err(format!("unknown option {s} (see --help)"))
+            }
             s => {
                 if input.is_some() {
                     return Err(format!("one input please; got a second one: {s}"));
@@ -90,13 +112,21 @@ pub fn split(args: &[String], flags: &[&str]) -> Result<(Option<PathBuf>, Output
 
 /// Whether `out` names one file (by its extension).
 pub fn is_file(out: &Path) -> bool {
-    out.extension().and_then(|e| e.to_str()).is_some_and(|e| ["pdf", "png", "svg"].contains(&e.to_ascii_lowercase().as_str()))
+    out.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["pdf", "png", "svg"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// Save figures under `out` (a directory: `<out>/<name>.<format>`), or as the one file `out` names when there is
 /// exactly one figure. Multi-page figures become one PDF, or one PNG/SVG per page. Returns the files written;
 /// prints each path to stdout unless `quiet` is true.
-pub fn save(figures: &[Figure], out: &Path, o: &Output, what: &str, quiet: bool) -> Result<Vec<PathBuf>, String> {
+pub fn save(
+    figures: &[Figure],
+    out: &Path,
+    o: &Output,
+    what: &str,
+    quiet: bool,
+) -> Result<Vec<PathBuf>, String> {
     let single = is_file(out);
     if single && figures.len() > 1 {
         return Err(format!(
@@ -107,7 +137,11 @@ pub fn save(figures: &[Figure], out: &Path, o: &Output, what: &str, quiet: bool)
     }
     let mut written = Vec::new();
     for f in figures {
-        let path = if single { out.to_path_buf() } else { out.join(format!("{}.{}", f.name.display(), o.format)) };
+        let path = if single {
+            out.to_path_buf()
+        } else {
+            out.join(format!("{}.{}", f.name.display(), o.format))
+        };
         let files = save_pages(&f.pages, &path, o.dpi)?;
         if !quiet {
             for p in &files {
@@ -131,7 +165,11 @@ pub(crate) fn resolve_exp_label(
     }
     if experiment.is_some() || status.is_some() {
         let e = experiment.unwrap_or(Experiment::Cms);
-        let def = if e == Experiment::None { "" } else { default_status };
+        let def = if e == Experiment::None {
+            ""
+        } else {
+            default_status
+        };
         Some(e.format_stamp(status.unwrap_or(def)))
     } else {
         None
@@ -191,7 +229,11 @@ fn parse_workflow_args(args: &[String]) -> Result<WorkflowArgs, String> {
             "--fit" | "--fits" => {
                 a.fits = val
                     .split(',')
-                    .map(|f| fit_name(f).ok_or(format!("--fit: unknown fit '{f}' (use prefit, fit_b or fit_s)")))
+                    .map(|f| {
+                        fit_name(f).ok_or(format!(
+                            "--fit: unknown fit '{f}' (use prefit, fit_b or fit_s)"
+                        ))
+                    })
                     .collect::<Result<_, _>>()?;
             }
             "--group" => a.only.push(val),
@@ -200,7 +242,9 @@ fn parse_workflow_args(args: &[String]) -> Result<WorkflowArgs, String> {
             "--processes" => a.processes = Some(PathBuf::from(val)),
             "--list" => a.list = true,
             "--lumi" => {
-                let n: f64 = val.parse().map_err(|_| format!("--lumi needs a number (fb^-1), got '{val}'"))?;
+                let n: f64 = val
+                    .parse()
+                    .map_err(|_| format!("--lumi needs a number (fb^-1), got '{val}'"))?;
                 a.lumi = Some(n.trunc() as i64);
             }
             "--mode" | "--modes" => {
@@ -216,7 +260,9 @@ fn parse_workflow_args(args: &[String]) -> Result<WorkflowArgs, String> {
             "--set" => a.sets.push(val),
             "--experiment" | "--exp" => {
                 a.experiment = Some(Experiment::parse(&val).ok_or_else(|| {
-                    format!("unknown --experiment '{val}' (use cms, atlas, lhcb, alice, dune, none)")
+                    format!(
+                        "unknown --experiment '{val}' (use cms, atlas, lhcb, alice, dune, none)"
+                    )
                 })?);
             }
             "--status" => a.status = Some(val),
@@ -251,19 +297,21 @@ fn resolve_stack_input(input: &Path) -> Result<(PathBuf, Option<PathBuf>), Strin
         }
     }
     roots.sort();
-    let pattern = std::fs::read_dir(input.join("configs")).ok().and_then(|entries| {
-        let mut v: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains("FDpattern") && (n.ends_with(".yaml") || n.ends_with(".yml")))
-            })
-            .collect();
-        v.sort();
-        v.into_iter().next()
-    });
+    let pattern = std::fs::read_dir(input.join("configs"))
+        .ok()
+        .and_then(|entries| {
+            let mut v: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.contains("FDpattern") && (n.ends_with(".yaml") || n.ends_with(".yml"))
+                    })
+                })
+                .collect();
+            v.sort();
+            v.into_iter().next()
+        });
     match roots.len() {
         0 => Err(format!(
             "{}: found neither diagnostics.json nor datacards/*/fitDiagnostics.Test.root here",
@@ -273,7 +321,11 @@ fn resolve_stack_input(input: &Path) -> Result<(PathBuf, Option<PathBuf>), Strin
         _ => Err(format!(
             "{}: several fitDiagnostics files; pass one of them:\n  {}",
             input.display(),
-            roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join("\n  ")
+            roots
+                .iter()
+                .map(|r| r.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n  ")
         )),
     }
 }
@@ -310,7 +362,12 @@ pub fn collect_stack_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
     let mut style = styles::by_name(&a.style)?;
     style.set_experiment(a.experiment);
     style.set_preset(Preset::resolve(a.preset, a.experiment));
-    style.set_exp_label(resolve_exp_label(a.exp_label.as_deref(), a.experiment, a.status.as_deref(), "Preliminary"));
+    style.set_exp_label(resolve_exp_label(
+        a.exp_label.as_deref(),
+        a.experiment,
+        a.status.as_deref(),
+        "Preliminary",
+    ));
     if let Some(p) = &a.processes {
         style.add_processes(p)?;
     }
@@ -318,11 +375,17 @@ pub fn collect_stack_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
     let selected: Vec<_> = groups
         .assign(&shapes.channels)
         .into_iter()
-        .filter(|(g, _)| a.only.is_empty() || a.only.iter().any(|o| crate::groups::wildcard(o, &g.name)))
+        .filter(|(g, _)| {
+            a.only.is_empty() || a.only.iter().any(|o| crate::groups::wildcard(o, &g.name))
+        })
         .collect();
     if selected.is_empty() {
         return Err(if a.only.is_empty() {
-            format!("no group of {} matches any channel of {}", groups_path.display(), source.display())
+            format!(
+                "no group of {} matches any channel of {}",
+                groups_path.display(),
+                source.display()
+            )
         } else {
             format!(
                 "--group {} matches no group with channels; `hep-fig stack {} --list` shows them",
@@ -333,9 +396,14 @@ pub fn collect_stack_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
     }
     let mut pages = Vec::new();
     for &fit in &a.fits {
-        let f = shapes.fit(fit).ok_or(format!("{}: no {fit}", source.display()))?;
+        let f = shapes
+            .fit(fit)
+            .ok_or(format!("{}: no {fit}", source.display()))?;
         for (g, channels) in &selected {
-            let given = labels.iter().find(|(name, _)| *name == g.name).map(|(_, l)| l);
+            let given = labels
+                .iter()
+                .find(|(name, _)| *name == g.name)
+                .map(|(_, l)| l);
             let mut channels = channels.clone();
             match given {
                 Some(l) => {
@@ -355,7 +423,13 @@ pub fn collect_stack_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
                 None => style.order_channels(&mut channels),
             }
             let st = stack::build_with_signals(f, &channels, &groups.merges, &a.signals);
-            let figure = StackFigure { group: g, all_groups: &groups.groups, labels: given, fit, stack: st };
+            let figure = StackFigure {
+                group: g,
+                all_groups: &groups.groups,
+                labels: given,
+                fit,
+                stack: st,
+            };
             pages.push(style.stack(&figure)?);
         }
     }
@@ -377,8 +451,16 @@ pub fn collect_significance_canvases(args: &[String]) -> Result<Vec<Canvas>, Str
         .filter(|s| !s.points.is_empty())
         .collect();
     if selected.is_empty() {
-        let names: Vec<&str> = sets.iter().filter(|s| !s.points.is_empty()).map(|s| s.name.as_str()).collect();
-        return Err(format!("--set {} matches none of: {}", a.sets.join(", "), names.join(", ")));
+        let names: Vec<&str> = sets
+            .iter()
+            .filter(|s| !s.points.is_empty())
+            .map(|s| s.name.as_str())
+            .collect();
+        return Err(format!(
+            "--set {} matches none of: {}",
+            a.sets.join(", "),
+            names.join(", ")
+        ));
     }
     let mut style = styles::by_name(&a.style)?;
     style.set_experiment(a.experiment);
@@ -421,7 +503,11 @@ pub fn collect_cutflow2d_canvases(args: &[String]) -> Result<Vec<Canvas>, String
         .collect();
     if selected.is_empty() {
         return Err(if a.only.is_empty() {
-            format!("no group of {} matches any bin of {}", groups_path.display(), found.yields.display())
+            format!(
+                "no group of {} matches any bin of {}",
+                groups_path.display(),
+                found.yields.display()
+            )
         } else {
             format!(
                 "--group {} matches no group with bins; `hep-fig cutflow2d {} --list` shows them",
@@ -439,7 +525,12 @@ pub fn collect_cutflow2d_canvases(args: &[String]) -> Result<Vec<Canvas>, String
     let mut style = styles::by_name(&a.style)?;
     style.set_experiment(a.experiment);
     style.set_preset(Preset::resolve(a.preset, a.experiment));
-    style.set_exp_label(resolve_exp_label(a.exp_label.as_deref(), a.experiment, a.status.as_deref(), "Preliminary"));
+    style.set_exp_label(resolve_exp_label(
+        a.exp_label.as_deref(),
+        a.experiment,
+        a.status.as_deref(),
+        "Preliminary",
+    ));
     if let Some(p) = &a.processes {
         style.add_processes(p)?;
     }
@@ -447,7 +538,13 @@ pub fn collect_cutflow2d_canvases(args: &[String]) -> Result<Vec<Canvas>, String
         .iter()
         .flat_map(|g| {
             a.modes.iter().filter_map(|&m| {
-                g.table_with_options(m, yields.has_data, crate::cutflow::Summation::Plain, &a.signals, &a.sum_rows)
+                g.table_with_options(
+                    m,
+                    yields.has_data,
+                    crate::cutflow::Summation::Plain,
+                    &a.signals,
+                    &a.sum_rows,
+                )
             })
         })
         .collect();
@@ -543,21 +640,44 @@ mod tests {
         assert_eq!(stack_atlas.len(), 1);
         let atlas_svg = stack_atlas[0].svg();
         assert!(atlas_svg.contains(">ATLAS<") && !atlas_svg.contains(">SM total<"));
-        assert!(stack_atlas[0].to_png(120.0).unwrap().starts_with(b"\x89PNG"));
+        assert!(stack_atlas[0]
+            .to_png(120.0)
+            .unwrap()
+            .starts_with(b"\x89PNG"));
 
         // 2. impacts: multi-page in-memory PyFigure return!
         let imp_pages = render_workflow(
             "impacts",
-            &s(&[&input("impacts.json"), "--per-page", "2", "--experiment", "atlas", "--preset", "generic"]),
+            &s(&[
+                &input("impacts.json"),
+                "--per-page",
+                "2",
+                "--experiment",
+                "atlas",
+                "--preset",
+                "generic",
+            ]),
         )
         .unwrap();
-        assert!(imp_pages.len() >= 2, "expected multi-page impacts, got {}", imp_pages.len());
+        assert!(
+            imp_pages.len() >= 2,
+            "expected multi-page impacts, got {}",
+            imp_pages.len()
+        );
         assert!(imp_pages[0].svg().contains(">ATLAS<"));
 
         // 3. limits: 2 pages (can_MC and can_dM) in memory with ATLAS theme
         let lim_pages = render_workflow(
             "limits",
-            &s(&[&input("limits.json"), "--xsec", &input("xsec.csv"), "--experiment", "atlas", "--preset", "generic"]),
+            &s(&[
+                &input("limits.json"),
+                "--xsec",
+                &input("xsec.csv"),
+                "--experiment",
+                "atlas",
+                "--preset",
+                "generic",
+            ]),
         )
         .unwrap();
         assert_eq!(lim_pages.len(), 2);
@@ -608,7 +728,13 @@ mod tests {
         // 6. significance
         let sig_pages = render_workflow(
             "significance",
-            &s(&[&input("significance.json"), "--experiment", "atlas", "--preset", "generic"]),
+            &s(&[
+                &input("significance.json"),
+                "--experiment",
+                "atlas",
+                "--preset",
+                "generic",
+            ]),
         )
         .unwrap();
         assert_eq!(sig_pages.len(), 1);
@@ -617,7 +743,15 @@ mod tests {
         // 7. zscore
         let zs_pages = render_workflow(
             "zscore",
-            &s(&[&input("zscore.root"), "--hist", "histz", "--experiment", "atlas", "--preset", "generic"]),
+            &s(&[
+                &input("zscore.root"),
+                "--hist",
+                "histz",
+                "--experiment",
+                "atlas",
+                "--preset",
+                "generic",
+            ]),
         )
         .unwrap();
         assert_eq!(zs_pages.len(), 1);
@@ -626,7 +760,13 @@ mod tests {
         // 8. points (no --out required in memory!)
         let pt_pages = render_workflow(
             "points",
-            &s(&[&input("points_spec.json"), "--experiment", "atlas", "--preset", "generic"]),
+            &s(&[
+                &input("points_spec.json"),
+                "--experiment",
+                "atlas",
+                "--preset",
+                "generic",
+            ]),
         )
         .unwrap();
         assert_eq!(pt_pages.len(), 1);
@@ -636,10 +776,18 @@ mod tests {
         if let Ok(dir) = std::env::var("HEP_FIG_VERIFY_DIR") {
             let dir = Path::new(&dir);
             let _ = std::fs::create_dir_all(dir);
-            stack_ku[0].save(&dir.join("workflow_stack_ku.png"), 160.0).unwrap();
-            stack_atlas[0].save(&dir.join("workflow_stack_atlas_generic.png"), 160.0).unwrap();
-            lim_pages[0].save(&dir.join("workflow_limits_atlas_generic.png"), 160.0).unwrap();
-            tab_pages[0].save(&dir.join("workflow_tables_atlas_generic.png"), 160.0).unwrap();
+            stack_ku[0]
+                .save(&dir.join("workflow_stack_ku.png"), 160.0)
+                .unwrap();
+            stack_atlas[0]
+                .save(&dir.join("workflow_stack_atlas_generic.png"), 160.0)
+                .unwrap();
+            lim_pages[0]
+                .save(&dir.join("workflow_limits_atlas_generic.png"), 160.0)
+                .unwrap();
+            tab_pages[0]
+                .save(&dir.join("workflow_tables_atlas_generic.png"), 160.0)
+                .unwrap();
         }
     }
 }

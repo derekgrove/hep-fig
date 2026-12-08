@@ -77,7 +77,14 @@ pub fn asymm_errors(c: &mut Canvas, f: &Frame, points: &[Point], look: &Look) {
 pub fn markers(c: &mut Canvas, f: &Frame, points: &[Point], look: &Look) {
     for p in points {
         if let Some((x, y)) = place(f, p) {
-            marker::draw(c, look.marker_style, x, y, look.marker_size, look.marker_color);
+            marker::draw(
+                c,
+                look.marker_style,
+                x,
+                y,
+                look.marker_size,
+                look.marker_color,
+            );
         }
     }
 }
@@ -117,11 +124,32 @@ mod tests {
         };
         let points = [
             // horizontal bars, the right one cut at the frame (no end line there)
-            Point { x: 0.5, y: 5.0, exl: 1.0, exh: 4.0, eyl: 0.0, eyh: 0.0 },
+            Point {
+                x: 0.5,
+                y: 5.0,
+                exl: 1.0,
+                exh: 4.0,
+                eyl: 0.0,
+                eyh: 0.0,
+            },
             // outside: nothing
-            Point { x: 3.5, y: 5.0, exl: 1.0, exh: 1.0, eyl: 0.0, eyh: 0.0 },
+            Point {
+                x: 3.5,
+                y: 5.0,
+                exl: 1.0,
+                exh: 1.0,
+                eyl: 0.0,
+                eyh: 0.0,
+            },
             // vertical bars
-            Point { x: 1.0, y: 2.0, exl: 0.0, exh: 0.0, eyl: 1.0, eyh: 1.0 },
+            Point {
+                x: 1.0,
+                y: 2.0,
+                exl: 0.0,
+                exh: 0.0,
+                eyl: 1.0,
+                eyh: 1.0,
+            },
         ];
         let mut c = Canvas::new(400.0, 300.0, 0.75);
         asymm_errors(&mut c, &f, &points, &look);
@@ -131,9 +159,30 @@ mod tests {
         // signed widths, one box cut to the frame, one outside
         let mut c = Canvas::new(400.0, 300.0, 0.75);
         let boxes = [
-            Point { x: 0.0, y: 5.0, exl: 0.0, exh: -1.5, eyl: 0.5, eyh: 0.5 },
-            Point { x: 0.0, y: 6.0, exl: 0.0, exh: 9.0, eyl: 0.5, eyh: 0.5 },
-            Point { x: 0.0, y: 12.0, exl: 0.0, exh: 1.0, eyl: 0.5, eyh: 0.5 },
+            Point {
+                x: 0.0,
+                y: 5.0,
+                exl: 0.0,
+                exh: -1.5,
+                eyl: 0.5,
+                eyh: 0.5,
+            },
+            Point {
+                x: 0.0,
+                y: 6.0,
+                exl: 0.0,
+                exh: 9.0,
+                eyl: 0.5,
+                eyh: 0.5,
+            },
+            Point {
+                x: 0.0,
+                y: 12.0,
+                exl: 0.0,
+                exh: 1.0,
+                eyl: 0.5,
+                eyh: 0.5,
+            },
         ];
         error_boxes(&mut c, &f, &boxes, Color::RED, 0.7);
         let svg = c.svg();

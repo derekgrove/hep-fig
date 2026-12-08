@@ -57,7 +57,12 @@ fn collect_figures(args: &[String]) -> Result<(Vec<Figure>, Output), String> {
         match k.as_str() {
             "--tables" | "--config" => tables = Some(PathBuf::from(v)),
             "--labels" => labels = TableLabels::load(&PathBuf::from(v))?,
-            "--lumi" => lumi = Some(v.parse::<f64>().map_err(|_| format!("--lumi needs a number (fb^-1), got '{v}'"))?),
+            "--lumi" => {
+                lumi = Some(
+                    v.parse::<f64>()
+                        .map_err(|_| format!("--lumi needs a number (fb^-1), got '{v}'"))?,
+                )
+            }
             "--cms-label" | "--exp-label" => explicit_cms = Some(v),
             "--experiment" | "--exp" => {
                 experiment = Some(Experiment::parse(&v).ok_or_else(|| {
@@ -73,7 +78,8 @@ fn collect_figures(args: &[String]) -> Result<(Vec<Figure>, Output), String> {
                     .split(',')
                     .map(|m| {
                         let known = "yield, raw, effective, Zbi, SoverSqrtB, SoB";
-                        Mode::parse(m.trim()).ok_or(format!("--mode: unknown table '{m}' (use {known})"))
+                        Mode::parse(m.trim())
+                            .ok_or(format!("--mode: unknown table '{m}' (use {known})"))
                     })
                     .collect::<Result<_, _>>()?
             }
@@ -81,8 +87,13 @@ fn collect_figures(args: &[String]) -> Result<(Vec<Figure>, Output), String> {
         }
     }
     let preset = Preset::resolve(output.preset, experiment);
-    let cms = resolve_exp_label(explicit_cms.as_deref(), experiment, status.as_deref(), "Simulation")
-        .unwrap_or_else(|| "#bf{CMS} Simulation".to_string());
+    let cms = resolve_exp_label(
+        explicit_cms.as_deref(),
+        experiment,
+        status.as_deref(),
+        "Simulation",
+    )
+    .unwrap_or_else(|| "#bf{CMS} Simulation".to_string());
     let tables = Groups::load(&tables.ok_or("missing --tables FILE (see hep-fig tables --help)")?)?;
     let lumi = lumi.ok_or("missing --lumi N (fb^-1; see hep-fig tables --help)")?;
     let yields = cutflow::load_exact(&input)?;
@@ -100,7 +111,10 @@ fn collect_figures(args: &[String]) -> Result<(Vec<Figure>, Output), String> {
         palette.as_deref(),
     )?;
     if figures.is_empty() {
-        return Err(format!("no table of the --tables file has bins in {}", input.display()));
+        return Err(format!(
+            "no table of the --tables file has bins in {}",
+            input.display()
+        ));
     }
     Ok((figures, output))
 }
@@ -115,5 +129,11 @@ pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
 pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
     let (figures, output) = collect_figures(args)?;
     let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
-    save(&figures, &out, &output, "pick one table and one --mode", quiet)
+    save(
+        &figures,
+        &out,
+        &output,
+        "pick one table and one --mode",
+        quiet,
+    )
 }

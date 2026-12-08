@@ -14,9 +14,10 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    dotted_grid, draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
-    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, Experiment,
-    LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, TitleAlign, W,
+    dotted_grid, draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header,
+    draw_ref_lines, json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks,
+    resolve_color, Experiment, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem,
+    TitleAlign, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -119,7 +120,9 @@ impl MassFitSpec {
 
         let (x, x_hw) = if let Some(edges) = json_opt_f64_vec(&v, "edges")? {
             if edges.len() < 2
-                || edges.windows(2).any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater))
+                || edges
+                    .windows(2)
+                    .any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater))
             {
                 return Err("\"edges\" must be strictly increasing with >= 2 values".into());
             }
@@ -145,19 +148,30 @@ impl MassFitSpec {
         let n = x.len();
         let counts = json_f64_vec(&v, "counts")?;
         if counts.len() != n {
-            return Err(format!("\"counts\" length {} does not match {n} bins", counts.len()));
+            return Err(format!(
+                "\"counts\" length {} does not match {n} bins",
+                counts.len()
+            ));
         }
         let errors = match json_opt_f64_vec(&v, "errors")? {
             Some(e) => {
                 if e.len() != n {
-                    return Err(format!("\"errors\" length {} does not match {n} bins", e.len()));
+                    return Err(format!(
+                        "\"errors\" length {} does not match {n} bins",
+                        e.len()
+                    ));
                 }
                 e
             }
             None => counts.iter().map(|&c| c.max(1.0).sqrt()).collect(),
         };
-        let data_label = v.get("data_label").and_then(Value::as_str).unwrap_or("Data").to_string();
-        let data_marker = parse_marker(v.get("data_marker").or_else(|| v.get("marker")), Some(20)).unwrap_or(20);
+        let data_label = v
+            .get("data_label")
+            .and_then(Value::as_str)
+            .unwrap_or("Data")
+            .to_string();
+        let data_marker =
+            parse_marker(v.get("data_marker").or_else(|| v.get("marker")), Some(20)).unwrap_or(20);
         let data_marker_size = v
             .get("data_marker_size")
             .or_else(|| v.get("marker_size"))
@@ -175,29 +189,51 @@ impl MassFitSpec {
         if fit_x.len() < 2 || fit_x.len() != fit_y.len() {
             return Err("\"fit_x\" and \"fit_y\" must have equal length >= 2".into());
         }
-        let fit_label = v.get("fit_label").and_then(Value::as_str).unwrap_or("Total fit").to_string();
+        let fit_label = v
+            .get("fit_label")
+            .and_then(Value::as_str)
+            .unwrap_or("Total fit")
+            .to_string();
         let fit_color = theme.parse_color(v.get("fit_color").and_then(Value::as_str), 0);
 
         let mut components = Vec::new();
         if let Some(arr) = v.get("components").and_then(Value::as_array) {
             for (i, item) in arr.iter().enumerate() {
-                let label = item.get("label").and_then(Value::as_str).unwrap_or("Component").to_string();
+                let label = item
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Component")
+                    .to_string();
                 let cx = json_opt_f64_vec(item, "x")?.unwrap_or_else(|| fit_x.clone());
                 let cy = json_f64_vec(item, "y")?;
                 if cx.len() != cy.len() || cx.len() < 2 {
                     return Err(format!("components[{i}] x/y length mismatch"));
                 }
                 let color = theme.parse_color(item.get("color").and_then(Value::as_str), i + 1);
-                let style = LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Dashed);
-                let fill_alpha = item.get("fill_alpha").and_then(Value::as_f64).map(|a| a.clamp(0.0, 1.0));
-                components.push(FitComponent { label, x: cx, y: cy, color, style, fill_alpha });
+                let style =
+                    LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Dashed);
+                let fill_alpha = item
+                    .get("fill_alpha")
+                    .and_then(Value::as_f64)
+                    .map(|a| a.clamp(0.0, 1.0));
+                components.push(FitComponent {
+                    label,
+                    x: cx,
+                    y: cy,
+                    color,
+                    style,
+                    fill_alpha,
+                });
             }
         }
 
         let pulls = match json_opt_f64_vec(&v, "pulls")? {
             Some(p) => {
                 if p.len() != n {
-                    return Err(format!("\"pulls\" length {} does not match {n} bins", p.len()));
+                    return Err(format!(
+                        "\"pulls\" length {} does not match {n} bins",
+                        p.len()
+                    ));
                 }
                 p
             }
@@ -205,13 +241,22 @@ impl MassFitSpec {
                 .map(|i| {
                     let pred = interp(&fit_x, &fit_y, x[i]);
                     let e = errors[i];
-                    if e > 0.0 { (counts[i] - pred) / e } else { 0.0 }
+                    if e > 0.0 {
+                        (counts[i] - pred) / e
+                    } else {
+                        0.0
+                    }
                 })
                 .collect(),
         };
         let show_pulls = v.get("show_pulls").and_then(Value::as_bool).unwrap_or(true);
         let default_bars = theme.experiment == Experiment::Lhcb;
-        let pull_bars = match v.get("pull_style").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+        let pull_bars = match v
+            .get("pull_style")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
             Some("bars" | "bar") => true,
             Some("points" | "dots") => false,
             _ => default_bars,
@@ -224,8 +269,15 @@ impl MassFitSpec {
                 (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
             })
             .unwrap_or((-4.5, 4.5));
-        let pull_title = v.get("pull_title").and_then(Value::as_str).unwrap_or("Pull").to_string();
-        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::TopRight);
+        let pull_title = v
+            .get("pull_title")
+            .and_then(Value::as_str)
+            .unwrap_or("Pull")
+            .to_string();
+        let legend_pos = LegendPos::parse(
+            v.get("legend_pos").and_then(Value::as_str),
+            LegendPos::TopRight,
+        );
         Ok(MassFitSpec {
             meta,
             x,
@@ -259,7 +311,10 @@ impl MassFitSpec {
 /// Render an invariant-mass fit plot with optional lower pull pad.
 pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     let w = spec.meta.width.unwrap_or(W);
-    let h = spec.meta.height.unwrap_or(if spec.show_pulls { 780.0 } else { 700.0 });
+    let h = spec
+        .meta
+        .height
+        .unwrap_or(if spec.show_pulls { 780.0 } else { 700.0 });
     let pt = 566.929_133_858_267_7 / w;
     let mut c = Canvas::new(w, h, pt);
     c.set_page((w * pt).ceil(), (h * pt).ceil());
@@ -282,9 +337,25 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
         .fold(1.0f64, f64::max);
     let (ymin, ymax) = spec.meta.y_range.unwrap_or_else(|| {
         if spec.meta.log_y {
-            (0.5, yhi_data * if theme.label_loc.is_inside() { 30.0 } else { 15.0 })
+            (
+                0.5,
+                yhi_data
+                    * if theme.label_loc.is_inside() {
+                        30.0
+                    } else {
+                        15.0
+                    },
+            )
         } else {
-            (0.0, yhi_data * if theme.label_loc.is_inside() { 1.32 } else { 1.24 })
+            (
+                0.0,
+                yhi_data
+                    * if theme.label_loc.is_inside() {
+                        1.32
+                    } else {
+                        1.24
+                    },
+            )
         }
     });
 
@@ -292,7 +363,14 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     let mut f = pad_rect.frame(0.145, 0.04, bottom_margin, 0.08, xmin, xmax, ymin, ymax);
     f.logy = spec.meta.log_y;
 
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
     draw_axes_with_grid(
         &mut c,
         &pad,
@@ -312,7 +390,14 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
 
-    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &f,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
 
     // 1. Shaded component fills
     for comp in &spec.components {
@@ -331,16 +416,24 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
 
     // 2. Component PDF outlines
     for comp in &spec.components {
-        let pts: Vec<(f64, f64)> =
-            comp.x.iter().zip(&comp.y).map(|(&x, &y)| (f.px(x), f.py(f.uy(y.max(clamp_lo))))).collect();
+        let pts: Vec<(f64, f64)> = comp
+            .x
+            .iter()
+            .zip(&comp.y)
+            .map(|(&x, &y)| (f.px(x), f.py(f.uy(y.max(clamp_lo)))))
+            .collect();
         let pen = comp.style.stroke(&c, comp.color, 2.2);
         c.polyline(&pts, &pen);
         obstacles.push_polyline(pts, 0.7);
     }
 
     // 3. Smooth total fit curve
-    let fit_pts: Vec<(f64, f64)> =
-        spec.fit_x.iter().zip(&spec.fit_y).map(|(&x, &y)| (f.px(x), f.py(f.uy(y.max(clamp_lo))))).collect();
+    let fit_pts: Vec<(f64, f64)> = spec
+        .fit_x
+        .iter()
+        .zip(&spec.fit_y)
+        .map(|(&x, &y)| (f.px(x), f.py(f.uy(y.max(clamp_lo)))))
+        .collect();
     let fit_pen = LineStyle::Solid.stroke(&c, spec.fit_color, 2.8);
     c.polyline(&fit_pts, &fit_pen);
     obstacles.push_polyline(fit_pts, 1.0);
@@ -360,19 +453,55 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
         obstacles.push_segment((cx, ylo), (cx, yhi), 0.7);
         obstacles.push_point(cx, cy, 1.0);
         if spec.meta.clip_markers {
-            draw_marker_with_edge(&mut c, spec.data_marker, cx, cy, spec.data_marker_size, Color::BLACK, spec.data_marker_edge_color);
-        } else if spec.x[i] >= xmin - eps_x && spec.x[i] <= xmax + eps_x && y >= ymin - eps_y && y <= ymax + eps_y {
+            draw_marker_with_edge(
+                &mut c,
+                spec.data_marker,
+                cx,
+                cy,
+                spec.data_marker_size,
+                Color::BLACK,
+                spec.data_marker_edge_color,
+            );
+        } else if spec.x[i] >= xmin - eps_x
+            && spec.x[i] <= xmax + eps_x
+            && y >= ymin - eps_y
+            && y <= ymax + eps_y
+        {
             unclipped_data.push((cx, cy));
         }
     }
 
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
     for (cx, cy) in unclipped_data {
-        draw_marker_with_edge(&mut c, spec.data_marker, cx, cy, spec.data_marker_size, Color::BLACK, spec.data_marker_edge_color);
+        draw_marker_with_edge(
+            &mut c,
+            spec.data_marker,
+            cx,
+            cy,
+            spec.data_marker_size,
+            Color::BLACK,
+            spec.data_marker_edge_color,
+        );
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
@@ -383,7 +512,11 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
             fill: None,
             band_lines: None,
             line: Some((Color::BLACK, 1.8, LineStyle::Solid)),
-            marker: Some((spec.data_marker, spec.data_marker_size.min(1.1), Color::BLACK)),
+            marker: Some((
+                spec.data_marker,
+                spec.data_marker_size.min(1.1),
+                Color::BLACK,
+            )),
             marker_edge: spec.data_marker_edge_color,
         },
         RichLegendItem {
@@ -398,14 +531,29 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     for comp in &spec.components {
         items.push(RichLegendItem {
             label: comp.label.clone(),
-            fill: comp.fill_alpha.filter(|&a| a > 0.0).map(|a| (comp.color, a)),
+            fill: comp
+                .fill_alpha
+                .filter(|&a| a > 0.0)
+                .map(|a| (comp.color, a)),
             band_lines: None,
             line: Some((comp.color, 2.2, comp.style)),
             marker: None,
             marker_edge: None,
         });
     }
-    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.032, 20.0, &obstacles);
+    place_legend(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta,
+        header_bot,
+        spec.legend_pos,
+        &items,
+        0.032,
+        20.0,
+        &obstacles,
+    );
 
     // Lower pull panel
     if spec.show_pulls {
@@ -413,7 +561,14 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
         let rf = pad_rect.frame(0.145, 0.04, 0.12, 0.69, xmin, xmax, plo, phi);
         let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
         let grid = dotted_grid(&c);
-        c.rect(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top, Some(Color::WHITE), None);
+        c.rect(
+            rf.x0,
+            rf.top,
+            rf.x1 - rf.x0,
+            rf.bottom - rf.top,
+            Some(Color::WHITE),
+            None,
+        );
 
         let xdiv = axis::linear(rf.xmin, rf.xmax, 510);
         let ydiv = axis::linear(rf.ymin, rf.ymax, 505);
@@ -457,10 +612,24 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
         c.begin_clip(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top);
         // ±2σ and ±1σ reference bands + zero line + ±3σ guides
         if phi >= 2.0 && plo <= -2.0 {
-            c.root_box(rf.x0, rf.py(2.0), rf.x1, rf.py(-2.0), Color(0.92, 0.92, 0.92), 1.0);
+            c.root_box(
+                rf.x0,
+                rf.py(2.0),
+                rf.x1,
+                rf.py(-2.0),
+                Color(0.92, 0.92, 0.92),
+                1.0,
+            );
         }
         if phi >= 1.0 && plo <= -1.0 {
-            c.root_box(rf.x0, rf.py(1.0), rf.x1, rf.py(-1.0), Color(0.84, 0.86, 0.90), 1.0);
+            c.root_box(
+                rf.x0,
+                rf.py(1.0),
+                rf.x1,
+                rf.py(-1.0),
+                Color(0.84, 0.86, 0.90),
+                1.0,
+            );
         }
         for rl in &spec.meta.vlines {
             let u = rf.ux(rl.pos);
@@ -499,8 +668,20 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
                 let yp = rf.py(p);
                 c.line(cx, rf.py(p - 1.0), cx, rf.py(p + 1.0), &ppen);
                 if spec.meta.clip_markers {
-                    draw_marker_with_edge(&mut c, spec.data_marker, cx, yp, pull_msz, Color::BLACK, spec.data_marker_edge_color);
-                } else if spec.x[i] >= xmin - eps_x && spec.x[i] <= xmax + eps_x && p >= plo - eps_py && p <= phi + eps_py {
+                    draw_marker_with_edge(
+                        &mut c,
+                        spec.data_marker,
+                        cx,
+                        yp,
+                        pull_msz,
+                        Color::BLACK,
+                        spec.data_marker_edge_color,
+                    );
+                } else if spec.x[i] >= xmin - eps_x
+                    && spec.x[i] <= xmax + eps_x
+                    && p >= plo - eps_py
+                    && p <= phi + eps_py
+                {
                     unclipped_pulls.push((cx, yp));
                 }
             }
@@ -521,9 +702,24 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
             c.line(rf.x0, y, rf.x0 + len, y, &black);
             c.line(rf.x1 - len, y, rf.x1, y, &black);
         }
-        c.rect(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top, None, Some(&black));
+        c.rect(
+            rf.x0,
+            rf.top,
+            rf.x1 - rf.x0,
+            rf.bottom - rf.top,
+            None,
+            Some(&black),
+        );
         for (cx, yp) in unclipped_pulls {
-            draw_marker_with_edge(&mut c, spec.data_marker, cx, yp, pull_msz, Color::BLACK, spec.data_marker_edge_color);
+            draw_marker_with_edge(
+                &mut c,
+                spec.data_marker,
+                cx,
+                yp,
+                pull_msz,
+                Color::BLACK,
+                spec.data_marker_edge_color,
+            );
         }
 
         if !spec.meta.x_title.is_empty() {
@@ -531,13 +727,27 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
                 TitleAlign::Center => (0.5 * (rf.x0 + rf.x1), 22),
                 TitleAlign::End => (rf.x1, 32),
             };
-            Latex::new(&spec.meta.x_title, pix(tx), pix(rf.bottom + 54.0), 0.042, theme.font, align)
-                .draw(&mut c, &pad);
+            Latex::new(
+                &spec.meta.x_title,
+                pix(tx),
+                pix(rf.bottom + 54.0),
+                0.042,
+                theme.font,
+                align,
+            )
+            .draw(&mut c, &pad);
         }
         if !spec.pull_title.is_empty() {
-            Latex::new(&spec.pull_title, pix(rf.x0 - 82.0), pix(0.5 * (rf.top + rf.bottom)), 0.036, theme.font, 22)
-                .angle(90.0)
-                .draw(&mut c, &pad);
+            Latex::new(
+                &spec.pull_title,
+                pix(rf.x0 - 82.0),
+                pix(0.5 * (rf.top + rf.bottom)),
+                0.036,
+                theme.font,
+                22,
+            )
+            .angle(90.0)
+            .draw(&mut c, &pad);
         }
     }
 
@@ -566,7 +776,11 @@ mod tests {
         }"##;
         let spec = MassFitSpec::from_json(json).unwrap();
         let svg = draw(&spec).unwrap().svg();
-        assert!(!svg.contains("NaN") && svg.contains("TeX Gyre Termes") && svg.contains("LHCb Preliminary"));
+        assert!(
+            !svg.contains("NaN")
+                && svg.contains("TeX Gyre Termes")
+                && svg.contains("LHCb Preliminary")
+        );
     }
 
     #[test]

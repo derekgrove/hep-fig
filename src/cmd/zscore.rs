@@ -62,20 +62,37 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             "--exp-label" | "--cms-label" => exp_label = Some(val),
             "--experiment" | "--exp" => {
                 experiment = Some(Experiment::parse(&val).ok_or_else(|| {
-                    format!("unknown --experiment '{val}' (use cms, atlas, lhcb, alice, dune, none)")
+                    format!(
+                        "unknown --experiment '{val}' (use cms, atlas, lhcb, alice, dune, none)"
+                    )
                 })?);
             }
             "--status" => status = Some(val),
-            other => return Err(format!("unknown option {other} (see hep-fig zscore --help)")),
+            other => {
+                return Err(format!(
+                    "unknown option {other} (see hep-fig zscore --help)"
+                ))
+            }
         }
     }
     let mut style = styles::by_name(output.style.as_deref().unwrap_or("ku"))?;
     style.set_experiment(experiment);
     style.set_preset(Preset::resolve(output.preset, experiment));
-    if let Some(lbl) = resolve_exp_label(exp_label.as_deref(), experiment, status.as_deref(), "Preliminary") {
+    if let Some(lbl) = resolve_exp_label(
+        exp_label.as_deref(),
+        experiment,
+        status.as_deref(),
+        "Preliminary",
+    ) {
         style.set_exp_label(Some(lbl));
     }
-    Ok(Parsed { input, output, only, list, style })
+    Ok(Parsed {
+        input,
+        output,
+        only,
+        list,
+        style,
+    })
 }
 
 /// Render `hep-fig zscore` arguments directly into in-memory [`Canvas`] pages without writing files.
@@ -90,7 +107,9 @@ pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
     for file in &files {
         let hists: Vec<_> = crate::zscore::load(file)?
             .into_iter()
-            .filter(|h| p.only.is_empty() || p.only.iter().any(|w| crate::groups::wildcard(w, &h.name)))
+            .filter(|h| {
+                p.only.is_empty() || p.only.iter().any(|w| crate::groups::wildcard(w, &h.name))
+            })
             .collect();
         if hists.is_empty() {
             return Err(format!(
@@ -112,12 +131,18 @@ pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
 pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
     let p = parse_args(args)?;
     let files = crate::zscore::resolve(&p.input)?;
-    let out = p.output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
+    let out = p
+        .output
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("plots"));
     let mut written = Vec::new();
     for file in &files {
         let hists: Vec<_> = crate::zscore::load(file)?
             .into_iter()
-            .filter(|h| p.only.is_empty() || p.only.iter().any(|w| crate::groups::wildcard(w, &h.name)))
+            .filter(|h| {
+                p.only.is_empty() || p.only.iter().any(|w| crate::groups::wildcard(w, &h.name))
+            })
             .collect();
         if hists.is_empty() {
             return Err(format!(
@@ -150,11 +175,22 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
             figures.extend(p.style.zscore(h)?);
         }
         let target = if files.len() > 1 {
-            out.join(file.parent().and_then(|d| d.file_name()).map(PathBuf::from).unwrap_or_default())
+            out.join(
+                file.parent()
+                    .and_then(|d| d.file_name())
+                    .map(PathBuf::from)
+                    .unwrap_or_default(),
+            )
         } else {
             out.clone()
         };
-        written.extend(save(&figures, &target, &p.output, "pick one with --hist", quiet)?);
+        written.extend(save(
+            &figures,
+            &target,
+            &p.output,
+            "pick one with --hist",
+            quiet,
+        )?);
     }
     Ok(written)
 }

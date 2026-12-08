@@ -68,14 +68,21 @@ fn collect_figures(args: &[String]) -> Result<(Vec<Figure>, Output), String> {
             "--lumi-label" => opts.lumi_label = Some(v),
             "--palette" => opts.palette = Some(v),
             "--n-levels" => {
-                let n = v.parse::<usize>().map_err(|_| format!("--n-levels expects an integer, got '{v}'"))?;
+                let n = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("--n-levels expects an integer, got '{v}'"))?;
                 opts.n_levels = Some(n.clamp(2, 255));
             }
             "--rasterize" => {
-                opts.rasterize = crate::plots::RasterMode::parse_str(&v)
-                    .ok_or_else(|| format!("unknown --rasterize '{v}' (use auto, true, or false)"))?;
+                opts.rasterize = crate::plots::RasterMode::parse_str(&v).ok_or_else(|| {
+                    format!("unknown --rasterize '{v}' (use auto, true, or false)")
+                })?;
             }
-            other => return Err(format!("unknown option {other} (see hep-fig limits --help)")),
+            other => {
+                return Err(format!(
+                    "unknown option {other} (see hep-fig limits --help)"
+                ))
+            }
         }
     }
     let preset = Preset::resolve(output.preset, experiment);
@@ -104,5 +111,11 @@ pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
 pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
     let (figures, output) = collect_figures(args)?;
     let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
-    save(&figures, &out, &output, "use a directory (limits produces two canvases)", quiet)
+    save(
+        &figures,
+        &out,
+        &output,
+        "use a directory (limits produces two canvases)",
+        quiet,
+    )
 }

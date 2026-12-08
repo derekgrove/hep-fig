@@ -442,3 +442,117 @@ def test_v1_scene_archetypes_builder_and_workflow_in_memory(tmp_path: Path) -> N
     assert isinstance(wf_lim, hep_fig.Figure)
     assert wf_lim.num_pages == 2
     assert wf_lim.to_png(dpi=90.0, page=1).startswith(b"\x89PNG")
+
+
+def test_dropin_histogram_object_coercion() -> None:
+    """Zero-dependency duck-typing for PyROOT TH1/TH2, UHI/uproot histograms, and np.histogram tuples."""
+
+    class _MockAxis:
+        def __init__(self, edges: list[float], title: str = "", callable_edges: bool = False) -> None:
+            self._edges = edges
+            self._title = title
+            self.label = title
+            self._callable = callable_edges
+
+        def GetBinLowEdge(self, i: int) -> float:
+            return self._edges[i - 1]
+
+        def GetBinUpEdge(self, i: int) -> float:
+            return self._edges[i]
+
+        def GetTitle(self) -> str:
+            return self._title
+
+        @property
+        def edges(self):
+            return (lambda: self._edges) if self._callable else self._edges
+
+    class _MockTH1:
+        def __init__(self) -> None:
+            self._x = _MockAxis([0.0, 20.0, 50.0, 100.0], "p_{T} [GeV]")
+            self._y = _MockAxis([0.0, 1.0], "Events")
+            self._v = [120.0, 64.0, 18.0]
+            self._e = [11.0, 8.0, 4.2]
+
+        def GetDimension(self) -> int:
+            return 1
+
+        def GetNbinsX(self) -> int:
+            return len(self._v)
+
+        def GetXaxis(self) -> _MockAxis:
+            return self._x
+
+        def GetYaxis(self) -> _MockAxis:
+            return self._y
+
+        def GetBinContent(self, i: int) -> float:
+            return self._v[i - 1]
+
+        def GetBinError(self, i: int) -> float:
+            return self._e[i - 1]
+
+    class _MockTH2:
+        def __init__(self) -> None:
+            self._x = _MockAxis([0.0, 1.0, 2.0, 3.0], "x")
+            self._y = _MockAxis([0.0, 10.0, 20.0], "y")
+            self._z = _MockAxis([0.0, 1.0], "Counts")
+            # values[ix][iy]
+            self._v = [[5.0, 12.0], [18.0, 7.0], [2.0, 15.0]]
+
+        def GetDimension(self) -> int:
+            return 2
+
+        def GetNbinsX(self) -> int:
+            return 3
+
+        def GetNbinsY(self) -> int:
+            return 2
+
+        def GetXaxis(self) -> _MockAxis:
+            return self._x
+
+        def GetYaxis(self) -> _MockAxis:
+            return self._y
+
+        def GetZaxis(self) -> _MockAxis:
+            return self._z
+
+        def GetBinContent(self, ix: int, iy: int) -> float:
+            return self._v[ix - 1][iy - 1]
+
+    class _MockUhi1D:
+        def __init__(self, callable_edges: bool) -> None:
+            self.axes = (_MockAxis([0.0, 10.0, 25.0, 50.0], "m [GeV]", callable_edges),)
+
+        def values(self) -> list[float]:
+            return [42.0, 88.0, 19.0]
+
+        def variances(self) -> list[float]:
+            return [42.0, 88.0, 19.0]
+
+    class _MockUhi2D:
+        def __init__(self) -> None:
+            self.axes = (
+                _MockAxis([0.0, 1.0, 2.0, 3.0], "x", True),
+                _MockAxis([0.0, 10.0, 20.0], "y", True),
+            )
+
+        def values(self) -> list[list[float]]:
+            # UHI / uproot shape (nx, ny) = (3, 2)
+            return [[5.0, 12.0], [18.0, 7.0], [2.0, 15.0]]
+
+    # 1. PyROOT TH1 & TH2 duck-typed objects
+    assert hep_fig.hist(_MockTH1(), draw="stepfilled", error_style="bars").to_png(dpi=90.0).startswith(b"\x89PNG")
+    assert hep_fig.hist([_MockTH1(), _MockUhi1D(False)], log_y=True).to_png(dpi=90.0).startswith(b"\x89PNG")
+    assert hep_fig.hist2d(_MockTH2(), log_z=True).to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    # 2. UHI / uproot / hist duck-typed 1D & 2D objects (both .edges property and .edges() method)
+    assert hep_fig.hist(_MockUhi1D(False), color="#3F90DA").to_png(dpi=90.0).startswith(b"\x89PNG")
+    assert hep_fig.hist(_MockUhi1D(True), log_y=True).to_png(dpi=90.0).startswith(b"\x89PNG")
+    assert hep_fig.hist2d(_MockUhi2D(), palette="viridis").to_png(dpi=90.0).startswith(b"\x89PNG")
+
+    # 3. NumPy-style (counts, edges) and (H, xedges, yedges) tuples
+    assert hep_fig.hist(([10.0, 35.0, 22.0, 5.0], [0.0, 1.0, 2.0, 3.0, 4.0])).to_png(dpi=90.0).startswith(b"\x89PNG")
+    assert hep_fig.hist2d(([[1.0, 4.0], [9.0, 2.0], [3.0, 6.0]], [0.0, 1.0, 2.0, 3.0], [0.0, 5.0, 10.0])).to_png(dpi=90.0).startswith(b"\x89PNG")
+

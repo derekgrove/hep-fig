@@ -2,3 +2,5 @@
 
 pub mod combine_fit;
 pub mod fitdiag;
+#[cfg(feature = "uhi")]
+pub mod uhi;

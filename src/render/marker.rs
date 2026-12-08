@@ -72,7 +72,12 @@ pub fn draw(c: &mut Canvas, style: i32, x: f64, y: f64, size: f64, color: Color)
             c.polygon(&pts, &pen);
         }
     };
-    let square = vec![(x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r)];
+    let square = vec![
+        (x - r, y - r),
+        (x + r, y - r),
+        (x + r, y + r),
+        (x - r, y + r),
+    ];
     let up = vec![(x - r, y + r), (x + r, y + r), (x, y - r)];
     let down = vec![(x - r, y - r), (x + r, y - r), (x, y + r)];
     let w = r * 2.0 / 3.0;
@@ -82,7 +87,12 @@ pub fn draw(c: &mut Canvas, style: i32, x: f64, y: f64, size: f64, color: Color)
         24 => {
             // two half circles
             let arc = format!("A{r:.4} {r:.4} 0 1 0");
-            let d = format!("M{:.4} {y:.4}{arc} {:.4} {y:.4}{arc} {:.4} {y:.4}Z", x - r, x + r, x - r);
+            let d = format!(
+                "M{:.4} {y:.4}{arc} {:.4} {y:.4}{arc} {:.4} {y:.4}Z",
+                x - r,
+                x + r,
+                x - r
+            );
             c.path(&d, None, Some(&pen));
         }
         21 | 25 => shape(c, square, style == 21),

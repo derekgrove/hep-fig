@@ -54,7 +54,12 @@ impl Shapes {
 
 /// The canonical fit name: `prefit`, `fit_b` or `fit_s` (also accepted: `shapes_prefit`, `b`, `s`, ...).
 pub fn fit_name(s: &str) -> Option<&'static str> {
-    match s.trim().trim_start_matches("shapes_").to_ascii_lowercase().as_str() {
+    match s
+        .trim()
+        .trim_start_matches("shapes_")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "prefit" | "pre" | "pre-fit" => Some("prefit"),
         "fit_b" | "b" | "postfit" | "postfit_b" | "bonly" => Some("fit_b"),
         "fit_s" | "s" | "postfit_s" | "sb" => Some("fit_s"),
@@ -62,12 +67,50 @@ pub fn fit_name(s: &str) -> Option<&'static str> {
     }
 }
 
-/// Read the fits `fits` from a fitDiagnostics ROOT file or a combine-fit `diagnostics.json`, by extension.
+/// Read the fits `fits` from a fitDiagnostics ROOT file, combine-fit `diagnostics.json`, or
+/// (with the `uhi` feature) a UHI `.json` / `.zip` / UHI-in-RNTuple `.root` file.
 pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     match ext.as_str() {
-        "root" => crate::input::fitdiag::load(path, fits),
-        "json" => crate::input::combine_fit::load(path, fits),
+        "root" => {
+            let fitdiag_res = crate::input::fitdiag::load(path, fits);
+            #[cfg(feature = "uhi")]
+            {
+                let fitdiag_empty_or_err = match &fitdiag_res {
+                    Err(_) => true,
+                    Ok(s) => s.fits.iter().all(|(_, f)| {
+                        f.channels
+                            .values()
+                            .all(|ch| ch.processes.is_empty() && ch.data.is_none())
+                    }),
+                };
+                if fitdiag_empty_or_err {
+                    if let Ok(hists) = crate::input::uhi::load_rntuples(path) {
+                        if !hists.is_empty() {
+                            return crate::input::uhi::shapes_from_histograms(
+                                path.display().to_string(),
+                                &hists,
+                                fits,
+                            );
+                        }
+                    }
+                }
+            }
+            fitdiag_res
+        }
+        "json" => {
+            #[cfg(feature = "uhi")]
+            if crate::input::uhi::is_uhi_json_file(path) {
+                return crate::input::uhi::load_shapes(path, fits);
+            }
+            crate::input::combine_fit::load(path, fits)
+        }
+        #[cfg(feature = "uhi")]
+        "zip" => crate::input::uhi::load_shapes(path, fits),
         _ => Err(format!(
             "{}: expected a Combine fitDiagnostics .root file or combine-fit's diagnostics.json",
             path.display()
@@ -81,7 +124,11 @@ pub fn garwood(n: f64) -> (f64, f64) {
         return (0.0, 0.0);
     }
     const ALPHA: f64 = 1.0 - 0.682_689_492_137_086;
-    let lo = if n > 0.0 { n - gamma_quantile(ALPHA / 2.0, n) } else { 0.0 };
+    let lo = if n > 0.0 {
+        n - gamma_quantile(ALPHA / 2.0, n)
+    } else {
+        0.0
+    };
     let hi = gamma_quantile(1.0 - ALPHA / 2.0, n + 1.0) - n;
     (lo, hi)
 }
@@ -108,7 +155,10 @@ mod tests {
     fn garwood_matches_combine() {
         // Combine's data graph for n = 131: -11.4309 / +12.4747
         let (lo, hi) = garwood(131.0);
-        assert!((lo - 11.4309).abs() < 1e-3 && (hi - 12.4747).abs() < 1e-3, "{lo} {hi}");
+        assert!(
+            (lo - 11.4309).abs() < 1e-3 && (hi - 12.4747).abs() < 1e-3,
+            "{lo} {hi}"
+        );
         let (lo, hi) = garwood(0.0);
         assert!(lo == 0.0 && (hi - 1.8410).abs() < 1e-3, "{hi}");
     }
@@ -128,7 +178,10 @@ mod tests {
         ];
         for (n, want_lo, want_hi) in cases {
             let (lo, hi) = garwood(n);
-            assert!((lo - want_lo).abs() < 2e-11 && (hi - want_hi).abs() < 2e-11, "{n}: {lo} {hi}");
+            assert!(
+                (lo - want_lo).abs() < 2e-11 && (hi - want_hi).abs() < 2e-11,
+                "{n}: {lo} {hi}"
+            );
         }
     }
 }

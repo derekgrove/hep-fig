@@ -42,7 +42,9 @@ jobs:
           print(f"Release check OK: tag={tag}, crate version={ver}")
           PY
       - run: cargo clippy --lib --bins --locked -- -D warnings
+      - run: cargo clippy --lib --bins --features uhi --locked -- -D warnings
       - run: cargo test --all-targets --locked
+      - run: cargo test --features uhi --locked
       - run: cargo test --doc --locked
       - run: cargo package --locked --no-verify
 

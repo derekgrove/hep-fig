@@ -11,9 +11,10 @@ use crate::scene::{draw, FigureSpec};
 use crate::shapes::garwood;
 
 use super::{
-    build_legend_value, copy_figure_meta, copy_if_present, cousins_highland_significance, f64_slice_to_json,
-    parse_f64_vec, parse_opt_f64_vec, parse_range, parse_root_object, push_annotations, push_arrows, push_hlines,
-    push_hspans, push_vlines, push_vspans, resolve_sym_or_asym,
+    build_legend_value, copy_figure_meta, copy_if_present, cousins_highland_significance,
+    f64_slice_to_json, parse_f64_vec, parse_opt_f64_vec, parse_range, parse_root_object,
+    push_annotations, push_arrows, push_hlines, push_hspans, push_vlines, push_vspans,
+    resolve_sym_or_asym,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema dist1d`.
@@ -101,11 +102,15 @@ pub struct Dist1dSpec {
 
 impl Dist1dSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        Ok(Self { figure: compile_json(text)? })
+        Ok(Self {
+            figure: compile_json(text)?,
+        })
     }
 
     pub fn from_value(v: &Value) -> Result<Self, String> {
-        Ok(Self { figure: compile_value(v)? })
+        Ok(Self {
+            figure: compile_value(v)?,
+        })
     }
 }
 
@@ -134,12 +139,19 @@ struct ExtractedData {
 
 /// Compile a `dist1d` [`serde_json::Value`] into a [`FigureSpec`].
 pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
-    let obj = v.as_object().ok_or_else(|| "dist1d spec must be a JSON object".to_string())?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "dist1d spec must be a JSON object".to_string())?;
 
     let categories: Vec<String> = obj
         .get("categories")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
 
     let explicit_edges = parse_opt_f64_vec(obj.get("edges"), "edges")?;
@@ -147,7 +159,9 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         if e.len() < 2 {
             return Err("dist1d \"edges\" must contain at least 2 values".into());
         }
-        if e.windows(2).any(|w| !w[0].is_finite() || !w[1].is_finite() || w[1] <= w[0]) {
+        if e.windows(2)
+            .any(|w| !w[0].is_finite() || !w[1].is_finite() || w[1] <= w[0])
+        {
             return Err("dist1d \"edges\" must be finite and strictly increasing".into());
         }
     }
@@ -175,12 +189,17 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     .as_object()
                     .ok_or_else(|| format!("stack[{si}] must be a JSON object"))?;
                 let vals = parse_f64_vec(
-                    s_obj.get("values").ok_or_else(|| format!("stack[{si}] missing \"values\""))?,
+                    s_obj
+                        .get("values")
+                        .ok_or_else(|| format!("stack[{si}] missing \"values\""))?,
                     &format!("stack[{si}].values"),
                 )?;
                 if let Some(n) = inferred_n {
                     if vals.len() != n {
-                        return Err(format!("stack[{si}].values length ({}) != expected {n} bins", vals.len()));
+                        return Err(format!(
+                            "stack[{si}].values length ({}) != expected {n} bins",
+                            vals.len()
+                        ));
                     }
                 } else {
                     inferred_n = Some(vals.len());
@@ -196,7 +215,14 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 copy_if_present(
                     &mut item,
                     s_obj,
-                    &["label", "color", "alpha", "line_color", "line_width", "hatch"],
+                    &[
+                        "label",
+                        "color",
+                        "alpha",
+                        "line_color",
+                        "line_width",
+                        "hatch",
+                    ],
                 );
                 series_out.push(Value::Object(item));
             }
@@ -213,13 +239,24 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 let u_obj = uv
                     .as_object()
                     .ok_or_else(|| "stack_uncertainty must be a JSON object".to_string())?;
-                if let Some((elo, ehi)) = resolve_sym_or_asym(uv, nb, "errors", "errors_lo", "errors_hi", "stack_uncertainty")? {
+                if let Some((elo, ehi)) = resolve_sym_or_asym(
+                    uv,
+                    nb,
+                    "errors",
+                    "errors_lo",
+                    "errors_hi",
+                    "stack_uncertainty",
+                )? {
                     stack_unc_lo = Some(elo.clone());
                     stack_unc_hi = Some(ehi.clone());
                     let mut unc = Map::new();
                     unc.insert("errors_lo".into(), f64_slice_to_json(&elo));
                     unc.insert("errors_hi".into(), f64_slice_to_json(&ehi));
-                    copy_if_present(&mut unc, u_obj, &["label", "color", "hatch", "fill", "alpha"]);
+                    copy_if_present(
+                        &mut unc,
+                        u_obj,
+                        &["label", "color", "hatch", "fill", "alpha"],
+                    );
                     stack_layer.insert("uncertainty".into(), Value::Object(unc));
                 }
             }
@@ -237,20 +274,33 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     .as_object()
                     .ok_or_else(|| format!("{key}[{oi}] must be a JSON object"))?;
                 let vals = parse_f64_vec(
-                    o_obj.get("values").ok_or_else(|| format!("{key}[{oi}] missing \"values\""))?,
+                    o_obj
+                        .get("values")
+                        .ok_or_else(|| format!("{key}[{oi}] missing \"values\""))?,
                     &format!("{key}[{oi}].values"),
                 )?;
-                let item_edges = parse_opt_f64_vec(o_obj.get("edges"), &format!("{key}[{oi}].edges"))?;
+                let item_edges =
+                    parse_opt_f64_vec(o_obj.get("edges"), &format!("{key}[{oi}].edges"))?;
                 if item_edges.is_none() {
                     if let Some(n) = inferred_n {
                         if vals.len() != n {
-                            return Err(format!("{key}[{oi}].values length ({}) != expected {n} bins", vals.len()));
+                            return Err(format!(
+                                "{key}[{oi}].values length ({}) != expected {n} bins",
+                                vals.len()
+                            ));
                         }
                     } else {
                         inferred_n = Some(vals.len());
                     }
                 }
-                let errs = resolve_sym_or_asym(ov, vals.len(), "errors", "errors_lo", "errors_hi", &format!("{key}[{oi}]"))?;
+                let errs = resolve_sym_or_asym(
+                    ov,
+                    vals.len(),
+                    "errors",
+                    "errors_lo",
+                    "errors_hi",
+                    &format!("{key}[{oi}]"),
+                )?;
                 if !is_signal && first_overlay_model.is_none() {
                     first_overlay_model = Some((vals.clone(), errs.clone()));
                 }
@@ -303,7 +353,9 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             (parse_f64_vec(dv, "data")?, None)
         } else if let Some(d_obj) = dv.as_object() {
             let vals = parse_f64_vec(
-                d_obj.get("values").ok_or_else(|| "data missing \"values\"".to_string())?,
+                d_obj
+                    .get("values")
+                    .ok_or_else(|| "data missing \"values\"".to_string())?,
                 "data.values",
             )?;
             (vals, Some(d_obj))
@@ -312,7 +364,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         };
         let n = vals.len();
         if let Some(exp_n) = inferred_n {
-            if n != exp_n && d_obj_opt.and_then(|o| o.get("edges").or_else(|| o.get("x"))).is_none() {
+            if n != exp_n
+                && d_obj_opt
+                    .and_then(|o| o.get("edges").or_else(|| o.get("x")))
+                    .is_none()
+            {
                 return Err(format!("data.values length ({n}) != expected {exp_n} bins"));
             }
         } else {
@@ -331,10 +387,21 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         let (err_lo, err_hi) = match mode_str.as_deref() {
             Some("none" | "off") => (vec![0.0; n], vec![0.0; n]),
             Some("sqrt" | "symmetric") => {
-                let e: Vec<f64> = vals.iter().map(|&v| if v.is_finite() && v > 0.0 { v.sqrt() } else { 0.0 }).collect();
+                let e: Vec<f64> = vals
+                    .iter()
+                    .map(|&v| {
+                        if v.is_finite() && v > 0.0 {
+                            v.sqrt()
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
                 (e.clone(), e)
             }
-            Some("explicit") => explicit_errs.clone().unwrap_or_else(|| (vec![0.0; n], vec![0.0; n])),
+            Some("explicit") => explicit_errs
+                .clone()
+                .unwrap_or_else(|| (vec![0.0; n], vec![0.0; n])),
             Some("garwood" | "poisson") => vals.iter().map(|&v| garwood(v)).unzip(),
             _ => {
                 if let Some(pair) = explicit_errs.clone() {
@@ -404,7 +471,10 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
     let n_bins = inferred_n.unwrap_or(0);
     if top_layers.is_empty() {
-        return Err("dist1d requires at least one of \"stack\", \"overlays\", \"signals\", or \"data\"".into());
+        return Err(
+            "dist1d requires at least one of \"stack\", \"overlays\", \"signals\", or \"data\""
+                .into(),
+        );
     }
 
     // Resolve effective X domain `(xmin, xmax, log_x)` for cut arrows and shared axes.
@@ -437,8 +507,16 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 .and_then(Value::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
                 .unwrap_or_else(|| "right".into());
-            let y_frac = ca.get("y_frac").and_then(Value::as_f64).unwrap_or(0.75).clamp(0.08, 0.94);
-            let len_frac = ca.get("length_frac").and_then(Value::as_f64).unwrap_or(0.085).clamp(0.03, 0.25);
+            let y_frac = ca
+                .get("y_frac")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.75)
+                .clamp(0.08, 0.94);
+            let len_frac = ca
+                .get("length_frac")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.085)
+                .clamp(0.03, 0.25);
             let color = ca.get("color").and_then(Value::as_str).unwrap_or("#BD1F01");
             let width = ca.get("width").and_then(Value::as_f64).unwrap_or(2.0);
             let style = ca.get("style").and_then(Value::as_str).unwrap_or("dashed");
@@ -496,7 +574,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     let mut spanned_vlines: Vec<Value> = Vec::new();
     if let Some(arr) = obj.get("vlines").and_then(Value::as_array) {
         for item in arr {
-            if item.get("span_pads").and_then(Value::as_bool).unwrap_or(false) {
+            if item
+                .get("span_pads")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 let mut cloned = item.clone();
                 if let Some(m) = cloned.as_object_mut() {
                     m.remove("label");
@@ -520,7 +602,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     if let Some(bp) = obj.get("bottom_pad").filter(|x| !x.is_null()) {
         bottom_specs.push(bp.clone());
     }
-    for (shortcut_key, default_kind) in [("ratio", "ratio"), ("pull", "pull"), ("significance", "significance")] {
+    for (shortcut_key, default_kind) in [
+        ("ratio", "ratio"),
+        ("pull", "pull"),
+        ("significance", "significance"),
+    ] {
         if let Some(sv) = obj.get(shortcut_key) {
             match sv {
                 Value::Bool(true) => bottom_specs.push(json!({ "kind": default_kind })),
@@ -550,7 +636,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     // Top panel
     let mut top_panel = Map::new();
     top_panel.insert("id".into(), json!("main"));
-    if let Some(title) = obj.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(title) = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         top_panel.insert("title".into(), json!(title));
     }
 
@@ -572,7 +662,10 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     let mut top_y = Map::new();
     top_y.insert(
         "title".into(),
-        json!(obj.get("y_title").and_then(Value::as_str).unwrap_or("Events / bin")),
+        json!(obj
+            .get("y_title")
+            .and_then(Value::as_str)
+            .unwrap_or("Events / bin")),
     );
     if let Some(r) = parse_range(obj.get("y_range")) {
         top_y.insert("range".into(), json!([r.0, r.1]));
@@ -610,13 +703,19 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
         // Propagate any `span_pads: true` vlines
         if !spanned_vlines.is_empty() {
-            push_vlines(&mut pad_layers, Some(&Value::Array(spanned_vlines.clone())), 7.0)?;
+            push_vlines(
+                &mut pad_layers,
+                Some(&Value::Array(spanned_vlines.clone())),
+                7.0,
+            )?;
         }
 
         // Resolve numerator (`data`) and denominator (`model`) for auto-computation
-        let bp_explicit_vals = parse_opt_f64_vec(bp.get("values"), &format!("bottom_pads[{bi}].values"))?;
+        let bp_explicit_vals =
+            parse_opt_f64_vec(bp.get("values"), &format!("bottom_pads[{bi}].values"))?;
         let bp_data_vals = parse_opt_f64_vec(bp.get("data"), &format!("bottom_pads[{bi}].data"))?;
-        let bp_model_vals = parse_opt_f64_vec(bp.get("model"), &format!("bottom_pads[{bi}].model"))?;
+        let bp_model_vals =
+            parse_opt_f64_vec(bp.get("model"), &format!("bottom_pads[{bi}].model"))?;
 
         let eff_model = bp_model_vals.as_deref().or(default_model.as_deref());
         let bp_model_unc = if let Some(m) = eff_model {
@@ -651,17 +750,32 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
                 // Model relative uncertainty band around 1.0
                 if let (Some(model), Some((ref ulo, ref uhi))) = (eff_model, &bp_model_unc) {
-                    let has_any = ulo.iter().chain(uhi.iter()).any(|&x| x.is_finite() && x > 0.0);
+                    let has_any = ulo
+                        .iter()
+                        .chain(uhi.iter())
+                        .any(|&x| x.is_finite() && x > 0.0);
                     if has_any {
                         let rel_lo: Vec<f64> = model
                             .iter()
                             .zip(ulo)
-                            .map(|(&m, &e)| if m > 0.0 && e.is_finite() { (e / m).max(0.0) } else { 0.0 })
+                            .map(|(&m, &e)| {
+                                if m > 0.0 && e.is_finite() {
+                                    (e / m).max(0.0)
+                                } else {
+                                    0.0
+                                }
+                            })
                             .collect();
                         let rel_hi: Vec<f64> = model
                             .iter()
                             .zip(uhi)
-                            .map(|(&m, &e)| if m > 0.0 && e.is_finite() { (e / m).max(0.0) } else { 0.0 })
+                            .map(|(&m, &e)| {
+                                if m > 0.0 && e.is_finite() {
+                                    (e / m).max(0.0)
+                                } else {
+                                    0.0
+                                }
+                            })
                             .collect();
                         let mut unc_layer = Map::new();
                         unc_layer.insert("kind".into(), json!("hist"));
@@ -669,7 +783,8 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                         if let Some(ref e) = explicit_edges {
                             unc_layer.insert("edges".into(), f64_slice_to_json(e));
                         }
-                        unc_layer.insert("values".into(), f64_slice_to_json(&vec![1.0; model.len()]));
+                        unc_layer
+                            .insert("values".into(), f64_slice_to_json(&vec![1.0; model.len()]));
                         unc_layer.insert("errors_lo".into(), f64_slice_to_json(&rel_lo));
                         unc_layer.insert("errors_hi".into(), f64_slice_to_json(&rel_hi));
                         unc_layer.insert("draw".into(), json!("none"));
@@ -681,7 +796,10 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 }
 
                 // Data / Model points
-                let offscale = bp.get("offscale_arrows").and_then(Value::as_bool).unwrap_or(true);
+                let offscale = bp
+                    .get("offscale_arrows")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 if let Some(ref vals) = bp_explicit_vals {
                     let errs = resolve_sym_or_asym(
                         bv,
@@ -708,7 +826,9 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     dl.insert("offscale_arrows".into(), json!(offscale));
                     pad_layers.push(Value::Object(dl));
                 } else if let Some(model) = eff_model {
-                    let (dvals, dlo, dhi, dzero, dcol, dmrk, dmsz) = if let Some(ref dv) = bp_data_vals {
+                    let (dvals, dlo, dhi, dzero, dcol, dmrk, dmsz) = if let Some(ref dv) =
+                        bp_data_vals
+                    {
                         let (lo, hi): (Vec<f64>, Vec<f64>) = dv.iter().map(|&x| garwood(x)).unzip();
                         (dv.as_slice(), lo, hi, true, None, None, None)
                     } else if let Some(ref ed) = extracted_data {
@@ -810,14 +930,19 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                                 if !(n_obs.is_finite() && b.is_finite() && b > 0.0) {
                                     return 0.0;
                                 }
-                                let (sb_lo, sb_hi) = bp_model_unc
-                                    .as_ref()
-                                    .map_or((0.0, 0.0), |(lo, hi)| (lo[i].max(0.0), hi[i].max(0.0)));
+                                let (sb_lo, sb_hi) =
+                                    bp_model_unc.as_ref().map_or((0.0, 0.0), |(lo, hi)| {
+                                        (lo[i].max(0.0), hi[i].max(0.0))
+                                    });
                                 let sb = if n_obs >= b { sb_hi } else { sb_lo };
                                 if is_sig {
                                     cousins_highland_significance(n_obs, b, sb)
                                 } else {
-                                    let sd = if n_obs >= b { dlo[i].max(0.0) } else { dhi[i].max(0.0) };
+                                    let sd = if n_obs >= b {
+                                        dlo[i].max(0.0)
+                                    } else {
+                                        dhi[i].max(0.0)
+                                    };
                                     let denom = sd.hypot(sb);
                                     if denom > 0.0 {
                                         (n_obs - b) / denom
@@ -835,8 +960,17 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 };
 
                 if !vals.is_empty() {
-                    let max_abs = vals.iter().copied().filter(|x| x.is_finite()).map(f64::abs).fold(0.0f64, f64::max);
-                    let lim = if max_abs <= 2.7 { 3.0 } else { (max_abs + 0.5).ceil().min(8.0) };
+                    let max_abs = vals
+                        .iter()
+                        .copied()
+                        .filter(|x| x.is_finite())
+                        .map(f64::abs)
+                        .fold(0.0f64, f64::max);
+                    let lim = if max_abs <= 2.7 {
+                        3.0
+                    } else {
+                        (max_abs + 0.5).ceil().min(8.0)
+                    };
                     auto_y_range = Some((-lim, lim));
 
                     let mut bars = Map::new();
@@ -853,13 +987,20 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     );
                     bars.insert(
                         "pos_color".into(),
-                        bp.get("pos_color").cloned().unwrap_or_else(|| json!("#D62728")),
+                        bp.get("pos_color")
+                            .cloned()
+                            .unwrap_or_else(|| json!("#D62728")),
                     );
                     bars.insert(
                         "neg_color".into(),
-                        bp.get("neg_color").cloned().unwrap_or_else(|| json!("#1F77B4")),
+                        bp.get("neg_color")
+                            .cloned()
+                            .unwrap_or_else(|| json!("#1F77B4")),
                     );
-                    bars.insert("alpha".into(), bp.get("alpha").cloned().unwrap_or_else(|| json!(0.85)));
+                    bars.insert(
+                        "alpha".into(),
+                        bp.get("alpha").cloned().unwrap_or_else(|| json!(0.85)),
+                    );
                     copy_if_present(&mut bars, bp, &["color", "edge_color", "hatch"]);
                     pad_layers.push(Value::Object(bars));
                 } else {
@@ -876,13 +1017,22 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         // Optional extra overlays / pre-fit curves in the lower pad
         if let Some(pf) = bp.get("prefit").and_then(Value::as_object) {
             let mut vals = parse_f64_vec(
-                pf.get("values").ok_or_else(|| format!("bottom_pads[{bi}].prefit missing \"values\""))?,
+                pf.get("values")
+                    .ok_or_else(|| format!("bottom_pads[{bi}].prefit missing \"values\""))?,
                 &format!("bottom_pads[{bi}].prefit.values"),
             )?;
-            if pf.get("divide_by_model").and_then(Value::as_bool).unwrap_or(false) {
+            if pf
+                .get("divide_by_model")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 if let Some(model) = eff_model {
                     for (v, &m) in vals.iter_mut().zip(model) {
-                        *v = if m > 0.0 && m.is_finite() { *v / m } else { f64::NAN };
+                        *v = if m > 0.0 && m.is_finite() {
+                            *v / m
+                        } else {
+                            f64::NAN
+                        };
                     }
                 }
             }
@@ -905,9 +1055,16 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 "style".into(),
                 pf.get("style").cloned().unwrap_or_else(|| json!("dashed")),
             );
-            layer.insert("width".into(), pf.get("width").cloned().unwrap_or_else(|| json!(1.9)));
+            layer.insert(
+                "width".into(),
+                pf.get("width").cloned().unwrap_or_else(|| json!(1.9)),
+            );
             copy_if_present(&mut layer, pf, &["draw", "alpha"]);
-            if layer.get("label").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+            if layer
+                .get("label")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+            {
                 has_labeled_overlay = true;
             }
             pad_layers.push(Value::Object(layer));
@@ -916,19 +1073,27 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         for list_key in ["overlays", "hists"] {
             if let Some(arr) = bp.get(list_key).and_then(Value::as_array) {
                 for (oi, ov) in arr.iter().enumerate() {
-                    let o_obj = ov
-                        .as_object()
-                        .ok_or_else(|| format!("bottom_pads[{bi}].{list_key}[{oi}] must be an object"))?;
+                    let o_obj = ov.as_object().ok_or_else(|| {
+                        format!("bottom_pads[{bi}].{list_key}[{oi}] must be an object")
+                    })?;
                     let mut vals = parse_f64_vec(
-                        o_obj
-                            .get("values")
-                            .ok_or_else(|| format!("bottom_pads[{bi}].{list_key}[{oi}] missing \"values\""))?,
+                        o_obj.get("values").ok_or_else(|| {
+                            format!("bottom_pads[{bi}].{list_key}[{oi}] missing \"values\"")
+                        })?,
                         &format!("bottom_pads[{bi}].{list_key}[{oi}].values"),
                     )?;
-                    if o_obj.get("divide_by_model").and_then(Value::as_bool).unwrap_or(false) {
+                    if o_obj
+                        .get("divide_by_model")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
                         if let Some(model) = eff_model {
                             for (v, &m) in vals.iter_mut().zip(model) {
-                                *v = if m > 0.0 && m.is_finite() { *v / m } else { f64::NAN };
+                                *v = if m > 0.0 && m.is_finite() {
+                                    *v / m
+                                } else {
+                                    f64::NAN
+                                };
                             }
                         }
                     }
@@ -963,7 +1128,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     );
                     layer.entry("style").or_insert_with(|| json!("dashed"));
                     layer.entry("width").or_insert_with(|| json!(1.8));
-                    if layer.get("label").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+                    if layer
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                    {
                         has_labeled_overlay = true;
                     }
                     pad_layers.push(Value::Object(layer));
@@ -979,7 +1148,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 let mut layer = c_obj.clone();
                 layer.insert("kind".into(), json!("curve"));
                 layer.entry("zorder").or_insert_with(|| json!(8.8));
-                if layer.get("label").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+                if layer
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                {
                     has_labeled_overlay = true;
                 }
                 pad_layers.push(Value::Object(layer));
@@ -1010,14 +1183,21 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         let mut pad_y = Map::new();
         pad_y.insert(
             "title".into(),
-            json!(bp.get("y_title").and_then(Value::as_str).unwrap_or(default_y_title)),
+            json!(bp
+                .get("y_title")
+                .and_then(Value::as_str)
+                .unwrap_or(default_y_title)),
         );
         if let Some(r) = parse_range(bp.get("y_range")).or(auto_y_range) {
             pad_y.insert("range".into(), json!([r.0, r.1]));
         }
         pad_panel.insert("y_axis".into(), Value::Object(pad_y));
 
-        if let Some(grid) = bp.get("grid").or_else(|| obj.get("grid")).filter(|g| !g.is_null()) {
+        if let Some(grid) = bp
+            .get("grid")
+            .or_else(|| obj.get("grid"))
+            .filter(|g| !g.is_null())
+        {
             pad_panel.insert("grid".into(), grid.clone());
         } else {
             pad_panel.insert("grid".into(), json!({ "x": false, "y": true }));
@@ -1026,14 +1206,22 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         if let Some(leg) = bp.get("legend").filter(|l| !l.is_null()) {
             pad_panel.insert("legend".into(), leg.clone());
         } else if has_labeled_overlay {
-            pad_panel.insert("legend".into(), json!({ "pos": "top-right", "ncol": 2, "size": 0.024 }));
+            pad_panel.insert(
+                "legend".into(),
+                json!({ "pos": "top-right", "ncol": 2, "size": 0.024 }),
+            );
         } else {
             pad_panel.insert("legend".into(), json!({ "pos": "none" }));
         }
         pad_panel.insert("layers".into(), Value::Array(pad_layers));
 
         panels.push(Value::Object(pad_panel));
-        heights.push(bp.get("height").and_then(Value::as_f64).filter(|&h| h > 0.0).unwrap_or(1.0));
+        heights.push(
+            bp.get("height")
+                .and_then(Value::as_f64)
+                .filter(|&h| h > 0.0)
+                .unwrap_or(1.0),
+        );
     }
 
     // 4. Assemble root FigureSpec JSON and parse strictly via `FigureSpec::from_value`.

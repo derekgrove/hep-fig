@@ -10,7 +10,8 @@ use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 
 use super::{
-    copy_figure_meta, copy_if_present, parse_range, parse_root_object, push_annotations, push_hlines, push_vlines,
+    copy_figure_meta, copy_if_present, parse_range, parse_root_object, push_annotations,
+    push_hlines, push_vlines,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema table2d`.
@@ -85,11 +86,15 @@ pub struct Table2dSpec {
 
 impl Table2dSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        Ok(Self { figure: compile_json(text)? })
+        Ok(Self {
+            figure: compile_json(text)?,
+        })
     }
 
     pub fn from_value(v: &Value) -> Result<Self, String> {
-        Ok(Self { figure: compile_value(v)? })
+        Ok(Self {
+            figure: compile_value(v)?,
+        })
     }
 }
 
@@ -107,7 +112,9 @@ pub fn draw_json(text: &str) -> Result<Canvas, String> {
 
 /// Compile a `table2d` [`serde_json::Value`] into a [`FigureSpec`].
 pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
-    let obj = v.as_object().ok_or_else(|| "table2d spec must be a JSON object".to_string())?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "table2d spec must be a JSON object".to_string())?;
 
     let parse_strings = |key: &str| -> Result<Vec<String>, String> {
         let arr = obj
@@ -170,7 +177,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 if val < 0.0 {
                     has_negative = true;
                 }
-                row.push(if val.is_finite() { json!(val) } else { Value::Null });
+                row.push(if val.is_finite() {
+                    json!(val)
+                } else {
+                    Value::Null
+                });
             } else {
                 return Err(format!("table2d values[{r}][{c}] must be a number or null"));
             }
@@ -183,16 +194,23 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     let scene_values: Vec<Value> = rows_top_down.into_iter().rev().map(Value::Array).collect();
 
     // Auto x-label rotation: -90 deg when dense, -45 deg medium, 0 deg compact.
-    let max_x_chars = x_labels.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-    let x_angle = obj.get("x_label_angle").and_then(Value::as_f64).unwrap_or_else(|| {
-        if nx >= 12 || (nx >= 8 && max_x_chars >= 10) {
-            -90.0
-        } else if nx >= 5 || max_x_chars >= 6 {
-            -45.0
-        } else {
-            0.0
-        }
-    });
+    let max_x_chars = x_labels
+        .iter()
+        .map(|s| s.chars().count())
+        .max()
+        .unwrap_or(0);
+    let x_angle = obj
+        .get("x_label_angle")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| {
+            if nx >= 12 || (nx >= 8 && max_x_chars >= 10) {
+                -90.0
+            } else if nx >= 5 || max_x_chars >= 6 {
+                -45.0
+            } else {
+                0.0
+            }
+        });
     let x_label_size = obj
         .get("x_label_size")
         .and_then(Value::as_f64)
@@ -248,11 +266,15 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     .get("x")
                     .or_else(|| m.get("pos"))
                     .and_then(Value::as_f64)
-                    .ok_or_else(|| format!("table2d dividers_x[{i}] missing numeric \"x\"/\"pos\""))?;
+                    .ok_or_else(|| {
+                        format!("table2d dividers_x[{i}] missing numeric \"x\"/\"pos\"")
+                    })?;
                 vl.insert("x".into(), json!(x));
                 copy_if_present(&mut vl, m, &["color", "style", "width", "label", "zorder"]);
             } else {
-                return Err(format!("table2d dividers_x[{i}] must be a number or object"));
+                return Err(format!(
+                    "table2d dividers_x[{i}] must be a number or object"
+                ));
             }
             layers.push(Value::Object(vl));
         }
@@ -273,11 +295,15 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     .get("y")
                     .or_else(|| m.get("pos"))
                     .and_then(Value::as_f64)
-                    .ok_or_else(|| format!("table2d dividers_y[{i}] missing numeric \"y\"/\"pos\""))?;
+                    .ok_or_else(|| {
+                        format!("table2d dividers_y[{i}] missing numeric \"y\"/\"pos\"")
+                    })?;
                 hl.insert("y".into(), json!(ny as f64 - row_from_top));
                 copy_if_present(&mut hl, m, &["color", "style", "width", "label", "zorder"]);
             } else {
-                return Err(format!("table2d dividers_y[{i}] must be a number or object"));
+                return Err(format!(
+                    "table2d dividers_y[{i}] must be a number or object"
+                ));
             }
             layers.push(Value::Object(hl));
         }
@@ -290,14 +316,23 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     // Colorbar specification
     let z_range = parse_range(obj.get("z_range"));
     let range_has_neg = z_range.is_some_and(|(lo, hi)| lo < 0.0 && hi > 0.0);
-    let default_palette = if has_negative || range_has_neg { "rdbu" } else { "viridis" };
-    let show_colorbar = obj.get("show_colorbar").and_then(Value::as_bool).unwrap_or(true);
+    let default_palette = if has_negative || range_has_neg {
+        "rdbu"
+    } else {
+        "viridis"
+    };
+    let show_colorbar = obj
+        .get("show_colorbar")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
 
     let mut cb = Map::new();
     cb.insert("show".into(), json!(show_colorbar));
     cb.insert(
         "palette".into(),
-        obj.get("palette").cloned().unwrap_or_else(|| json!(default_palette)),
+        obj.get("palette")
+            .cloned()
+            .unwrap_or_else(|| json!(default_palette)),
     );
     if let Some(zt) = obj.get("z_title").and_then(Value::as_str) {
         cb.insert("title".into(), json!(zt));
@@ -308,7 +343,14 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     copy_if_present(
         &mut cb,
         obj,
-        &["log_z", "n_levels", "z_levels", "reversed", "custom_stops", "palette_stops"],
+        &[
+            "log_z",
+            "n_levels",
+            "z_levels",
+            "reversed",
+            "custom_stops",
+            "palette_stops",
+        ],
     );
 
     // Panel axes
@@ -332,7 +374,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
     let mut panel = Map::new();
     panel.insert("id".into(), json!("table"));
-    if let Some(title) = obj.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(title) = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         panel.insert("title".into(), json!(title));
     }
     panel.insert("x_axis".into(), Value::Object(x_axis));

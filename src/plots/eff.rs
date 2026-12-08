@@ -13,9 +13,10 @@ use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    clopper_pearson, dotted_grid, draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header,
-    draw_ref_lines, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, LegendObstacles,
-    LegendPos, LineStyle, Meta, RichLegendItem, TitleAlign, W,
+    clopper_pearson, dotted_grid, draw_annotations, draw_axes_with_grid, draw_marker_with_edge,
+    draw_meta_header, draw_ref_lines, json_opt_f64_vec, parse_marker, place_legend,
+    redraw_frame_ticks, resolve_color, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem,
+    TitleAlign, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -89,18 +90,29 @@ impl EffSpec {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         let meta = Meta::from_json(&v, "p_{T} [GeV]", "Efficiency", false);
         let theme = meta.theme;
-        let arr = v.get("series").and_then(Value::as_array).ok_or("missing array \"series\"")?;
+        let arr = v
+            .get("series")
+            .and_then(Value::as_array)
+            .ok_or("missing array \"series\"")?;
         if arr.is_empty() {
             return Err("\"series\" cannot be empty".into());
         }
         let mut series = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item.get("label").and_then(Value::as_str).unwrap_or("Series").to_string();
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Series")
+                .to_string();
             let (x, x_lo, x_hi) = if let Some(edges) = json_opt_f64_vec(item, "edges")? {
                 if edges.len() < 2
-                    || edges.windows(2).any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater))
+                    || edges
+                        .windows(2)
+                        .any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater))
                 {
-                    return Err(format!("series[{i}].edges must be strictly increasing with >= 2 values"));
+                    return Err(format!(
+                        "series[{i}].edges must be strictly increasing with >= 2 values"
+                    ));
                 }
                 let x: Vec<f64> = edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
                 let hw: Vec<f64> = edges.windows(2).map(|w| 0.5 * (w[1] - w[0])).collect();
@@ -115,51 +127,69 @@ impl EffSpec {
                 return Err(format!("series[{i}] requires either \"edges\" or \"x\""));
             };
             let n = x.len();
-            let (eff, err_lo, err_hi) =
-                if let (Some(passed), Some(total)) = (json_opt_f64_vec(item, "passed")?, json_opt_f64_vec(item, "total")?)
-                {
-                    if passed.len() != n || total.len() != n {
-                        return Err(format!("series[{i}] passed/total length must match {n} bins"));
-                    }
-                    let mut ef = Vec::with_capacity(n);
-                    let mut elo = Vec::with_capacity(n);
-                    let mut ehi = Vec::with_capacity(n);
-                    for (k, tot) in passed.into_iter().zip(total) {
-                        let (e, lo, hi) = clopper_pearson(k, tot);
-                        ef.push(e);
-                        elo.push(lo);
-                        ehi.push(hi);
-                    }
-                    (ef, elo, ehi)
-                } else if let Some(ef) = json_opt_f64_vec(item, "eff")? {
-                    if ef.len() != n {
-                        return Err(format!("series[{i}].eff length must match {n} bins"));
-                    }
-                    let sym = json_opt_f64_vec(item, "err")?;
-                    let elo = json_opt_f64_vec(item, "err_lo")?
-                        .or_else(|| sym.clone())
-                        .unwrap_or_else(|| vec![0.0; n]);
-                    let ehi = json_opt_f64_vec(item, "err_hi")?.or(sym).unwrap_or_else(|| vec![0.0; n]);
-                    if elo.len() != n || ehi.len() != n {
-                        return Err(format!("series[{i}] error array length mismatch"));
-                    }
-                    (ef, elo, ehi)
-                } else {
-                    return Err(format!("series[{i}] requires either (passed, total) or \"eff\""));
-                };
+            let (eff, err_lo, err_hi) = if let (Some(passed), Some(total)) = (
+                json_opt_f64_vec(item, "passed")?,
+                json_opt_f64_vec(item, "total")?,
+            ) {
+                if passed.len() != n || total.len() != n {
+                    return Err(format!(
+                        "series[{i}] passed/total length must match {n} bins"
+                    ));
+                }
+                let mut ef = Vec::with_capacity(n);
+                let mut elo = Vec::with_capacity(n);
+                let mut ehi = Vec::with_capacity(n);
+                for (k, tot) in passed.into_iter().zip(total) {
+                    let (e, lo, hi) = clopper_pearson(k, tot);
+                    ef.push(e);
+                    elo.push(lo);
+                    ehi.push(hi);
+                }
+                (ef, elo, ehi)
+            } else if let Some(ef) = json_opt_f64_vec(item, "eff")? {
+                if ef.len() != n {
+                    return Err(format!("series[{i}].eff length must match {n} bins"));
+                }
+                let sym = json_opt_f64_vec(item, "err")?;
+                let elo = json_opt_f64_vec(item, "err_lo")?
+                    .or_else(|| sym.clone())
+                    .unwrap_or_else(|| vec![0.0; n]);
+                let ehi = json_opt_f64_vec(item, "err_hi")?
+                    .or(sym)
+                    .unwrap_or_else(|| vec![0.0; n]);
+                if elo.len() != n || ehi.len() != n {
+                    return Err(format!("series[{i}] error array length mismatch"));
+                }
+                (ef, elo, ehi)
+            } else {
+                return Err(format!(
+                    "series[{i}] requires either (passed, total) or \"eff\""
+                ));
+            };
             let default_col = if i == 0 && arr.len() == 2 {
                 Color::BLACK
             } else {
-                theme.color(if arr.len() == 2 { i.saturating_sub(1) } else { i })
+                theme.color(if arr.len() == 2 {
+                    i.saturating_sub(1)
+                } else {
+                    i
+                })
             };
             let color = item
                 .get("color")
                 .and_then(Value::as_str)
                 .and_then(|s| resolve_color(s, Some(theme)))
                 .unwrap_or(default_col);
-            let marker = parse_marker(item.get("marker"), Some(DEFAULT_MARKERS[i % DEFAULT_MARKERS.len()]))
-                .unwrap_or(DEFAULT_MARKERS[i % DEFAULT_MARKERS.len()]);
-            let marker_size = item.get("marker_size").and_then(Value::as_f64).unwrap_or(1.25).clamp(0.2, 4.0);
+            let marker = parse_marker(
+                item.get("marker"),
+                Some(DEFAULT_MARKERS[i % DEFAULT_MARKERS.len()]),
+            )
+            .unwrap_or(DEFAULT_MARKERS[i % DEFAULT_MARKERS.len()]);
+            let marker_size = item
+                .get("marker_size")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.25)
+                .clamp(0.2, 4.0);
             let marker_edge_color = item
                 .get("marker_edge_color")
                 .and_then(Value::as_str)
@@ -185,18 +215,41 @@ impl EffSpec {
             Some(x) => x.as_f64(),
             None => Some(1.0),
         };
-        let ratio = v.get("ratio").and_then(Value::as_bool).unwrap_or(series.len() >= 2) && series.len() >= 2;
+        let ratio = v
+            .get("ratio")
+            .and_then(Value::as_bool)
+            .unwrap_or(series.len() >= 2)
+            && series.len() >= 2;
         let ratio_ref = v.get("ratio_ref").and_then(Value::as_u64).unwrap_or(0) as usize;
         if ratio && ratio_ref >= series.len() {
             return Err(format!("ratio_ref {ratio_ref} out of range"));
         }
-        let ratio_title = v.get("ratio_title").and_then(Value::as_str).unwrap_or("Ratio").to_string();
-        let ratio_range = v.get("ratio_range").and_then(Value::as_array).and_then(|a| {
-            let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
-            (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
-        });
-        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), LegendPos::BottomRight);
-        Ok(EffSpec { meta, series, plateau, ratio, ratio_ref, ratio_title, ratio_range, legend_pos })
+        let ratio_title = v
+            .get("ratio_title")
+            .and_then(Value::as_str)
+            .unwrap_or("Ratio")
+            .to_string();
+        let ratio_range = v
+            .get("ratio_range")
+            .and_then(Value::as_array)
+            .and_then(|a| {
+                let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
+                (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+            });
+        let legend_pos = LegendPos::parse(
+            v.get("legend_pos").and_then(Value::as_str),
+            LegendPos::BottomRight,
+        );
+        Ok(EffSpec {
+            meta,
+            series,
+            plateau,
+            ratio,
+            ratio_ref,
+            ratio_title,
+            ratio_range,
+            legend_pos,
+        })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -208,7 +261,10 @@ impl EffSpec {
 /// Render efficiency / trigger turn-on curves with optional lower scale-factor ratio pad.
 pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
     let w = spec.meta.width.unwrap_or(W);
-    let h = spec.meta.height.unwrap_or(if spec.ratio { 780.0 } else { 700.0 });
+    let h = spec
+        .meta
+        .height
+        .unwrap_or(if spec.ratio { 780.0 } else { 700.0 });
     let pt = 566.929_133_858_267_7 / w;
     let mut c = Canvas::new(w, h, pt);
     c.set_page((w * pt).ceil(), (h * pt).ceil());
@@ -224,17 +280,35 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
                 hi = hi.max(s.x[i] + s.x_hi[i]);
             }
         }
-        if spec.meta.log_x { (lo.max(1e-3), hi) } else { (lo, hi) }
+        if spec.meta.log_x {
+            (lo.max(1e-3), hi)
+        } else {
+            (lo, hi)
+        }
     });
     let theme = spec.meta.theme;
-    let (ymin, ymax) = spec.meta.y_range.unwrap_or((0.0, if theme.label_loc.is_inside() { 1.32 } else { 1.15 }));
+    let (ymin, ymax) = spec.meta.y_range.unwrap_or((
+        0.0,
+        if theme.label_loc.is_inside() {
+            1.32
+        } else {
+            1.15
+        },
+    ));
 
     let bottom_margin = if spec.ratio { 0.34 } else { 0.13 };
     let mut f = pad_rect.frame(0.14, 0.04, bottom_margin, 0.08, xmin, xmax, ymin, ymax);
     f.logx = spec.meta.log_x;
     f.logy = spec.meta.log_y;
 
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
     draw_axes_with_grid(
         &mut c,
         &pad,
@@ -264,7 +338,14 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
         let py = f.py(f.uy(pl));
         c.line(f.x0, py, f.x1, py, &pen);
     }
-    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &f,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
 
     // Draw series in reverse order so series[0] (typically Data) renders cleanly on top
     for s in spec.series.iter().rev() {
@@ -273,7 +354,8 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
         for i in 0..s.x.len() {
             let cx = f.px(f.ux(s.x[i]));
             let cy = f.py(f.uy(s.eff[i]));
-            let xl = f.px(f.ux((s.x[i] - s.x_lo[i]).max(if f.logx { 1e-6 } else { f64::NEG_INFINITY })));
+            let xl =
+                f.px(f.ux((s.x[i] - s.x_lo[i]).max(if f.logx { 1e-6 } else { f64::NEG_INFINITY })));
             let xr = f.px(f.ux(s.x[i] + s.x_hi[i]));
             let y_top = f.py(f.uy((s.eff[i] + s.err_hi[i]).min(1.0)));
             let y_bot = f.py(f.uy((s.eff[i] - s.err_lo[i]).max(0.0)));
@@ -283,19 +365,54 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
             obstacles.push_segment((cx, y_bot), (cx, y_top), 0.7);
             obstacles.push_point(cx, cy, 1.0);
             if cm {
-                draw_marker_with_edge(&mut c, s.marker, cx, cy, s.marker_size, s.color, s.marker_edge_color);
-            } else if s.x[i] >= xmin - eps_x && s.x[i] <= xmax + eps_x && s.eff[i] >= ymin - eps_y && s.eff[i] <= ymax + eps_y {
-                unclipped_markers.push((s.marker, cx, cy, s.marker_size, s.color, s.marker_edge_color));
+                draw_marker_with_edge(
+                    &mut c,
+                    s.marker,
+                    cx,
+                    cy,
+                    s.marker_size,
+                    s.color,
+                    s.marker_edge_color,
+                );
+            } else if s.x[i] >= xmin - eps_x
+                && s.x[i] <= xmax + eps_x
+                && s.eff[i] >= ymin - eps_y
+                && s.eff[i] <= ymax + eps_y
+            {
+                unclipped_markers.push((
+                    s.marker,
+                    cx,
+                    cy,
+                    s.marker_size,
+                    s.color,
+                    s.marker_edge_color,
+                ));
             }
         }
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
     redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
     for (m, cx, cy, msz, col, edge) in unclipped_markers {
         draw_marker_with_edge(&mut c, m, cx, cy, msz, col, edge);
     }
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
 
     let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
 
@@ -312,7 +429,19 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
             marker_edge: s.marker_edge_color,
         })
         .collect();
-    place_legend(&mut c, &pad, &pad_rect, &f, &spec.meta, header_bot, spec.legend_pos, &items, 0.032, 18.0, &obstacles);
+    place_legend(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta,
+        header_bot,
+        spec.legend_pos,
+        &items,
+        0.032,
+        18.0,
+        &obstacles,
+    );
 
     // Optional lower scale-factor ratio pad
     if spec.ratio {
@@ -344,7 +473,14 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
         rf.logx = spec.meta.log_x;
         let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
         let grid = dotted_grid(&c);
-        c.rect(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top, Some(Color::WHITE), None);
+        c.rect(
+            rf.x0,
+            rf.top,
+            rf.x1 - rf.x0,
+            rf.bottom - rf.top,
+            Some(Color::WHITE),
+            None,
+        );
 
         let xdiv = if rf.logx {
             axis::log(rf.xmin, rf.xmax, 6, (rf.x1 - rf.x0) / pad_rect.w)
@@ -419,14 +555,30 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
                     let dhi = r * (s.err_hi[i] / s.eff[i]).hypot(ref_s.err_lo[i] / ref_s.eff[i]);
                     let cx = rf.px(rf.ux(s.x[i]));
                     let cy = rf.py(r);
-                    let xl = rf.px(rf.ux((s.x[i] - s.x_lo[i]).max(if rf.logx { 1e-6 } else { f64::NEG_INFINITY })));
+                    let xl = rf.px(rf.ux((s.x[i] - s.x_lo[i]).max(if rf.logx {
+                        1e-6
+                    } else {
+                        f64::NEG_INFINITY
+                    })));
                     let xr = rf.px(rf.ux(s.x[i] + s.x_hi[i]));
                     c.line(xl, cy, xr, cy, &pen);
                     c.line(cx, rf.py(r - dlo), cx, rf.py(r + dhi), &pen);
                     let msz = (s.marker_size * 0.96).clamp(0.2, 4.0);
                     if cm {
-                        draw_marker_with_edge(&mut c, s.marker, cx, cy, msz, s.color, s.marker_edge_color);
-                    } else if s.x[i] >= xmin - eps_x && s.x[i] <= xmax + eps_x && r >= ry_lo - eps_ry && r <= ry_hi + eps_ry {
+                        draw_marker_with_edge(
+                            &mut c,
+                            s.marker,
+                            cx,
+                            cy,
+                            msz,
+                            s.color,
+                            s.marker_edge_color,
+                        );
+                    } else if s.x[i] >= xmin - eps_x
+                        && s.x[i] <= xmax + eps_x
+                        && r >= ry_lo - eps_ry
+                        && r <= ry_hi + eps_ry
+                    {
                         unclipped_ratio.push((s.marker, cx, cy, msz, s.color, s.marker_edge_color));
                     }
                 }
@@ -448,7 +600,14 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
             c.line(rf.x0, y, rf.x0 + len, y, &black);
             c.line(rf.x1 - len, y, rf.x1, y, &black);
         }
-        c.rect(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top, None, Some(&black));
+        c.rect(
+            rf.x0,
+            rf.top,
+            rf.x1 - rf.x0,
+            rf.bottom - rf.top,
+            None,
+            Some(&black),
+        );
         for (m, cx, cy, msz, col, edge) in unclipped_ratio {
             draw_marker_with_edge(&mut c, m, cx, cy, msz, col, edge);
         }
@@ -458,13 +617,27 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
                 TitleAlign::Center => (0.5 * (rf.x0 + rf.x1), 22),
                 TitleAlign::End => (rf.x1, 32),
             };
-            Latex::new(&spec.meta.x_title, pix(tx), pix(rf.bottom + 54.0), 0.042, theme.font, align)
-                .draw(&mut c, &pad);
+            Latex::new(
+                &spec.meta.x_title,
+                pix(tx),
+                pix(rf.bottom + 54.0),
+                0.042,
+                theme.font,
+                align,
+            )
+            .draw(&mut c, &pad);
         }
         if !spec.ratio_title.is_empty() {
-            Latex::new(&spec.ratio_title, pix(rf.x0 - 82.0), pix(0.5 * (rf.top + rf.bottom)), 0.036, theme.font, 22)
-                .angle(90.0)
-                .draw(&mut c, &pad);
+            Latex::new(
+                &spec.ratio_title,
+                pix(rf.x0 - 82.0),
+                pix(0.5 * (rf.top + rf.bottom)),
+                0.036,
+                theme.font,
+                22,
+            )
+            .angle(90.0)
+            .draw(&mut c, &pad);
         }
     }
 

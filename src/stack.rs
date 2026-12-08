@@ -24,7 +24,11 @@ pub struct Series {
 
 impl Series {
     fn zeros(name: &str, n: usize) -> Series {
-        Series { name: name.into(), values: vec![0.0; n], errors: vec![0.0; n] }
+        Series {
+            name: name.into(),
+            values: vec![0.0; n],
+            errors: vec![0.0; n],
+        }
     }
 
     pub fn integral(&self) -> f64 {
@@ -89,8 +93,17 @@ pub fn build(fit: &Fit, channels: &[String], merges: &[Pattern]) -> StackData {
 
 /// Collect the channels' yields from `fit`, classifying signals with `signals` (wildcard patterns, or [`is_signal`]
 /// when empty) and merging backgrounds by `merges`.
-pub fn build_with_signals(fit: &Fit, channels: &[String], merges: &[Pattern], signals: &[String]) -> StackData {
-    let channels: Vec<String> = channels.iter().filter(|c| fit.channels.contains_key(*c)).cloned().collect();
+pub fn build_with_signals(
+    fit: &Fit,
+    channels: &[String],
+    merges: &[Pattern],
+    signals: &[String],
+) -> StackData {
+    let channels: Vec<String> = channels
+        .iter()
+        .filter(|c| fit.channels.contains_key(*c))
+        .cloned()
+        .collect();
     let n = channels.len();
     let mut bkg: BTreeMap<String, Series> = BTreeMap::new();
     let mut sig: BTreeMap<String, Series> = BTreeMap::new();
@@ -126,8 +139,14 @@ pub fn build_with_signals(fit: &Fit, channels: &[String], merges: &[Pattern], si
             if p.value.abs() < ABSENT && p.error.abs() < ABSENT {
                 continue;
             }
-            let target = if is_signal_with(&p.name, signals) { &mut sig } else { &mut bkg };
-            let s = target.entry(p.name.clone()).or_insert_with(|| Series::zeros(&p.name, n));
+            let target = if is_signal_with(&p.name, signals) {
+                &mut sig
+            } else {
+                &mut bkg
+            };
+            let s = target
+                .entry(p.name.clone())
+                .or_insert_with(|| Series::zeros(&p.name, n));
             s.values[i] = p.value;
             s.errors[i] = p.error;
         }
@@ -137,7 +156,11 @@ pub fn build_with_signals(fit: &Fit, channels: &[String], merges: &[Pattern], si
     if let Some(tb) = total_bkg.as_mut() {
         for (i, has) in has_total_bkg.iter().enumerate() {
             if !has {
-                tb.values[i] = bkg.values().map(|s| s.values[i]).filter(|v| v.is_finite()).sum();
+                tb.values[i] = bkg
+                    .values()
+                    .map(|s| s.values[i])
+                    .filter(|v| v.is_finite())
+                    .sum();
                 tb.errors[i] = bkg
                     .values()
                     .map(|s| s.errors[i])
@@ -151,7 +174,11 @@ pub fn build_with_signals(fit: &Fit, channels: &[String], merges: &[Pattern], si
     let mut merged: BTreeMap<String, Series> = BTreeMap::new();
     let mut used: HashSet<String> = HashSet::new();
     for rule in merges {
-        let names: Vec<String> = bkg.keys().filter(|k| !used.contains(*k) && rule.takes_process(k)).cloned().collect();
+        let names: Vec<String> = bkg
+            .keys()
+            .filter(|k| !used.contains(*k) && rule.takes_process(k))
+            .cloned()
+            .collect();
         if names.is_empty() {
             continue;
         }
@@ -191,8 +218,19 @@ mod tests {
 
     fn ch(procs: &[(&str, f64, f64)], data: Option<(f64, f64, f64)>) -> Channel {
         Channel {
-            processes: procs.iter().map(|&(n, v, e)| Yield { name: n.into(), value: v, error: e }).collect(),
-            data: data.map(|(value, err_lo, err_hi)| Data { value, err_lo, err_hi }),
+            processes: procs
+                .iter()
+                .map(|&(n, v, e)| Yield {
+                    name: n.into(),
+                    value: v,
+                    error: e,
+                })
+                .collect(),
+            data: data.map(|(value, err_lo, err_hi)| Data {
+                value,
+                err_lo,
+                err_hi,
+            }),
         }
     }
 

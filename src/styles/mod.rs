@@ -104,11 +104,15 @@ impl StackLabels {
     /// `{"figures": [{"name": .., "heading": .., "channels": [..], "ticks": [..], "tiers": [{"caption": ..,
     /// "brackets": [[first, last, text], ..]}, ..]}, ..]}`. `heading`, `ticks` and `tiers` may be left out.
     pub fn from_json(text: &str) -> Result<Vec<(String, StackLabels)>, String> {
-        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+        let v: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
         let figures = v["figures"].as_array().ok_or("no \"figures\" list")?;
         let mut out = Vec::new();
         for f in figures {
-            let name = f["name"].as_str().ok_or("a figure without a \"name\"")?.to_string();
+            let name = f["name"]
+                .as_str()
+                .ok_or("a figure without a \"name\"")?
+                .to_string();
             let texts = |key: &str| -> Result<Vec<String>, String> {
                 match &f[key] {
                     serde_json::Value::Null => Ok(Vec::new()),
@@ -127,12 +131,23 @@ impl StackLabels {
                 ticks = vec![String::new(); channels.len()];
             }
             if ticks.len() != channels.len() {
-                return Err(format!("figure {name}: {} ticks for {} channels", ticks.len(), channels.len()));
+                return Err(format!(
+                    "figure {name}: {} ticks for {} channels",
+                    ticks.len(),
+                    channels.len()
+                ));
             }
             let mut tiers = Vec::new();
             for t in f["tiers"].as_array().map(Vec::as_slice).unwrap_or_default() {
-                let mut tier = BracketTier { caption: t["caption"].as_str().unwrap_or_default().to_string(), brackets: Vec::new() };
-                for b in t["brackets"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                let mut tier = BracketTier {
+                    caption: t["caption"].as_str().unwrap_or_default().to_string(),
+                    brackets: Vec::new(),
+                };
+                for b in t["brackets"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                {
                     let place = |i: usize| b[i].as_u64().map(|n| n as usize);
                     match (place(0), place(1), b[2].as_str()) {
                         (Some(first), Some(last), Some(text)) if 1 <= first && first <= last && last <= channels.len() => {
@@ -149,7 +164,15 @@ impl StackLabels {
                 tiers.push(tier);
             }
             let heading = f["heading"].as_str().unwrap_or_default().to_string();
-            out.push((name, StackLabels { channels, ticks, tiers, heading }));
+            out.push((
+                name,
+                StackLabels {
+                    channels,
+                    ticks,
+                    tiers,
+                    heading,
+                },
+            ));
         }
         Ok(out)
     }
@@ -196,7 +219,10 @@ pub trait Style {
 
     /// Where a significance figure goes under an output directory (`set` is empty for a single-figure input).
     fn significance_path(&self, set: &str, ext: &str) -> PathBuf {
-        PathBuf::from(format!("Significance{}{set}.{ext}", if set.is_empty() { "" } else { "_" }))
+        PathBuf::from(format!(
+            "Significance{}{set}.{ext}",
+            if set.is_empty() { "" } else { "_" }
+        ))
     }
 
     /// Draw one 2D yield table; `lumi` is the luminosity (fb^-1) named in the colour-axis title.
@@ -210,7 +236,11 @@ pub trait Style {
     }
 
     /// Draw the impacts figures of one impacts file.
-    fn impacts(&self, _impacts: &crate::impacts::Impacts, _options: &ImpactsOptions) -> Result<Vec<Figure>, String> {
+    fn impacts(
+        &self,
+        _impacts: &crate::impacts::Impacts,
+        _options: &ImpactsOptions,
+    ) -> Result<Vec<Figure>, String> {
         Err("this style has no impacts figure".into())
     }
 
@@ -220,7 +250,11 @@ pub trait Style {
     }
 
     /// Draw the limit figures of one set of limits with custom options (`--xsec`, axis titles, labels).
-    fn limits_with(&self, _limits: &crate::limits::Limits, _options: &LimitsOptions) -> Result<Vec<Figure>, String> {
+    fn limits_with(
+        &self,
+        _limits: &crate::limits::Limits,
+        _options: &LimitsOptions,
+    ) -> Result<Vec<Figure>, String> {
         Err("this style has no limits figure".into())
     }
 
@@ -330,7 +364,10 @@ pub fn by_name(name: &str) -> Result<Box<dyn Style>, String> {
         "ku" | "custom" => Ok(Box::new(ku::Ku::new())),
         "generic" | "default" => Ok(Box::new(ku::Ku::with_preset(Preset::Generic))),
         "combine" => Ok(Box::new(combine::Combine)),
-        other => Err(format!("unknown style '{other}' (available: {})", NAMES.join(", "))),
+        other => Err(format!(
+            "unknown style '{other}' (available: {})",
+            NAMES.join(", ")
+        )),
     }
 }
 
@@ -350,9 +387,23 @@ mod tests {
         assert_eq!((name.as_str(), a.heading.as_str()), ("a", "A, x #geq 1"));
         assert_eq!(a.channels, ["c1", "c2", "c3"]);
         assert_eq!(a.ticks, ["e", "m", "e"]);
-        assert_eq!(a.tiers, [BracketTier { caption: "M".into(), brackets: vec![(1, 2, "[0,15]".into()), (3, 3, "#geq 15".into())] }]);
+        assert_eq!(
+            a.tiers,
+            [BracketTier {
+                caption: "M".into(),
+                brackets: vec![(1, 2, "[0,15]".into()), (3, 3, "#geq 15".into())]
+            }]
+        );
         // heading, ticks and tiers left out: no heading, an empty tick per channel, no brackets
-        assert_eq!(labels[1].1, StackLabels { channels: vec!["c4".into()], ticks: vec![String::new()], tiers: Vec::new(), heading: String::new() });
+        assert_eq!(
+            labels[1].1,
+            StackLabels {
+                channels: vec!["c4".into()],
+                ticks: vec![String::new()],
+                tiers: Vec::new(),
+                heading: String::new()
+            }
+        );
     }
 
     #[test]
@@ -360,7 +411,10 @@ mod tests {
         let refused = |text: &str| StackLabels::from_json(text).unwrap_err();
         assert!(refused("{}").contains("figures"));
         assert!(refused(r#"{"figures": [{"name": "a"}]}"#).contains("no \"channels\""));
-        assert!(refused(r#"{"figures": [{"name": "a", "channels": ["c1", "c2"], "ticks": ["e"]}]}"#).contains("1 ticks for 2 channels"));
+        assert!(refused(
+            r#"{"figures": [{"name": "a", "channels": ["c1", "c2"], "ticks": ["e"]}]}"#
+        )
+        .contains("1 ticks for 2 channels"));
         let beyond = r#"{"figures": [{"name": "a", "channels": ["c1"], "tiers": [{"brackets": [[1, 2, "x"]]}]}]}"#;
         assert!(refused(beyond).contains("within channels 1 to 1"));
     }
@@ -381,14 +435,35 @@ mod tests {
         assert_eq!(Preset::resolve(None, Some(Experiment::None)), Preset::Ku);
 
         // Non-CMS collaborations automatically opt into Generic unless --preset ku is passed
-        assert_eq!(Preset::resolve(None, Some(Experiment::Atlas)), Preset::Generic);
-        assert_eq!(Preset::resolve(None, Some(Experiment::Lhcb)), Preset::Generic);
-        assert_eq!(Preset::resolve(None, Some(Experiment::Alice)), Preset::Generic);
-        assert_eq!(Preset::resolve(None, Some(Experiment::Dune)), Preset::Generic);
+        assert_eq!(
+            Preset::resolve(None, Some(Experiment::Atlas)),
+            Preset::Generic
+        );
+        assert_eq!(
+            Preset::resolve(None, Some(Experiment::Lhcb)),
+            Preset::Generic
+        );
+        assert_eq!(
+            Preset::resolve(None, Some(Experiment::Alice)),
+            Preset::Generic
+        );
+        assert_eq!(
+            Preset::resolve(None, Some(Experiment::Dune)),
+            Preset::Generic
+        );
 
         // Explicit --preset always wins
-        assert_eq!(Preset::resolve(Some(Preset::Ku), Some(Experiment::Atlas)), Preset::Ku);
-        assert_eq!(Preset::resolve(Some(Preset::Generic), Some(Experiment::Cms)), Preset::Generic);
-        assert_eq!(Preset::resolve(Some(Preset::Generic), None), Preset::Generic);
+        assert_eq!(
+            Preset::resolve(Some(Preset::Ku), Some(Experiment::Atlas)),
+            Preset::Ku
+        );
+        assert_eq!(
+            Preset::resolve(Some(Preset::Generic), Some(Experiment::Cms)),
+            Preset::Generic
+        );
+        assert_eq!(
+            Preset::resolve(Some(Preset::Generic), None),
+            Preset::Generic
+        );
     }
 }

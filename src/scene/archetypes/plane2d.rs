@@ -10,8 +10,9 @@ use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 
 use super::{
-    build_legend_value, copy_figure_meta, copy_if_present, parse_f64_vec, parse_range, parse_root_object,
-    push_annotations, push_arrows, push_hlines, push_hspans, push_vlines, push_vspans,
+    build_legend_value, copy_figure_meta, copy_if_present, parse_f64_vec, parse_range,
+    parse_root_object, push_annotations, push_arrows, push_hlines, push_hspans, push_vlines,
+    push_vspans,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema plane2d`.
@@ -125,11 +126,15 @@ pub struct Plane2dSpec {
 
 impl Plane2dSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        Ok(Self { figure: compile_json(text)? })
+        Ok(Self {
+            figure: compile_json(text)?,
+        })
     }
 
     pub fn from_value(v: &Value) -> Result<Self, String> {
-        Ok(Self { figure: compile_value(v)? })
+        Ok(Self {
+            figure: compile_value(v)?,
+        })
     }
 }
 
@@ -147,7 +152,9 @@ pub fn draw_json(text: &str) -> Result<Canvas, String> {
 
 /// Compile a `plane2d` [`serde_json::Value`] into a [`FigureSpec`].
 pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
-    let obj = v.as_object().ok_or_else(|| "plane2d spec must be a JSON object".to_string())?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "plane2d spec must be a JSON object".to_string())?;
 
     let x_range = parse_range(obj.get("x_range"));
     let y_range = parse_range(obj.get("y_range"));
@@ -173,14 +180,20 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         .and_then(Value::as_array)
         .is_some_and(|blks| {
             blks.iter().any(|b| {
-                b.get("kind").and_then(Value::as_str).is_some_and(|k| k.eq_ignore_ascii_case("legend"))
+                b.get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k.eq_ignore_ascii_case("legend"))
                     && b.get("panel").and_then(Value::as_u64).unwrap_or(0) == 0
             })
         });
 
     let mut main_panel = Map::new();
     main_panel.insert("id".into(), json!("main"));
-    if let Some(title) = obj.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(title) = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         main_panel.insert("title".into(), json!(title));
     }
 
@@ -208,7 +221,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     }
     main_panel.insert("y_axis".into(), Value::Object(y_axis));
 
-    copy_if_present(&mut main_panel, obj, &["x2_axis", "y2_axis", "grid", "colorbar"]);
+    copy_if_present(
+        &mut main_panel,
+        obj,
+        &["x2_axis", "y2_axis", "grid", "colorbar"],
+    );
 
     if let Some(leg) = build_legend_value(obj) {
         main_panel.insert("legend".into(), leg);
@@ -228,8 +245,14 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             .unwrap_or_else(|| json!([0.56, 0.08, 0.40, 0.34]));
         let ins_xr = parse_range(ins_obj.get("x_range")).or(x_range);
         let ins_yr = parse_range(ins_obj.get("y_range")).or(y_range);
-        let ins_log_x = ins_obj.get("log_x").and_then(Value::as_bool).unwrap_or(log_x);
-        let ins_log_y = ins_obj.get("log_y").and_then(Value::as_bool).unwrap_or(log_y);
+        let ins_log_x = ins_obj
+            .get("log_x")
+            .and_then(Value::as_bool)
+            .unwrap_or(log_x);
+        let ins_log_y = ins_obj
+            .get("log_y")
+            .and_then(Value::as_bool)
+            .unwrap_or(log_y);
         let ins_bounds = estimate_plane_bounds(ins_obj, ins_xr, ins_yr);
 
         let has_own_content = ins_obj.contains_key("layers")
@@ -239,36 +262,41 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             || ins_obj.contains_key("bands")
             || ins_obj.contains_key("regions");
 
-        let ins_layers = if let Some(explicit_layers) = ins_obj.get("layers").and_then(Value::as_array) {
-            explicit_layers.clone()
-        } else if has_own_content {
-            compile_plane_layers(ins_obj, ins_bounds, ins_log_x, ins_log_y)?
-        } else {
-            // Automatically mirror parent data layers into the zoomed inset (stripping legend labels & text).
-            main_layers
-                .iter()
-                .filter(|l| {
-                    !matches!(
-                        l.get("kind").and_then(Value::as_str),
-                        Some("annotation" | "arrow")
-                    )
-                })
-                .map(|l| {
-                    let mut c = l.clone();
-                    if let Some(m) = c.as_object_mut() {
-                        m.remove("label");
-                        m.remove("legend_label");
-                        m.remove("text");
-                    }
-                    c
-                })
-                .collect()
-        };
+        let ins_layers =
+            if let Some(explicit_layers) = ins_obj.get("layers").and_then(Value::as_array) {
+                explicit_layers.clone()
+            } else if has_own_content {
+                compile_plane_layers(ins_obj, ins_bounds, ins_log_x, ins_log_y)?
+            } else {
+                // Automatically mirror parent data layers into the zoomed inset (stripping legend labels & text).
+                main_layers
+                    .iter()
+                    .filter(|l| {
+                        !matches!(
+                            l.get("kind").and_then(Value::as_str),
+                            Some("annotation" | "arrow")
+                        )
+                    })
+                    .map(|l| {
+                        let mut c = l.clone();
+                        if let Some(m) = c.as_object_mut() {
+                            m.remove("label");
+                            m.remove("legend_label");
+                            m.remove("text");
+                        }
+                        c
+                    })
+                    .collect()
+            };
 
         let mut ins_p = Map::new();
         ins_p.insert("id".into(), json!("inset"));
         ins_p.insert("inset".into(), json!({ "parent": 0, "rect": rect }));
-        if let Some(t) = ins_obj.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(t) = ins_obj
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             ins_p.insert("title".into(), json!(t));
         }
         let mut ix = Map::new();
@@ -323,7 +351,10 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         None
     };
 
-    main_panel.insert("layers".into(), Value::Array(std::mem::take(&mut main_layers)));
+    main_panel.insert(
+        "layers".into(),
+        Value::Array(std::mem::take(&mut main_layers)),
+    );
     panels.push(Value::Object(main_panel));
     if let Some(ins) = inset_panel_opt {
         panels.push(ins);
@@ -375,7 +406,14 @@ fn compile_plane_layers(
             }
             push_hspans(&mut layers, rmap.get("hspans"), 2.2)?;
             if let Some(fw) = rmap.get("forbidden_wedge").filter(|x| !x.is_null()) {
-                compile_forbidden_wedge(fw, "regions.forbidden_wedge", &mut layers, bounds, log_x, log_y)?;
+                compile_forbidden_wedge(
+                    fw,
+                    "regions.forbidden_wedge",
+                    &mut layers,
+                    bounds,
+                    log_x,
+                    log_y,
+                )?;
             }
             if let Some(arr) = rmap.get("forbidden_wedges").and_then(Value::as_array) {
                 for (wi, wv) in arr.iter().enumerate() {
@@ -448,18 +486,30 @@ fn compile_plane_layers(
                     exp_layer.insert("zorder".into(), json!(base_z - 0.1));
                     exp_layer.insert(
                         "style".into(),
-                        c_obj.get("exp_style").cloned().unwrap_or_else(|| json!("dashed")),
+                        c_obj
+                            .get("exp_style")
+                            .cloned()
+                            .unwrap_or_else(|| json!("dashed")),
                     );
                     exp_layer.insert(
                         "width".into(),
-                        c_obj.get("exp_width").cloned().unwrap_or_else(|| json!((width * 0.85).max(1.2))),
+                        c_obj
+                            .get("exp_width")
+                            .cloned()
+                            .unwrap_or_else(|| json!((width * 0.85).max(1.2))),
                     );
                     copy_if_present(&mut exp_layer, c_obj, &["color", "alpha", "round"]);
                     if !has_obs {
                         copy_if_present(
                             &mut exp_layer,
                             c_obj,
-                            &["label", "glow_alpha", "glow_width", "legend_band_lines", "legend_fill"],
+                            &[
+                                "label",
+                                "glow_alpha",
+                                "glow_width",
+                                "legend_band_lines",
+                                "legend_fill",
+                            ],
                         );
                     } else if let Some(el) = c_obj.get("exp_label").filter(|x| !x.is_null()) {
                         exp_layer.insert("label".into(), el.clone());
@@ -474,7 +524,10 @@ fn compile_plane_layers(
                     obs_layer.insert("zorder".into(), json!(base_z));
                     obs_layer.insert(
                         "style".into(),
-                        c_obj.get("style").cloned().unwrap_or_else(|| json!("solid")),
+                        c_obj
+                            .get("style")
+                            .cloned()
+                            .unwrap_or_else(|| json!("solid")),
                     );
                     obs_layer.insert("width".into(), json!(width));
                     copy_if_present(
@@ -519,7 +572,11 @@ fn compile_plane_layers(
     Ok(layers)
 }
 
-fn attach_curve_geometry(dst: &mut Map<String, Value>, geom: &Value, ctx: &str) -> Result<(), String> {
+fn attach_curve_geometry(
+    dst: &mut Map<String, Value>,
+    geom: &Value,
+    ctx: &str,
+) -> Result<(), String> {
     if let Some(gobj) = geom.as_object() {
         if let Some(segs) = gobj.get("segments") {
             dst.insert("segments".into(), segs.clone());
@@ -530,7 +587,9 @@ fn attach_curve_geometry(dst: &mut Map<String, Value>, geom: &Value, ctx: &str) 
             dst.insert("y".into(), y.clone());
             return Ok(());
         }
-        return Err(format!("{ctx}: object must contain \"x\"/\"y\" or \"segments\""));
+        return Err(format!(
+            "{ctx}: object must contain \"x\"/\"y\" or \"segments\""
+        ));
     }
     if let Some(arr) = geom.as_array() {
         if arr.is_empty() {
@@ -542,13 +601,18 @@ fn attach_curve_geometry(dst: &mut Map<String, Value>, geom: &Value, ctx: &str) 
             .and_then(|p| p.first())
             .is_some_and(Value::is_number);
         if first_is_point {
-            dst.insert("segments".into(), Value::Array(vec![Value::Array(arr.clone())]));
+            dst.insert(
+                "segments".into(),
+                Value::Array(vec![Value::Array(arr.clone())]),
+            );
         } else {
             dst.insert("segments".into(), Value::Array(arr.clone()));
         }
         return Ok(());
     }
-    Err(format!("{ctx}: expected [[x, y], ...], [[[x, y], ...]], or {{\"x\", \"y\"}}"))
+    Err(format!(
+        "{ctx}: expected [[x, y], ...], [[[x, y], ...]], or {{\"x\", \"y\"}}"
+    ))
 }
 
 fn compile_region_entry(
@@ -570,7 +634,14 @@ fn compile_region_entry(
         return compile_hspan_obj(hs, &format!("regions[{idx}].hspan"), layers);
     }
     if let Some(fw) = r_obj.get("forbidden_wedge").filter(|x| !x.is_null()) {
-        return compile_forbidden_wedge(fw, &format!("regions[{idx}].forbidden_wedge"), layers, bounds, log_x, log_y);
+        return compile_forbidden_wedge(
+            fw,
+            &format!("regions[{idx}].forbidden_wedge"),
+            layers,
+            bounds,
+            log_x,
+            log_y,
+        );
     }
     let kind = r_obj
         .get("kind")
@@ -580,9 +651,14 @@ fn compile_region_entry(
     match kind.as_deref() {
         Some("vspan") => compile_vspan_obj(item, &format!("regions[{idx}]"), layers),
         Some("hspan") => compile_hspan_obj(item, &format!("regions[{idx}]"), layers),
-        Some("forbidden_wedge" | "wedge" | "forbidden") => {
-            compile_forbidden_wedge(item, &format!("regions[{idx}]"), layers, bounds, log_x, log_y)
-        }
+        Some("forbidden_wedge" | "wedge" | "forbidden") => compile_forbidden_wedge(
+            item,
+            &format!("regions[{idx}]"),
+            layers,
+            bounds,
+            log_x,
+            log_y,
+        ),
         None if r_obj.contains_key("x0") && r_obj.contains_key("x1") => {
             compile_vspan_obj(item, &format!("regions[{idx}]"), layers)
         }
@@ -590,7 +666,14 @@ fn compile_region_entry(
             compile_hspan_obj(item, &format!("regions[{idx}]"), layers)
         }
         None if r_obj.contains_key("slope") || r_obj.contains_key("intercept") => {
-            compile_forbidden_wedge(item, &format!("regions[{idx}]"), layers, bounds, log_x, log_y)
+            compile_forbidden_wedge(
+                item,
+                &format!("regions[{idx}]"),
+                layers,
+                bounds,
+                log_x,
+                log_y,
+            )
         }
         other => Err(format!(
             "regions[{idx}]: unknown region kind {:?} (use vspan, hspan, or forbidden_wedge)",
@@ -600,7 +683,9 @@ fn compile_region_entry(
 }
 
 fn compile_vspan_obj(v: &Value, ctx: &str, layers: &mut Vec<Value>) -> Result<(), String> {
-    let src = v.as_object().ok_or_else(|| format!("{ctx} must be an object"))?;
+    let src = v
+        .as_object()
+        .ok_or_else(|| format!("{ctx} must be an object"))?;
     let mut obj = src.clone();
     obj.insert("kind".into(), json!("vspan"));
     obj.entry("zorder").or_insert_with(|| json!(2.5));
@@ -609,7 +694,9 @@ fn compile_vspan_obj(v: &Value, ctx: &str, layers: &mut Vec<Value>) -> Result<()
 }
 
 fn compile_hspan_obj(v: &Value, ctx: &str, layers: &mut Vec<Value>) -> Result<(), String> {
-    let src = v.as_object().ok_or_else(|| format!("{ctx} must be an object"))?;
+    let src = v
+        .as_object()
+        .ok_or_else(|| format!("{ctx} must be an object"))?;
     let mut obj = src.clone();
     obj.insert("kind".into(), json!("hspan"));
     obj.entry("zorder").or_insert_with(|| json!(2.5));
@@ -634,7 +721,11 @@ fn clip_rect_half_plane(
     let rect = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)];
     let eval = |p: (f64, f64)| -> f64 {
         let d = p.1 - (slope * p.0 + intercept);
-        if above { d } else { -d }
+        if above {
+            d
+        } else {
+            -d
+        }
     };
     let mut out = Vec::new();
     let mut boundary_pts = Vec::new();
@@ -682,7 +773,9 @@ fn compile_forbidden_wedge(
     log_x: bool,
     log_y: bool,
 ) -> Result<(), String> {
-    let src = v.as_object().ok_or_else(|| format!("{ctx} must be an object"))?;
+    let src = v
+        .as_object()
+        .ok_or_else(|| format!("{ctx} must be an object"))?;
     let slope = src.get("slope").and_then(Value::as_f64).unwrap_or(1.0);
     let intercept = src.get("intercept").and_then(Value::as_f64).unwrap_or(0.0);
     let side = src
@@ -701,28 +794,55 @@ fn compile_forbidden_wedge(
     let poly_json: Vec<Value> = poly.iter().map(|&(x, y)| json!([x, y])).collect();
     let mut band = Map::new();
     band.insert("kind".into(), json!("band"));
-    band.insert("zorder".into(), src.get("zorder").cloned().unwrap_or_else(|| json!(1.5)));
-    band.insert("polygons".into(), Value::Array(vec![Value::Array(poly_json)]));
-    band.insert("color".into(), src.get("color").cloned().unwrap_or_else(|| json!("#EAECEE")));
-    band.insert("alpha".into(), src.get("alpha").cloned().unwrap_or_else(|| json!(0.55)));
-    band.insert("hatch".into(), src.get("hatch").cloned().unwrap_or_else(|| json!("/")));
+    band.insert(
+        "zorder".into(),
+        src.get("zorder").cloned().unwrap_or_else(|| json!(1.5)),
+    );
+    band.insert(
+        "polygons".into(),
+        Value::Array(vec![Value::Array(poly_json)]),
+    );
+    band.insert(
+        "color".into(),
+        src.get("color")
+            .cloned()
+            .unwrap_or_else(|| json!("#EAECEE")),
+    );
+    band.insert(
+        "alpha".into(),
+        src.get("alpha").cloned().unwrap_or_else(|| json!(0.55)),
+    );
+    band.insert(
+        "hatch".into(),
+        src.get("hatch").cloned().unwrap_or_else(|| json!("/")),
+    );
     band.insert(
         "hatch_color".into(),
-        src.get("hatch_color").cloned().unwrap_or_else(|| json!("#B5BCC4")),
+        src.get("hatch_color")
+            .cloned()
+            .unwrap_or_else(|| json!("#B5BCC4")),
     );
     band.insert(
         "edge_color".into(),
-        src.get("edge_color").cloned().unwrap_or_else(|| json!("#666666")),
+        src.get("edge_color")
+            .cloned()
+            .unwrap_or_else(|| json!("#666666")),
     );
     band.insert(
         "edge_style".into(),
-        src.get("edge_style").cloned().unwrap_or_else(|| json!("dashed")),
+        src.get("edge_style")
+            .cloned()
+            .unwrap_or_else(|| json!("dashed")),
     );
     band.insert(
         "edge_width".into(),
         src.get("edge_width").cloned().unwrap_or_else(|| json!(1.3)),
     );
-    if let Some(leg_lbl) = src.get("legend_label").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(leg_lbl) = src
+        .get("legend_label")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         band.insert("label".into(), json!(leg_lbl));
     }
     layers.push(Value::Object(band));
@@ -740,7 +860,11 @@ fn compile_forbidden_wedge(
         ) {
             (tx, ty)
         } else if bnd.len() >= 2 {
-            let (p0, p1) = if bnd[0].0 <= bnd[1].0 { (bnd[0], bnd[1]) } else { (bnd[1], bnd[0]) };
+            let (p0, p1) = if bnd[0].0 <= bnd[1].0 {
+                (bnd[0], bnd[1])
+            } else {
+                (bnd[1], bnd[0])
+            };
             let mx = if log_x && p0.0 > 0.0 && p1.0 > 0.0 {
                 (p0.0 * p1.0).sqrt()
             } else {
@@ -749,7 +873,11 @@ fn compile_forbidden_wedge(
             let my_line = slope * mx + intercept;
             if log_y && ymin > 0.0 && ymax > ymin && my_line > 0.0 {
                 let factor = (ymax / ymin).powf(0.032);
-                let my = if above { my_line * factor } else { my_line / factor };
+                let my = if above {
+                    my_line * factor
+                } else {
+                    my_line / factor
+                };
                 (mx, my)
             } else if !log_x && (xmax - xmin).abs() > 1e-9 && (ymax - ymin).abs() > 1e-9 {
                 // Offset perpendicularly into the wedge in normalized plot space so steep diagonals
@@ -761,8 +889,10 @@ fn compile_forbidden_wedge(
                 let len = du.hypot(dv).max(1e-9);
                 let sign = if above { 1.0 } else { -1.0 };
                 let perp = 0.024;
-                let nx = (mx - sign * perp * (dv / len) * span_x).clamp(xmin + 0.02 * span_x, xmax - 0.02 * span_x);
-                let ny = (my_line + sign * perp * (du / len) * span_y).clamp(ymin + 0.02 * span_y, ymax - 0.02 * span_y);
+                let nx = (mx - sign * perp * (dv / len) * span_x)
+                    .clamp(xmin + 0.02 * span_x, xmax - 0.02 * span_x);
+                let ny = (my_line + sign * perp * (du / len) * span_y)
+                    .clamp(ymin + 0.02 * span_y, ymax - 0.02 * span_y);
                 (nx, ny)
             } else {
                 let dy = 0.028 * (ymax - ymin).abs();
@@ -782,12 +912,28 @@ fn compile_forbidden_wedge(
         ann.insert("slope".into(), json!(slope));
         ann.insert(
             "color".into(),
-            src.get("text_color").cloned().unwrap_or_else(|| json!("#333333")),
+            src.get("text_color")
+                .cloned()
+                .unwrap_or_else(|| json!("#333333")),
         );
-        ann.insert("size".into(), src.get("text_size").cloned().unwrap_or_else(|| json!(0.027)));
-        ann.insert("align".into(), json!(if above { "bottom-center" } else { "top-center" }));
-        ann.insert("bg".into(), src.get("bg").cloned().unwrap_or_else(|| json!("#FFFFFF")));
-        ann.insert("bg_alpha".into(), src.get("bg_alpha").cloned().unwrap_or_else(|| json!(0.80)));
+        ann.insert(
+            "size".into(),
+            src.get("text_size")
+                .cloned()
+                .unwrap_or_else(|| json!(0.027)),
+        );
+        ann.insert(
+            "align".into(),
+            json!(if above { "bottom-center" } else { "top-center" }),
+        );
+        ann.insert(
+            "bg".into(),
+            src.get("bg").cloned().unwrap_or_else(|| json!("#FFFFFF")),
+        );
+        ann.insert(
+            "bg_alpha".into(),
+            src.get("bg_alpha").cloned().unwrap_or_else(|| json!(0.80)),
+        );
         ann.insert("clip".into(), json!(true));
         layers.push(Value::Object(ann));
     }
@@ -833,9 +979,10 @@ fn estimate_plane_bounds(
                         } else {
                             for sub in pair {
                                 if let Some(p) = sub.as_array() {
-                                    if let (Some(x), Some(y)) =
-                                        (p.first().and_then(Value::as_f64), p.get(1).and_then(Value::as_f64))
-                                    {
+                                    if let (Some(x), Some(y)) = (
+                                        p.first().and_then(Value::as_f64),
+                                        p.get(1).and_then(Value::as_f64),
+                                    ) {
                                         self.push_x(x);
                                         self.push_y(y);
                                     }
@@ -860,9 +1007,10 @@ fn estimate_plane_bounds(
                         if let Some(pts) = s.as_array() {
                             for p in pts {
                                 if let Some(pair) = p.as_array() {
-                                    if let (Some(x), Some(y)) =
-                                        (pair.first().and_then(Value::as_f64), pair.get(1).and_then(Value::as_f64))
-                                    {
+                                    if let (Some(x), Some(y)) = (
+                                        pair.first().and_then(Value::as_f64),
+                                        pair.get(1).and_then(Value::as_f64),
+                                    ) {
                                         self.push_x(x);
                                         self.push_y(y);
                                     }
@@ -883,12 +1031,18 @@ fn estimate_plane_bounds(
     };
 
     if let Some(hm) = obj.get("heatmap").and_then(Value::as_object) {
-        if let Some(xe) = hm.get("x_edges").and_then(|v| parse_f64_vec(v, "x_edges").ok()) {
+        if let Some(xe) = hm
+            .get("x_edges")
+            .and_then(|v| parse_f64_vec(v, "x_edges").ok())
+        {
             for v in xe {
                 b.push_x(v);
             }
         }
-        if let Some(ye) = hm.get("y_edges").and_then(|v| parse_f64_vec(v, "y_edges").ok()) {
+        if let Some(ye) = hm
+            .get("y_edges")
+            .and_then(|v| parse_f64_vec(v, "y_edges").ok())
+        {
             for v in ye {
                 b.push_y(v);
             }

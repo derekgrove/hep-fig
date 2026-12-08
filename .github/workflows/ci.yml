@@ -20,7 +20,9 @@ jobs:
         with: { persist-credentials: false }
       - run: rustup toolchain install $RUST --profile minimal --component clippy && rustup default $RUST
       - run: cargo clippy --lib --bins --locked -- -D warnings
+      - run: cargo clippy --lib --bins --features uhi --locked -- -D warnings
       - run: cargo test --all-targets --locked
+      - run: cargo test --features uhi --locked
       - run: cargo test --doc --locked
       - run: cargo package --locked --no-verify
 

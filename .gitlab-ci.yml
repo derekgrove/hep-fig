@@ -10,6 +10,7 @@ test-rust:
   image: registry.cern.ch/docker.io/library/rust:1.91
   script:
     - cargo test --all-targets --locked
+    - cargo test --features uhi --locked
     - cargo test --doc --locked
 
 test-python:

@@ -36,8 +36,12 @@ const TOP: f64 = 0.07;
 /// TH1's default line colour (ROOT 602).
 const HIST_LINE: Color = Color(0.0, 0.0, 0.6);
 /// Marker style and ROOT colour of each fit, in order.
-const STYLES: [(i32, i32); 4] =
-    [(21, colors::K_AZURE + 2), (22, colors::K_RED + 1), (20, colors::K_BLACK), (23, colors::K_GREEN + 2)];
+const STYLES: [(i32, i32); 4] = [
+    (21, colors::K_AZURE + 2),
+    (22, colors::K_RED + 1),
+    (20, colors::K_BLACK),
+    (23, colors::K_GREEN + 2),
+];
 
 /// One fit: its legend text and its significance per signal (`None`, or no entry: no value).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -48,7 +52,12 @@ pub struct Series {
 
 /// The figure: `title` at the top right, `series` the fits (at most four), `signals` the signals in x order,
 /// `labels` their axis labels (a signal without one is labelled by its name).
-pub fn points(title: &str, series: &[Series], signals: &[String], labels: &HashMap<String, String>) -> Result<Canvas, String> {
+pub fn points(
+    title: &str,
+    series: &[Series],
+    signals: &[String],
+    labels: &HashMap<String, String>,
+) -> Result<Canvas, String> {
     points_with_label(title, series, signals, labels, "#bf{CMS} Simulation")
 }
 
@@ -74,18 +83,34 @@ pub fn points_with_theme(
     experiment: Option<Experiment>,
 ) -> Result<Canvas, String> {
     let is_generic = preset == Preset::Generic;
-    let theme = Theme::for_experiment(experiment.unwrap_or(Experiment::Cms), None, None, None, None);
+    let theme = Theme::for_experiment(
+        experiment.unwrap_or(Experiment::Cms),
+        None,
+        None,
+        None,
+        None,
+    );
     let font = if is_generic { theme.font } else { 42 };
     let draw_grid = if is_generic { theme.grid } else { true };
     let frame_width = if is_generic { theme.frame_width } else { 1.0 };
-    let title_align = if is_generic { theme.title_align } else { TitleAlign::Center };
+    let title_align = if is_generic {
+        theme.title_align
+    } else {
+        TitleAlign::Center
+    };
 
     let k = series.len();
     if k == 0 || k > STYLES.len() {
-        return Err(format!("{title}: {k} fits; the figure takes 1 to {}", STYLES.len()));
+        return Err(format!(
+            "{title}: {k} fits; the figure takes 1 to {}",
+            STYLES.len()
+        ));
     }
     let value = |s: &Series, sig: &str| s.z.get(sig).copied().flatten();
-    let sigs: Vec<&String> = signals.iter().filter(|sig| series.iter().any(|s| value(s, sig).is_some())).collect();
+    let sigs: Vec<&String> = signals
+        .iter()
+        .filter(|sig| series.iter().any(|s| value(s, sig).is_some()))
+        .collect();
     let n = sigs.len();
     if n == 0 {
         return Err(format!("{title}: no signal has a value"));
@@ -97,15 +122,29 @@ pub fn points_with_theme(
         .fold(f64::NEG_INFINITY, f64::max);
     let ymax = if raw_max > 0.0 { 1.45 * raw_max } else { 1.0 };
 
-    let pad = Pad { height: H, ttf_height: H };
+    let pad = Pad {
+        height: H,
+        ttf_height: H,
+    };
     let (x0, x1, top, bottom) = (LEFT * W, (1.0 - RIGHT) * W, TOP * H, (1.0 - BOTTOM) * H);
     let (umin, umax) = (0.5, n as f64 + 0.5);
     let ux = |u: f64| x0 + (u - umin) / (umax - umin) * (x1 - x0);
     let uy = |v: f64| bottom - v / ymax * (bottom - top);
     let mut c = Canvas::new(W, H, PT);
     let black = Stroke::solid(Color::BLACK, frame_width * c.line_unit());
-    let dotted = Stroke { color: Color::BLACK, width: c.line_unit(), dash: Some(vec![1.0 / PT, 2.0 / PT]) };
-    c.rect(x0, top, x1 - x0, bottom - top, Some(Color::WHITE), Some(&black));
+    let dotted = Stroke {
+        color: Color::BLACK,
+        width: c.line_unit(),
+        dash: Some(vec![1.0 / PT, 2.0 / PT]),
+    };
+    c.rect(
+        x0,
+        top,
+        x1 - x0,
+        bottom - top,
+        Some(Color::WHITE),
+        Some(&black),
+    );
 
     // the grid (y only), then the frame histogram (all zero: a line along the x axis) bin by bin
     let ydiv = axis::linear(0.0, ymax, 510);
@@ -129,12 +168,27 @@ pub fn points_with_theme(
     let y_label = bottom + 3.0 * 0.005 * (bottom - top);
     for (i, sig) in sigs.iter().enumerate() {
         let l = labels.get(*sig).map_or(sig.as_str(), String::as_str);
-        Latex::new(l, pix(ux(i as f64 + 1.0)), pix(y_label), label_size, font, 12).angle(-20.0).draw(&mut c, &pad);
+        Latex::new(
+            l,
+            pix(ux(i as f64 + 1.0)),
+            pix(y_label),
+            label_size,
+            font,
+            12,
+        )
+        .angle(-20.0)
+        .draw(&mut c, &pad);
     }
     let xtick = 0.03 * (x1 - x0) / W * H;
     for t in axis::label_ticks(n) {
         let x = x0 + t.at * (x1 - x0);
-        c.line(x, bottom - xtick * 0.5f64.powi(t.rank as i32), x, bottom, &black);
+        c.line(
+            x,
+            bottom - xtick * 0.5f64.powi(t.rank as i32),
+            x,
+            bottom,
+            &black,
+        );
     }
 
     // y axis and its title
@@ -158,36 +212,73 @@ pub fn points_with_theme(
         TitleAlign::Center => (0.5 * (top + bottom), 22),
         TitleAlign::End => (top, 32),
     };
-    Latex::new("Exp. significance", pix(title_x), pix(title_y), 0.045, font, y_align).angle(90.0).draw(&mut c, &pad);
+    Latex::new(
+        "Exp. significance",
+        pix(title_x),
+        pix(title_y),
+        0.045,
+        font,
+        y_align,
+    )
+    .angle(90.0)
+    .draw(&mut c, &pad);
 
     // each fit: its markers, then its values above them
     let mut legend = Legend::new(0.08, 0.82, 0.08 + 0.2 * k as f64, 0.91);
     legend.columns = k;
     legend.text_size = 0.035;
     for (j, s) in series.iter().enumerate() {
-        let dx = if k > 1 { (j as f64 - (k as f64 - 1.0) / 2.0) * 0.22 } else { 0.0 };
+        let dx = if k > 1 {
+            (j as f64 - (k as f64 - 1.0) / 2.0) * 0.22
+        } else {
+            0.0
+        };
         let (style, index) = STYLES[j];
         let color = if is_generic {
             theme.color(j)
         } else {
             colors::root(index).unwrap_or(Color::BLACK)
         };
-        let pts: Vec<(f64, f64)> =
-            sigs.iter().enumerate().filter_map(|(i, sig)| value(s, sig).map(|z| (i as f64 + 1.0 + dx, z))).collect();
+        let pts: Vec<(f64, f64)> = sigs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, sig)| value(s, sig).map(|z| (i as f64 + 1.0 + dx, z)))
+            .collect();
         for &(x, y) in &pts {
             marker::draw(&mut c, style, ux(x), uy(y), 1.5, color);
         }
         for &(x, y) in &pts {
-            Latex::new(&format!("{y:.2}"), pix(ux(x)), pix(uy(y + 0.05 * ymax)), 0.022, font, 21).color(color).draw(&mut c, &pad);
+            Latex::new(
+                &format!("{y:.2}"),
+                pix(ux(x)),
+                pix(uy(y + 0.05 * ymax)),
+                0.022,
+                font,
+                21,
+            )
+            .color(color)
+            .draw(&mut c, &pad);
         }
-        legend.entries.push(Entry { option: "p".into(), marker: Some((style, 1.5, color)), ..Entry::text(&s.legend) });
+        legend.entries.push(Entry {
+            option: "p".into(),
+            marker: Some((style, 1.5, color)),
+            ..Entry::text(&s.legend)
+        });
     }
     if k > 1 {
         legend.draw(&mut c, &PadRect::canvas(W, H));
     }
 
     if !exp_label.is_empty() {
-        Latex::new(exp_label, pix(LEFT * W), pix((1.0 - 0.945) * H), 0.045, font, 11).draw(&mut c, &pad);
+        Latex::new(
+            exp_label,
+            pix(LEFT * W),
+            pix((1.0 - 0.945) * H),
+            0.045,
+            font,
+            11,
+        )
+        .draw(&mut c, &pad);
     }
     Latex::new(title, pix(0.98 * W), pix((1.0 - 0.945) * H), 0.04, font, 31).draw(&mut c, &pad);
     c.crop_to_ink(6.0)?;
@@ -210,7 +301,10 @@ mod tests {
     use super::*;
 
     fn series(legend: &str, z: &[(&str, Option<f64>)]) -> Series {
-        Series { legend: legend.into(), z: z.iter().map(|(s, v)| (s.to_string(), *v)).collect() }
+        Series {
+            legend: legend.into(),
+            z: z.iter().map(|(s, v)| (s.to_string(), *v)).collect(),
+        }
     }
 
     #[test]
@@ -219,11 +313,29 @@ mod tests {
         let one = [series("", &[("a", Some(1.25)), ("b", None)])];
         let svg = points("t", &one, &signals, &HashMap::new()).unwrap().svg();
         // one point, its value, no legend; only signal a on the axis
-        assert!(svg.contains(">1.25<") && svg.contains(">a<") && !svg.contains(">b<") && !svg.contains(">c<"));
+        assert!(
+            svg.contains(">1.25<")
+                && svg.contains(">a<")
+                && !svg.contains(">b<")
+                && !svg.contains(">c<")
+        );
         let two = [one[0].clone(), series("fit 2", &[("c", Some(0.5))])];
-        let svg = points("t", &two, &signals, &HashMap::from([("c".to_string(), "C".to_string())])).unwrap().svg();
+        let svg = points(
+            "t",
+            &two,
+            &signals,
+            &HashMap::from([("c".to_string(), "C".to_string())]),
+        )
+        .unwrap()
+        .svg();
         assert!(svg.contains(">fit 2<") && svg.contains(">C<") && svg.contains(">0.50<"));
-        assert!(points("t", &[series("", &[("a", None)])], &signals, &HashMap::new()).is_err());
+        assert!(points(
+            "t",
+            &[series("", &[("a", None)])],
+            &signals,
+            &HashMap::new()
+        )
+        .is_err());
         assert!(points("t", &[], &signals, &HashMap::new()).is_err());
         // all-zero significance values must not divide by zero
         let zero = [series("", &[("a", Some(0.0))])];

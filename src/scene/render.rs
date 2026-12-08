@@ -2,14 +2,17 @@
 
 use std::fmt::Write as _;
 
-use crate::plots::cmap::{color_index_for, luminance, quantize_colors, resolve_palette_colors, RasterMode};
+use crate::plots::cmap::{
+    color_index_for, luminance, quantize_colors, resolve_palette_colors, RasterMode,
+};
 use crate::plots::theme::LabelLoc;
 use crate::plots::{
-    draw_marker_with_edge, place_unified_legend, AnnotationCoords, LegendObstacles, LegendPlacement, LineStyle, Meta,
-    TitleAlign, UnifiedLegend, UnifiedLegendEntry,
+    draw_marker_with_edge, place_unified_legend, AnnotationCoords, LegendObstacles,
+    LegendPlacement, LineStyle, Meta, TitleAlign, UnifiedLegend, UnifiedLegendEntry,
 };
 use crate::render::axis::{
-    self, draw_bracket_tiers_styled, pixel as pix, AxisOptions, Divisions, HorizontalAxis, Side, TickDir, VerticalAxis,
+    self, draw_bracket_tiers_styled, pixel as pix, AxisOptions, Divisions, HorizontalAxis, Side,
+    TickDir, VerticalAxis,
 };
 use crate::render::contour::{contour_label_placement, delaunay_to_grid, extract_contours};
 use crate::render::pad::{Frame, PadRect};
@@ -17,18 +20,26 @@ use crate::render::zaxis::{PaletteAxis, PaletteOptions};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
 use super::layout::{
-    build_categorical_x_axis, panel_label_loc, solve_layout, x2_top_reserve, PanelLayout, SolvedLayout,
+    build_categorical_x_axis, panel_label_loc, solve_layout, x2_top_reserve, PanelLayout,
+    SolvedLayout,
 };
 use super::spec::{
-    ArrowTextPos, ColorbarSpec, DataErrorMode, FigureSpec, HistDraw, HistErrorStyle, LayerKind, LayoutKind,
-    PanelGridSpec, PanelSpec, SidebarBlock, XErrSpec, YAxisRef,
+    ArrowTextPos, ColorbarSpec, DataErrorMode, FigureSpec, HistDraw, HistErrorStyle, LayerKind,
+    LayoutKind, PanelGridSpec, PanelSpec, SidebarBlock, XErrSpec, YAxisRef,
 };
 
 /// Render a complete [`FigureSpec`] into a publication-ready vector [`Canvas`].
 pub fn draw(spec: &FigureSpec) -> Result<Canvas, String> {
     let layout = solve_layout(spec);
     let mut c = Canvas::new(layout.width, layout.height, layout.pt_per_px);
-    c.rect(0.0, 0.0, layout.width, layout.height, Some(Color::WHITE), None);
+    c.rect(
+        0.0,
+        0.0,
+        layout.width,
+        layout.height,
+        Some(Color::WHITE),
+        None,
+    );
 
     // 1. Infer data ranges per panel (synchronizing shared_x in StackV).
     let ranges = infer_all_panel_ranges(spec, &layout);
@@ -45,7 +56,9 @@ pub fn draw(spec: &FigureSpec) -> Result<Canvas, String> {
 
     // 2. Render non-inset panels first, then inset panels on top.
     let mut panel_entries: Vec<Vec<UnifiedLegendEntry>> = vec![Vec::new(); spec.panels.len()];
-    let mut order: Vec<usize> = (0..spec.panels.len()).filter(|&i| spec.panels[i].inset.is_none()).collect();
+    let mut order: Vec<usize> = (0..spec.panels.len())
+        .filter(|&i| spec.panels[i].inset.is_none())
+        .collect();
     order.extend((0..spec.panels.len()).filter(|&i| spec.panels[i].inset.is_some()));
 
     for idx in order {
@@ -121,7 +134,16 @@ fn data_errors(
             ehi.map_or_else(|| vec![0.0; n], |v| v.to_vec()),
         ),
         DataErrorMode::Sqrt => {
-            let e: Vec<f64> = values.iter().map(|&v| if v.is_finite() && v > 0.0 { v.sqrt() } else { 0.0 }).collect();
+            let e: Vec<f64> = values
+                .iter()
+                .map(|&v| {
+                    if v.is_finite() && v > 0.0 {
+                        v.sqrt()
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
             (e.clone(), e)
         }
         DataErrorMode::Garwood => values.iter().map(|&v| crate::shapes::garwood(v)).unzip(),
@@ -174,7 +196,13 @@ struct Extent {
 
 impl Extent {
     fn new() -> Self {
-        Self { min: f64::INFINITY, max: f64::NEG_INFINITY, min_pos: f64::INFINITY, any: false, tight: false }
+        Self {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            min_pos: f64::INFINITY,
+            any: false,
+            tight: false,
+        }
     }
 
     fn push(&mut self, v: f64) {
@@ -209,7 +237,11 @@ fn infer_panel_raw_ranges(
 
     for layer in &panel.layers {
         match &layer.kind {
-            LayerKind::HistStack { edges, series, uncertainty } => {
+            LayerKind::HistStack {
+                edges,
+                series,
+                uncertainty,
+            } => {
                 let n = series.first().map_or(0, |s| s.values.len());
                 let e = edges.clone().unwrap_or_else(|| default_edges(n));
                 if let (Some(&lo), Some(&hi)) = (e.first(), e.last()) {
@@ -239,7 +271,14 @@ fn infer_panel_raw_ranges(
                     }
                 }
             }
-            LayerKind::Hist { edges, values, errors_lo, errors_hi, axis, .. } => {
+            LayerKind::Hist {
+                edges,
+                values,
+                errors_lo,
+                errors_hi,
+                axis,
+                ..
+            } => {
                 let n = values.len();
                 let e = edges.clone().unwrap_or_else(|| default_edges(n));
                 if let (Some(&lo), Some(&hi)) = (e.first(), e.last()) {
@@ -257,7 +296,16 @@ fn infer_panel_raw_ranges(
                     }
                 }
             }
-            LayerKind::Data { edges, x, values, errors_lo, errors_hi, error_mode, axis, .. } => {
+            LayerKind::Data {
+                edges,
+                x,
+                values,
+                errors_lo,
+                errors_hi,
+                error_mode,
+                axis,
+                ..
+            } => {
                 let n = values.len();
                 if let Some(ref e) = edges {
                     if let (Some(&lo), Some(&hi)) = (e.first(), e.last()) {
@@ -274,7 +322,12 @@ fn infer_panel_raw_ranges(
                     ex.push(n as f64);
                     ex.tight = true;
                 }
-                let (elo, ehi) = data_errors(values, errors_lo.as_deref(), errors_hi.as_deref(), *error_mode);
+                let (elo, ehi) = data_errors(
+                    values,
+                    errors_lo.as_deref(),
+                    errors_hi.as_deref(),
+                    *error_mode,
+                );
                 for i in 0..n {
                     let v = values[i];
                     if !v.is_finite() {
@@ -286,7 +339,11 @@ fn infer_panel_raw_ranges(
                             &mut ey1,
                             &mut ey2,
                             *axis,
-                            (v - elo[i]).max(if panel.y_axis.log { 0.0 } else { f64::NEG_INFINITY }),
+                            (v - elo[i]).max(if panel.y_axis.log {
+                                0.0
+                            } else {
+                                f64::NEG_INFINITY
+                            }),
                         );
                     }
                     if ehi[i].is_finite() {
@@ -302,7 +359,19 @@ fn infer_panel_raw_ranges(
                     }
                 }
             }
-            LayerKind::Band { x, y_lo, y_hi, y, x_lo, x_hi, polygons, center_x, center_y, axis, .. } => {
+            LayerKind::Band {
+                x,
+                y_lo,
+                y_hi,
+                y,
+                x_lo,
+                x_hi,
+                polygons,
+                center_x,
+                center_y,
+                axis,
+                ..
+            } => {
                 for &v in x {
                     ex.push(v);
                 }
@@ -328,7 +397,13 @@ fn infer_panel_raw_ranges(
                     push_y(&mut ey1, &mut ey2, *axis, v);
                 }
             }
-            LayerKind::Heatmap { x_edges, y_edges, values, scatter, .. } => {
+            LayerKind::Heatmap {
+                x_edges,
+                y_edges,
+                values,
+                scatter,
+                ..
+            } => {
                 has_heatmap = true;
                 if !scatter.is_empty() {
                     for &(xv, yv, _) in scatter {
@@ -354,7 +429,11 @@ fn infer_panel_raw_ranges(
                     }
                 }
             }
-            LayerKind::Contours { x_centers, y_centers, .. } => {
+            LayerKind::Contours {
+                x_centers,
+                y_centers,
+                ..
+            } => {
                 if let Some(ref xc) = x_centers {
                     for &v in xc {
                         ex.push(v);
@@ -366,7 +445,15 @@ fn infer_panel_raw_ranges(
                     }
                 }
             }
-            LayerKind::Bars { x, edges, values, baseline, horizontal, axis, .. } => {
+            LayerKind::Bars {
+                x,
+                edges,
+                values,
+                baseline,
+                horizontal,
+                axis,
+                ..
+            } => {
                 let n = values.len();
                 if *horizontal {
                     ex.push(*baseline);
@@ -410,7 +497,15 @@ fn infer_panel_raw_ranges(
                     }
                 }
             }
-            LayerKind::ErrorRows { y_positions, values, tot_lo, tot_hi, stat_lo, stat_hi, .. } => {
+            LayerKind::ErrorRows {
+                y_positions,
+                values,
+                tot_lo,
+                tot_hi,
+                stat_lo,
+                stat_hi,
+                ..
+            } => {
                 let n = values.len();
                 if let Some(ref yp) = y_positions {
                     for &v in yp {
@@ -441,7 +536,14 @@ fn infer_panel_raw_ranges(
             }
             LayerKind::VLine { x, .. } => ex.push(*x),
             LayerKind::HLine { y, axis, .. } => push_y(&mut ey1, &mut ey2, *axis, *y),
-            LayerKind::Arrow { x1, y1, x2, y2, coords, .. } if *coords == AnnotationCoords::Data => {
+            LayerKind::Arrow {
+                x1,
+                y1,
+                x2,
+                y2,
+                coords,
+                ..
+            } if *coords == AnnotationCoords::Data => {
                 ex.push(*x1);
                 ex.push(*x2);
                 ey1.push(*y1);
@@ -462,10 +564,12 @@ fn infer_panel_raw_ranges(
         loc.is_inside() || !extra.is_empty()
     };
     let has_inside_legend = !sidebar_claims_legend
-        && panel
-            .legend
-            .as_ref()
-            .is_none_or(|l| !matches!(l.placement, LegendPlacement::None | LegendPlacement::OutsideRight))
+        && panel.legend.as_ref().is_none_or(|l| {
+            !matches!(
+                l.placement,
+                LegendPlacement::None | LegendPlacement::OutsideRight
+            )
+        })
         && panel_has_legend_entries(panel);
     let wants_headroom = !has_heatmap && (has_inside_header || has_inside_legend);
     (ex, ey1, ey2, wants_headroom)
@@ -473,7 +577,11 @@ fn infer_panel_raw_ranges(
 
 fn finalize_x_range(panel: &PanelSpec, ex: &Extent, log_x: bool) -> (f64, f64) {
     if let Some(r) = panel.x_axis.range {
-        return if log_x { (r.0.max(1e-12), r.1.max(r.0.max(1e-12) * 10.0)) } else { r };
+        return if log_x {
+            (r.0.max(1e-12), r.1.max(r.0.max(1e-12) * 10.0))
+        } else {
+            r
+        };
     }
     if !panel.x_axis.categories.is_empty() {
         return (0.0, panel.x_axis.categories.len() as f64);
@@ -482,13 +590,20 @@ fn finalize_x_range(panel: &PanelSpec, ex: &Extent, log_x: bool) -> (f64, f64) {
         return if log_x { (1.0, 10.0) } else { (0.0, 1.0) };
     }
     if log_x {
-        let lo = if ex.min_pos.is_finite() { ex.min_pos } else { 1.0 };
+        let lo = if ex.min_pos.is_finite() {
+            ex.min_pos
+        } else {
+            1.0
+        };
         let hi = ex.max.max(lo * 10.0);
         if ex.tight {
             (lo, hi)
         } else {
             let span = (hi.log10() - lo.log10()).max(0.5);
-            (10f64.powf(lo.log10() - 0.04 * span), 10f64.powf(hi.log10() + 0.04 * span))
+            (
+                10f64.powf(lo.log10() - 0.04 * span),
+                10f64.powf(hi.log10() + 0.04 * span),
+            )
         }
     } else if ex.tight && ex.max > ex.min {
         (ex.min, ex.max)
@@ -507,7 +622,11 @@ fn finalize_y_range(
     wants_headroom: bool,
 ) -> (f64, f64) {
     if let Some(r) = explicit {
-        return if log_y { (r.0.max(1e-12), r.1.max(r.0.max(1e-12) * 10.0)) } else { r };
+        return if log_y {
+            (r.0.max(1e-12), r.1.max(r.0.max(1e-12) * 10.0))
+        } else {
+            r
+        };
     }
     if !categories.is_empty() {
         return (0.0, categories.len() as f64);
@@ -519,13 +638,25 @@ fn finalize_y_range(
         return (ey.min, ey.max);
     }
     if log_y {
-        let min_p = if ey.min_pos.is_finite() { ey.min_pos } else { 0.1 };
+        let min_p = if ey.min_pos.is_finite() {
+            ey.min_pos
+        } else {
+            0.1
+        };
         let max_p = ey.max.max(min_p * 10.0);
         let lo = (min_p * 0.35).min(0.5 * min_p).max(1e-12);
         let lo_nice = 10f64.powf(lo.log10().floor().min((min_p * 0.5).log10()));
-        let lo_eff = if min_p >= 0.5 && lo_nice < 0.05 { 0.1 } else { lo_nice.max(1e-12) };
+        let lo_eff = if min_p >= 0.5 && lo_nice < 0.05 {
+            0.1
+        } else {
+            lo_nice.max(1e-12)
+        };
         let dec = (max_p.log10() - lo_eff.log10()).max(1.0);
-        let top_boost = if wants_headroom { 0.38 * dec + 0.55 } else { 0.16 * dec + 0.25 };
+        let top_boost = if wants_headroom {
+            0.38 * dec + 0.55
+        } else {
+            0.16 * dec + 0.25
+        };
         let hi = 10f64.powf(max_p.log10() + top_boost.clamp(0.4, 2.2));
         (lo_eff, hi)
     } else {
@@ -554,18 +685,36 @@ fn infer_all_panel_ranges(spec: &FigureSpec, layout: &SolvedLayout) -> Vec<Panel
 
     let mut raw: Vec<(Extent, Extent, Extent, bool)> = Vec::with_capacity(spec.panels.len());
     for (idx, p) in spec.panels.iter().enumerate() {
-        raw.push(infer_panel_raw_ranges(spec, p, &layout.panels[idx], sidebar_legend_panels.contains(&idx)));
+        raw.push(infer_panel_raw_ranges(
+            spec,
+            p,
+            &layout.panels[idx],
+            sidebar_legend_panels.contains(&idx),
+        ));
     }
 
     let mut out: Vec<PanelRanges> = Vec::with_capacity(spec.panels.len());
     for (idx, p) in spec.panels.iter().enumerate() {
         let (ref ex, ref ey1, ref ey2, wants_headroom) = raw[idx];
         let x = finalize_x_range(p, ex, p.x_axis.log);
-        let y = finalize_y_range(p.y_axis.range, &p.y_axis.categories, ey1, p.y_axis.log, wants_headroom);
-        let y2 = p.y2_axis.as_ref().map(|y2s| {
-            finalize_y_range(y2s.range, &[], ey2, y2s.log, false)
+        let y = finalize_y_range(
+            p.y_axis.range,
+            &p.y_axis.categories,
+            ey1,
+            p.y_axis.log,
+            wants_headroom,
+        );
+        let y2 = p
+            .y2_axis
+            .as_ref()
+            .map(|y2s| finalize_y_range(y2s.range, &[], ey2, y2s.log, false));
+        out.push(PanelRanges {
+            x,
+            y,
+            y2,
+            log_x: p.x_axis.log,
+            log_y: p.y_axis.log,
         });
-        out.push(PanelRanges { x, y, y2, log_x: p.x_axis.log, log_y: p.y_axis.log });
     }
 
     // Synchronize shared X range across all stacked main panels when `layout.shared_x == true`.
@@ -584,12 +733,16 @@ fn infer_all_panel_ranges(spec: &FigureSpec, layout: &SolvedLayout) -> Vec<Panel
                 .iter()
                 .rev()
                 .find_map(|&i| spec.panels[i].x_axis.range);
-            let cat_len = main_ids
-                .iter()
-                .rev()
-                .find_map(|&i| (!spec.panels[i].x_axis.categories.is_empty()).then_some(spec.panels[i].x_axis.categories.len()));
+            let cat_len = main_ids.iter().rev().find_map(|&i| {
+                (!spec.panels[i].x_axis.categories.is_empty())
+                    .then_some(spec.panels[i].x_axis.categories.len())
+            });
             let shared_x = if let Some(r) = explicit {
-                if shared_log_x { (r.0.max(1e-12), r.1.max(r.0.max(1e-12) * 10.0)) } else { r }
+                if shared_log_x {
+                    (r.0.max(1e-12), r.1.max(r.0.max(1e-12) * 10.0))
+                } else {
+                    r
+                }
             } else if let Some(nc) = cat_len {
                 (0.0, nc as f64)
             } else {
@@ -623,7 +776,11 @@ fn panel_has_legend_entries(panel: &PanelSpec) -> bool {
         }
     }
     panel.layers.iter().any(|l| match &l.kind {
-        LayerKind::HistStack { series, uncertainty, .. } => {
+        LayerKind::HistStack {
+            series,
+            uncertainty,
+            ..
+        } => {
             series.iter().any(|s| !s.label.is_empty())
                 || uncertainty.as_ref().is_some_and(|u| !u.label.is_empty())
         }
@@ -641,14 +798,21 @@ fn panel_has_legend_entries(panel: &PanelSpec) -> bool {
 }
 
 fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
-    let has_stack = panel.layers.iter().any(|l| matches!(l.kind, LayerKind::HistStack { .. }));
+    let has_stack = panel
+        .layers
+        .iter()
+        .any(|l| matches!(l.kind, LayerKind::HistStack { .. }));
     let mut data_entries = Vec::new();
     let mut stack_entries = Vec::new();
     let mut other_entries = Vec::new();
 
     for layer in &panel.layers {
         match &layer.kind {
-            LayerKind::HistStack { series, uncertainty, .. } => {
+            LayerKind::HistStack {
+                series,
+                uncertainty,
+                ..
+            } => {
                 // List stacked backgrounds top-to-bottom so legend order matches visual stack order!
                 for s in series.iter().rev() {
                     if s.label.is_empty() {
@@ -667,14 +831,30 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                             e = e.with_fill(fc, u.alpha);
                         }
                         if let Some(ref h) = u.hatch {
-                            let ha = if u.fill.is_none() && u.alpha > 0.0 { u.alpha.max(0.70) } else { u.alpha };
+                            let ha = if u.fill.is_none() && u.alpha > 0.0 {
+                                u.alpha.max(0.70)
+                            } else {
+                                u.alpha
+                            };
                             e = e.with_hatch(h, u.color, ha);
                         }
                         stack_entries.push(e);
                     }
                 }
             }
-            LayerKind::Hist { label, draw, color, alpha, style, width, hatch, error_style, error_color, error_hatch, .. } => {
+            LayerKind::Hist {
+                label,
+                draw,
+                color,
+                alpha,
+                style,
+                width,
+                hatch,
+                error_style,
+                error_color,
+                error_hatch,
+                ..
+            } => {
                 if label.is_empty() {
                     continue;
                 }
@@ -704,7 +884,15 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                 }
                 other_entries.push(e);
             }
-            LayerKind::Data { label, color, marker, marker_size, marker_edge, error_mode, .. } => {
+            LayerKind::Data {
+                label,
+                color,
+                marker,
+                marker_size,
+                marker_edge,
+                error_mode,
+                ..
+            } => {
                 if label.is_empty() {
                     continue;
                 }
@@ -724,7 +912,18 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                     other_entries.push(e);
                 }
             }
-            LayerKind::Curve { label, color, width, style, marker, marker_size, marker_edge, legend_band_lines, legend_fill, .. } => {
+            LayerKind::Curve {
+                label,
+                color,
+                width,
+                style,
+                marker,
+                marker_size,
+                marker_edge,
+                legend_band_lines,
+                legend_fill,
+                ..
+            } => {
                 if label.is_empty() {
                     continue;
                 }
@@ -783,18 +982,41 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                 if let Some((bc, bw, bs)) = legend_band_lines {
                     e = e.with_band_lines(*bc, *bw, *bs);
                 }
-                if !center_x.is_empty() && !center_y.is_empty() && !center_style.is_none() && *center_width > 0.0 {
+                if !center_x.is_empty()
+                    && !center_y.is_empty()
+                    && !center_style.is_none()
+                    && *center_width > 0.0
+                {
                     let cc = center_color.or(*edge_color).unwrap_or(*color);
                     e = e.with_line(cc, (*center_width).clamp(1.2, 3.0), *center_style);
                 }
                 other_entries.push(e);
             }
-            LayerKind::Contours { legend_label, color, width, style, .. } => {
+            LayerKind::Contours {
+                legend_label,
+                color,
+                width,
+                style,
+                ..
+            } => {
                 if let Some(ref lbl) = legend_label {
-                    other_entries.push(UnifiedLegendEntry::line_entry(lbl, *color, (*width).clamp(1.2, 3.0), *style));
+                    other_entries.push(UnifiedLegendEntry::line_entry(
+                        lbl,
+                        *color,
+                        (*width).clamp(1.2, 3.0),
+                        *style,
+                    ));
                 }
             }
-            LayerKind::Bars { label, color, pos_color, alpha, hatch, edge_color, .. } => {
+            LayerKind::Bars {
+                label,
+                color,
+                pos_color,
+                alpha,
+                hatch,
+                edge_color,
+                ..
+            } => {
                 if label.is_empty() {
                     continue;
                 }
@@ -808,19 +1030,40 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
                 }
                 other_entries.push(e);
             }
-            LayerKind::ErrorRows { label, color, marker, marker_size, .. } => {
+            LayerKind::ErrorRows {
+                label,
+                color,
+                marker,
+                marker_size,
+                ..
+            } => {
                 if label.is_empty() {
                     continue;
                 }
-                let mut e = UnifiedLegendEntry::new(label)
-                    .with_line(*color, 1.8, LineStyle::Solid);
+                let mut e = UnifiedLegendEntry::new(label).with_line(*color, 1.8, LineStyle::Solid);
                 if let Some(m) = marker {
                     e = e.with_marker(*m, (*marker_size).min(1.1), *color);
                 }
                 other_entries.push(e);
             }
-            LayerKind::VSpan { label, color, alpha, hatch, edge_color, edge_style, .. }
-            | LayerKind::HSpan { label, color, alpha, hatch, edge_color, edge_style, .. } => {
+            LayerKind::VSpan {
+                label,
+                color,
+                alpha,
+                hatch,
+                edge_color,
+                edge_style,
+                ..
+            }
+            | LayerKind::HSpan {
+                label,
+                color,
+                alpha,
+                hatch,
+                edge_color,
+                edge_style,
+                ..
+            } => {
                 if label.is_empty() {
                     continue;
                 }
@@ -844,7 +1087,8 @@ fn build_auto_legend_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
     }
 
     if has_stack {
-        let mut out = Vec::with_capacity(data_entries.len() + stack_entries.len() + other_entries.len());
+        let mut out =
+            Vec::with_capacity(data_entries.len() + stack_entries.len() + other_entries.len());
         out.extend(data_entries);
         out.extend(stack_entries);
         out.extend(other_entries);
@@ -862,10 +1106,24 @@ fn default_hatch_color(fill: Color) -> Color {
     }
 }
 
-fn resolve_panel_heatmap(panel: &PanelSpec, f: &Frame, cb_spec: Option<&ColorbarSpec>) -> Result<Option<ResolvedHeatmap>, String> {
+fn resolve_panel_heatmap(
+    panel: &PanelSpec,
+    f: &Frame,
+    cb_spec: Option<&ColorbarSpec>,
+) -> Result<Option<ResolvedHeatmap>, String> {
     let cb_log_z = cb_spec.is_some_and(|c| c.log_z);
     for layer in &panel.layers {
-        if let LayerKind::Heatmap { x_edges, y_edges, values, scatter, nx, ny, delaunay_log_z, .. } = &layer.kind {
+        if let LayerKind::Heatmap {
+            x_edges,
+            y_edges,
+            values,
+            scatter,
+            nx,
+            ny,
+            delaunay_log_z,
+            ..
+        } = &layer.kind
+        {
             if !scatter.is_empty() {
                 let grid = delaunay_to_grid(
                     scatter,
@@ -1177,7 +1435,10 @@ fn draw_heatmap_layer(
     let clipped_poly = clip_polygon.is_some_and(|p| p.len() >= 3);
     if let Some(poly) = clip_polygon {
         if poly.len() >= 3 {
-            let pix_poly: Vec<(f64, f64)> = poly.iter().map(|&(x, y)| (map_x(x, f), map_y(y, f))).collect();
+            let pix_poly: Vec<(f64, f64)> = poly
+                .iter()
+                .map(|&(x, y)| (map_x(x, f), map_y(y, f)))
+                .collect();
             c.begin_clip_polygon(&pix_poly);
         }
     }
@@ -1208,8 +1469,12 @@ fn draw_heatmap_layer(
             }
             let y_bot = map_y(hm.y_edges[iy], f);
             let y_top = map_y(hm.y_edges[iy + 1], f);
-            let r0 = (((y_top - f.top) / fh) * ph as f64).floor().clamp(0.0, ph as f64) as usize;
-            let r1 = (((y_bot - f.top) / fh) * ph as f64).ceil().clamp(0.0, ph as f64) as usize;
+            let r0 = (((y_top - f.top) / fh) * ph as f64)
+                .floor()
+                .clamp(0.0, ph as f64) as usize;
+            let r1 = (((y_bot - f.top) / fh) * ph as f64)
+                .ceil()
+                .clamp(0.0, ph as f64) as usize;
             if r0 >= r1 {
                 continue;
             }
@@ -1222,8 +1487,12 @@ fn draw_heatmap_layer(
                 }
                 let x_l = map_x(hm.x_edges[ix], f);
                 let x_r = map_x(hm.x_edges[ix + 1], f);
-                let c0 = (((x_l - f.x0) / fw) * pw as f64).floor().clamp(0.0, pw as f64) as usize;
-                let c1 = (((x_r - f.x0) / fw) * pw as f64).ceil().clamp(0.0, pw as f64) as usize;
+                let c0 = (((x_l - f.x0) / fw) * pw as f64)
+                    .floor()
+                    .clamp(0.0, pw as f64) as usize;
+                let c1 = (((x_r - f.x0) / fw) * pw as f64)
+                    .ceil()
+                    .clamp(0.0, pw as f64) as usize;
                 if c0 >= c1 {
                     continue;
                 }
@@ -1313,7 +1582,9 @@ fn draw_heatmap_layer(
     if annotate && nx * ny <= 400 {
         let cell_w = (f.x1 - f.x0) / nx as f64;
         let cell_h = (f.bottom - f.top) / ny as f64;
-        let tsz = text_size.unwrap_or_else(|| ((cell_h.min(cell_w * 0.48) * 0.42) / pad.height).clamp(0.015, 0.032));
+        let tsz = text_size.unwrap_or_else(|| {
+            ((cell_h.min(cell_w * 0.48) * 0.42) / pad.height).clamp(0.015, 0.032)
+        });
         for (iy, row) in hm.values.iter().enumerate() {
             let cy = 0.5 * (map_y(hm.y_edges[iy], f) + map_y(hm.y_edges[iy + 1], f));
             for (ix, &z) in row.iter().enumerate() {
@@ -1331,9 +1602,15 @@ fn draw_heatmap_layer(
                     cb.z_levels.as_deref(),
                     cb.colors.len(),
                 );
-                let txt_col = if luminance(cb.colors[idx]) < 0.48 { Color::WHITE } else { Color::BLACK };
+                let txt_col = if luminance(cb.colors[idx]) < 0.48 {
+                    Color::WHITE
+                } else {
+                    Color::BLACK
+                };
                 let s = format_num(z, fmt);
-                Latex::new(&s, pix(cx), pix(cy), tsz, font, 22).color(txt_col).draw(c, pad);
+                Latex::new(&s, pix(cx), pix(cy), tsz, font, 22)
+                    .color(txt_col)
+                    .draw(c, pad);
             }
         }
     }
@@ -1501,7 +1778,8 @@ fn draw_multiline_box(
         heights.push(s.height().max(size * pad.height * 0.95));
     }
     let max_w = widths.iter().copied().fold(0.0f64, f64::max);
-    let total_h: f64 = heights.iter().sum::<f64>() + line_gap * (lines.len().saturating_sub(1)) as f64;
+    let total_h: f64 =
+        heights.iter().sum::<f64>() + line_gap * (lines.len().saturating_sub(1)) as f64;
     let h_align = align / 10;
     let v_align = align % 10;
     let x0 = match h_align {
@@ -1544,9 +1822,16 @@ fn draw_multiline_box(
         };
         let line_align = h_align * 10 + 2;
         if !line.trim().is_empty() {
-            Latex::new(line, pix(lx), pix(cy + 0.5 * heights[i]), size, font, line_align)
-                .color(color)
-                .draw(c, pad);
+            Latex::new(
+                line,
+                pix(lx),
+                pix(cy + 0.5 * heights[i]),
+                size,
+                font,
+                line_align,
+            )
+            .color(color)
+            .draw(c, pad);
         }
         cy += heights[i] + line_gap;
     }
@@ -1592,11 +1877,25 @@ fn render_panel(
     // Inset panel opaque background card so parent layers underneath are masked cleanly.
     if pl.is_inset {
         let card_border = Stroke::solid(Color(0.68, 0.68, 0.72), 0.9 * c.line_unit());
-        c.rect(pl.pad_rect.x, pl.pad_rect.y, pl.pad_rect.w, pl.pad_rect.h, Some(Color::WHITE), Some(&card_border));
+        c.rect(
+            pl.pad_rect.x,
+            pl.pad_rect.y,
+            pl.pad_rect.w,
+            pl.pad_rect.h,
+            Some(Color::WHITE),
+            Some(&card_border),
+        );
     }
 
     // White plot frame interior.
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
 
     // Pre-resolve heatmap & colorbar so both Heatmap and Contours layers share the same grid.
     let resolved_hm = resolve_panel_heatmap(panel, &f, panel.colorbar.as_ref())?;
@@ -1654,7 +1953,15 @@ fn render_panel(
     for &li in &layer_order {
         let layer = &panel.layers[li];
         match &layer.kind {
-            LayerKind::Heatmap { mask_zeros, clip_polygon, rasterize, annotate, fmt, text_size, .. } => {
+            LayerKind::Heatmap {
+                mask_zeros,
+                clip_polygon,
+                rasterize,
+                annotate,
+                fmt,
+                text_size,
+                ..
+            } => {
                 if let (Some(ref hm), Some(ref cb)) = (&resolved_hm, &resolved_cb) {
                     draw_heatmap_layer(
                         c,
@@ -1709,7 +2016,17 @@ fn render_panel(
                         }
                         if let Some(ref pat) = hatch {
                             let hc = default_hatch_color(*color);
-                            c.hatch_rect(px0, f.top, px1 - px0, fh, pat, hc, 1.0 * c.line_unit(), 9.0, 0.80);
+                            c.hatch_rect(
+                                px0,
+                                f.top,
+                                px1 - px0,
+                                fh,
+                                pat,
+                                hc,
+                                1.0 * c.line_unit(),
+                                9.0,
+                                0.80,
+                            );
                         }
                         if let Some(ec) = edge_color {
                             if !edge_style.is_none() {
@@ -1752,7 +2069,13 @@ fn render_panel(
                                         3.0,
                                     );
                                     let bx0 = if al == 12 { tx } else { tx - tsz.width };
-                                    obstacles.push_rect(bx0, cy - 0.5 * text_h, bx0 + tsz.width, cy + 0.5 * text_h, 0.8);
+                                    obstacles.push_rect(
+                                        bx0,
+                                        cy - 0.5 * text_h,
+                                        bx0 + tsz.width,
+                                        cy + 0.5 * text_h,
+                                        0.8,
+                                    );
                                 } else {
                                     let rad = text_angle.to_radians();
                                     let (ca, sa) = (rad.cos().abs(), rad.sin().abs());
@@ -1780,11 +2103,19 @@ fn render_panel(
                                         None,
                                         3.0,
                                     );
-                                    obstacles.push_rect(cx - hx - 3.0, cy - hy - 3.0, cx + hx + 3.0, cy + hy + 3.0, 0.8);
+                                    obstacles.push_rect(
+                                        cx - hx - 3.0,
+                                        cy - hy - 3.0,
+                                        cx + hx + 3.0,
+                                        cy + hy + 3.0,
+                                        0.8,
+                                    );
                                 }
                             } else {
                                 let cx = 0.5 * (px0 + px1);
-                                let mut ltx = Latex::new(txt, pix(cx), pix(cy), *text_size, font, 22).color(*text_color);
+                                let mut ltx =
+                                    Latex::new(txt, pix(cx), pix(cy), *text_size, font, 22)
+                                        .color(*text_color);
                                 if text_angle.abs() > 1e-6 {
                                     ltx = ltx.angle(*text_angle);
                                 }
@@ -1795,7 +2126,17 @@ fn render_panel(
                     }
                 }
             }
-            LayerKind::HSpan { y0, y1, color, alpha, hatch, edge_color, edge_style, axis, .. } => {
+            LayerKind::HSpan {
+                y0,
+                y1,
+                color,
+                alpha,
+                hatch,
+                edge_color,
+                edge_style,
+                axis,
+                ..
+            } => {
                 let af = frame_for(*axis);
                 let (ya, yb) = (y0.min(*y1), y0.max(*y1));
                 if !(af.logy && yb <= 0.0) {
@@ -1807,7 +2148,17 @@ fn render_panel(
                         }
                         if let Some(ref pat) = hatch {
                             let hc = default_hatch_color(*color);
-                            c.hatch_rect(af.x0, py_top, fw, py_bot - py_top, pat, hc, 1.0 * c.line_unit(), 9.0, 0.80);
+                            c.hatch_rect(
+                                af.x0,
+                                py_top,
+                                fw,
+                                py_bot - py_top,
+                                pat,
+                                hc,
+                                1.0 * c.line_unit(),
+                                9.0,
+                                0.80,
+                            );
                         }
                         if let Some(ec) = edge_color {
                             if !edge_style.is_none() {
@@ -1858,64 +2209,94 @@ fn render_panel(
                 if !x.is_empty() && x.len() == y_lo.len() && x.len() == y_hi.len() {
                     let mut seg_top = Vec::new();
                     let mut seg_bot = Vec::new();
-                    let flush_seg = |st: &mut Vec<(f64, f64)>,
-                                     sb: &mut Vec<(f64, f64)>,
-                                     rings: &mut Vec<Vec<(f64, f64)>>,
-                                     edges: &mut Vec<Vec<(f64, f64)>>| {
-                        if st.len() >= 2 {
-                            edges.push(st.clone());
-                            edges.push(sb.clone());
-                            let mut ring = Vec::with_capacity(st.len() + sb.len());
-                            ring.extend_from_slice(st);
-                            ring.extend(sb.iter().rev().copied());
-                            rings.push(ring);
-                        }
-                        st.clear();
-                        sb.clear();
-                    };
+                    let flush_seg =
+                        |st: &mut Vec<(f64, f64)>,
+                         sb: &mut Vec<(f64, f64)>,
+                         rings: &mut Vec<Vec<(f64, f64)>>,
+                         edges: &mut Vec<Vec<(f64, f64)>>| {
+                            if st.len() >= 2 {
+                                edges.push(st.clone());
+                                edges.push(sb.clone());
+                                let mut ring = Vec::with_capacity(st.len() + sb.len());
+                                ring.extend_from_slice(st);
+                                ring.extend(sb.iter().rev().copied());
+                                rings.push(ring);
+                            }
+                            st.clear();
+                            sb.clear();
+                        };
                     for i in 0..x.len() {
                         let (xv, lo, hi) = (x[i], y_lo[i], y_hi[i]);
-                        if xv.is_finite() && lo.is_finite() && hi.is_finite() && (!af.logx || xv > 0.0) {
+                        if xv.is_finite()
+                            && lo.is_finite()
+                            && hi.is_finite()
+                            && (!af.logx || xv > 0.0)
+                        {
                             let px = map_x(xv, af);
                             seg_top.push((px, map_y(hi, af)));
                             seg_bot.push((px, map_y(lo, af)));
                         } else {
-                            flush_seg(&mut seg_top, &mut seg_bot, &mut pix_rings, &mut edge_polylines);
+                            flush_seg(
+                                &mut seg_top,
+                                &mut seg_bot,
+                                &mut pix_rings,
+                                &mut edge_polylines,
+                            );
                         }
                     }
-                    flush_seg(&mut seg_top, &mut seg_bot, &mut pix_rings, &mut edge_polylines);
+                    flush_seg(
+                        &mut seg_top,
+                        &mut seg_bot,
+                        &mut pix_rings,
+                        &mut edge_polylines,
+                    );
                 }
 
                 // Horizontal band (y, x_lo, x_hi)
                 if !y.is_empty() && y.len() == x_lo.len() && y.len() == x_hi.len() {
                     let mut seg_hi = Vec::new();
                     let mut seg_lo = Vec::new();
-                    let flush_seg = |sh: &mut Vec<(f64, f64)>,
-                                     sl: &mut Vec<(f64, f64)>,
-                                     rings: &mut Vec<Vec<(f64, f64)>>,
-                                     edges: &mut Vec<Vec<(f64, f64)>>| {
-                        if sh.len() >= 2 {
-                            edges.push(sh.clone());
-                            edges.push(sl.clone());
-                            let mut ring = Vec::with_capacity(sh.len() + sl.len());
-                            ring.extend_from_slice(sh);
-                            ring.extend(sl.iter().rev().copied());
-                            rings.push(ring);
-                        }
-                        sh.clear();
-                        sl.clear();
-                    };
+                    let flush_seg =
+                        |sh: &mut Vec<(f64, f64)>,
+                         sl: &mut Vec<(f64, f64)>,
+                         rings: &mut Vec<Vec<(f64, f64)>>,
+                         edges: &mut Vec<Vec<(f64, f64)>>| {
+                            if sh.len() >= 2 {
+                                edges.push(sh.clone());
+                                edges.push(sl.clone());
+                                let mut ring = Vec::with_capacity(sh.len() + sl.len());
+                                ring.extend_from_slice(sh);
+                                ring.extend(sl.iter().rev().copied());
+                                rings.push(ring);
+                            }
+                            sh.clear();
+                            sl.clear();
+                        };
                     for i in 0..y.len() {
                         let (yv, lo, hi) = (y[i], x_lo[i], x_hi[i]);
-                        if yv.is_finite() && lo.is_finite() && hi.is_finite() && (!af.logy || yv > 0.0) {
+                        if yv.is_finite()
+                            && lo.is_finite()
+                            && hi.is_finite()
+                            && (!af.logy || yv > 0.0)
+                        {
                             let py = map_y(yv, af);
                             seg_hi.push((map_x(hi, af), py));
                             seg_lo.push((map_x(lo, af), py));
                         } else {
-                            flush_seg(&mut seg_hi, &mut seg_lo, &mut pix_rings, &mut edge_polylines);
+                            flush_seg(
+                                &mut seg_hi,
+                                &mut seg_lo,
+                                &mut pix_rings,
+                                &mut edge_polylines,
+                            );
                         }
                     }
-                    flush_seg(&mut seg_hi, &mut seg_lo, &mut pix_rings, &mut edge_polylines);
+                    flush_seg(
+                        &mut seg_hi,
+                        &mut seg_lo,
+                        &mut pix_rings,
+                        &mut edge_polylines,
+                    );
                 }
 
                 // Explicit multi-ring polygons
@@ -1966,8 +2347,12 @@ fn render_panel(
                         }
                     }
                     for ring in &pix_rings {
-                        let (mut bx0, mut by0, mut bx1, mut by1) =
-                            (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                        let (mut bx0, mut by0, mut bx1, mut by1) = (
+                            f64::INFINITY,
+                            f64::INFINITY,
+                            f64::NEG_INFINITY,
+                            f64::NEG_INFINITY,
+                        );
                         for &(px, py) in ring {
                             bx0 = bx0.min(px);
                             by0 = by0.min(py);
@@ -1988,7 +2373,12 @@ fn render_panel(
                     let pts: Vec<(f64, f64)> = center_x
                         .iter()
                         .zip(center_y)
-                        .filter(|(&xv, &yv)| xv.is_finite() && yv.is_finite() && (!af.logx || xv > 0.0) && (!af.logy || yv > 0.0))
+                        .filter(|(&xv, &yv)| {
+                            xv.is_finite()
+                                && yv.is_finite()
+                                && (!af.logx || xv > 0.0)
+                                && (!af.logy || yv > 0.0)
+                        })
                         .map(|(&xv, &yv)| (map_x(xv, af), map_y(yv, af)))
                         .collect();
                     if pts.len() >= 2 {
@@ -1997,7 +2387,11 @@ fn render_panel(
                     }
                 }
             }
-            LayerKind::HistStack { edges, series, uncertainty } => {
+            LayerKind::HistStack {
+                edges,
+                series,
+                uncertainty,
+            } => {
                 let n = series.first().map_or(0, |s| s.values.len());
                 if n > 0 {
                     let e = edges.clone().unwrap_or_else(|| default_edges(n));
@@ -2027,8 +2421,19 @@ fn render_panel(
                                 c.root_box(x0, py_top, x1, py_bot, s.color, s.alpha);
                             }
                             if let Some(ref pat) = s.hatch {
-                                let hc = s.line_color.unwrap_or_else(|| default_hatch_color(s.color));
-                                c.hatch_rect(x0, py_top, x1 - x0, py_bot - py_top, pat, hc, 0.9 * c.line_unit(), 8.0, 0.80);
+                                let hc =
+                                    s.line_color.unwrap_or_else(|| default_hatch_color(s.color));
+                                c.hatch_rect(
+                                    x0,
+                                    py_top,
+                                    x1 - x0,
+                                    py_bot - py_top,
+                                    pat,
+                                    hc,
+                                    0.9 * c.line_unit(),
+                                    8.0,
+                                    0.80,
+                                );
                             }
                             obstacles.push_rect(x0, py_top, x1, py_bot, 0.9);
                         }
@@ -2138,7 +2543,14 @@ fn render_panel(
                                     c.fill_alpha(&poly, *color, *alpha);
                                 }
                                 if let Some(ref pat) = hatch {
-                                    c.hatch_polygon(&poly, pat, *color, 1.0 * c.line_unit(), 8.5, 0.80);
+                                    c.hatch_polygon(
+                                        &poly,
+                                        pat,
+                                        *color,
+                                        1.0 * c.line_unit(),
+                                        8.5,
+                                        0.80,
+                                    );
                                 }
                             }
                         }
@@ -2158,7 +2570,17 @@ fn render_panel(
                                     c.root_box(bx0, yt, bx1, yb, *color, *alpha);
                                 }
                                 if let Some(ref pat) = hatch {
-                                    c.hatch_rect(bx0, yt, bx1 - bx0, yb - yt, pat, *color, 1.0 * c.line_unit(), 8.5, 0.80);
+                                    c.hatch_rect(
+                                        bx0,
+                                        yt,
+                                        bx1 - bx0,
+                                        yb - yt,
+                                        pat,
+                                        *color,
+                                        1.0 * c.line_unit(),
+                                        8.5,
+                                        0.80,
+                                    );
                                 }
                                 obstacles.push_rect(bx0, yt, bx1, yb, 0.8);
                             }
@@ -2188,7 +2610,17 @@ fn render_panel(
                                         if *error_style == HistErrorStyle::Band {
                                             c.root_box(x0, py_t, x1, py_b, ec, 0.25);
                                         } else {
-                                            c.hatch_rect(x0, py_t, x1 - x0, py_b - py_t, error_hatch, ec, 1.0 * c.line_unit(), 8.0, 0.80);
+                                            c.hatch_rect(
+                                                x0,
+                                                py_t,
+                                                x1 - x0,
+                                                py_b - py_t,
+                                                error_hatch,
+                                                ec,
+                                                1.0 * c.line_unit(),
+                                                8.0,
+                                                0.80,
+                                            );
                                         }
                                     }
                                 }
@@ -2199,8 +2631,10 @@ fn render_panel(
                                             continue;
                                         }
                                         let xm = 0.5 * (map_x(e[i], af) + map_x(e[i + 1], af));
-                                        let py_t = map_y((values[i] + eh[i].max(0.0)).max(y_floor), af);
-                                        let py_b = map_y((values[i] - el[i].max(0.0)).max(y_floor), af);
+                                        let py_t =
+                                            map_y((values[i] + eh[i].max(0.0)).max(y_floor), af);
+                                        let py_b =
+                                            map_y((values[i] - el[i].max(0.0)).max(y_floor), af);
                                         c.line(xm, py_b, xm, py_t, &pen);
                                     }
                                 }
@@ -2210,7 +2644,10 @@ fn render_panel(
                     }
 
                     // Step outline
-                    if matches!(draw, HistDraw::Step | HistDraw::StepFilled) && !style.is_none() && *width > 0.0 {
+                    if matches!(draw, HistDraw::Step | HistDraw::StepFilled)
+                        && !style.is_none()
+                        && *width > 0.0
+                    {
                         let pen = style.stroke(c, *color, *width);
                         let mut pts = Vec::with_capacity(2 * n + 2);
                         let mut prev_pos = false;
@@ -2268,7 +2705,8 @@ fn render_panel(
             } => {
                 let af = frame_for(*axis);
                 let n = values.len();
-                let (centers, hw_lo, hw_hi) = resolve_data_centers_and_widths(n, edges.as_deref(), x.as_deref());
+                let (centers, hw_lo, hw_hi) =
+                    resolve_data_centers_and_widths(n, edges.as_deref(), x.as_deref());
                 let stroke = edge_color.map(|ec| Stroke::solid(ec, 1.0 * c.line_unit()));
                 for i in 0..n {
                     let v = values[i];
@@ -2292,7 +2730,17 @@ fn render_panel(
                                 c.root_box(rx0, ry0, rx1, ry1, col, *alpha);
                             }
                             if let Some(ref pat) = hatch {
-                                c.hatch_rect(rx0, ry0, rx1 - rx0, ry1 - ry0, pat, col, 1.0 * c.line_unit(), 8.0, 0.80);
+                                c.hatch_rect(
+                                    rx0,
+                                    ry0,
+                                    rx1 - rx0,
+                                    ry1 - ry0,
+                                    pat,
+                                    col,
+                                    1.0 * c.line_unit(),
+                                    8.0,
+                                    0.80,
+                                );
                             }
                             if let Some(ref st) = stroke {
                                 c.rect(rx0, ry0, rx1 - rx0, ry1 - ry0, None, Some(st));
@@ -2311,7 +2759,17 @@ fn render_panel(
                                 c.root_box(rx0, ry0, rx1, ry1, col, *alpha);
                             }
                             if let Some(ref pat) = hatch {
-                                c.hatch_rect(rx0, ry0, rx1 - rx0, ry1 - ry0, pat, col, 1.0 * c.line_unit(), 8.0, 0.80);
+                                c.hatch_rect(
+                                    rx0,
+                                    ry0,
+                                    rx1 - rx0,
+                                    ry1 - ry0,
+                                    pat,
+                                    col,
+                                    1.0 * c.line_unit(),
+                                    8.0,
+                                    0.80,
+                                );
                             }
                             if let Some(ref st) = stroke {
                                 c.rect(rx0, ry0, rx1 - rx0, ry1 - ry0, None, Some(st));
@@ -2335,12 +2793,18 @@ fn render_panel(
                 style,
                 ..
             } => {
-                let grid_src = if let (Some(xc), Some(yc), Some(vals)) = (x_centers.as_ref(), y_centers.as_ref(), values.as_ref()) {
+                let grid_src = if let (Some(xc), Some(yc), Some(vals)) =
+                    (x_centers.as_ref(), y_centers.as_ref(), values.as_ref())
+                {
                     Some((xc.as_slice(), yc.as_slice(), vals.as_slice()))
                 } else if *from_heatmap {
-                    resolved_hm
-                        .as_ref()
-                        .map(|hm| (hm.x_centers.as_slice(), hm.y_centers.as_slice(), hm.values.as_slice()))
+                    resolved_hm.as_ref().map(|hm| {
+                        (
+                            hm.x_centers.as_slice(),
+                            hm.y_centers.as_slice(),
+                            hm.values.as_slice(),
+                        )
+                    })
                 } else {
                     None
                 };
@@ -2370,7 +2834,12 @@ fn render_panel(
                             let pts: Vec<(f64, f64)> = poly
                                 .points
                                 .iter()
-                                .filter(|&&(xv, yv)| xv.is_finite() && yv.is_finite() && (!f.logx || xv > 0.0) && (!f.logy || yv > 0.0))
+                                .filter(|&&(xv, yv)| {
+                                    xv.is_finite()
+                                        && yv.is_finite()
+                                        && (!f.logx || xv > 0.0)
+                                        && (!f.logy || yv > 0.0)
+                                })
                                 .map(|&(xv, yv)| (map_x(xv, &f), map_y(yv, &f)))
                                 .collect();
                             if pts.len() >= 2 {
@@ -2378,9 +2847,11 @@ fn render_panel(
                                 obstacles.push_polyline(pts, 0.9);
                             }
                             if *labels {
-                                if let Some((lx, ly, ang)) =
-                                    contour_label_placement(poly, (f.xmin, f.xmax), (f.ymin, f.ymax))
-                                {
+                                if let Some((lx, ly, ang)) = contour_label_placement(
+                                    poly,
+                                    (f.xmin, f.xmax),
+                                    (f.ymin, f.ymax),
+                                ) {
                                     let raw_px = map_x(lx, &f);
                                     let raw_py = map_y(ly, &f);
                                     let txt = format_num(lvl, label_fmt);
@@ -2396,8 +2867,16 @@ fn render_panel(
                                     let x_hi = f.x1 - 0.5 * eff_pw - 4.0;
                                     let y_lo = f.top + 0.5 * eff_ph + 4.0;
                                     let y_hi = f.bottom - 0.5 * eff_ph - 4.0;
-                                    let px = if x_lo <= x_hi { raw_px.clamp(x_lo, x_hi) } else { 0.5 * (f.x0 + f.x1) };
-                                    let py = if y_lo <= y_hi { raw_py.clamp(y_lo, y_hi) } else { 0.5 * (f.top + f.bottom) };
+                                    let px = if x_lo <= x_hi {
+                                        raw_px.clamp(x_lo, x_hi)
+                                    } else {
+                                        0.5 * (f.x0 + f.x1)
+                                    };
+                                    let py = if y_lo <= y_hi {
+                                        raw_py.clamp(y_lo, y_hi)
+                                    } else {
+                                        0.5 * (f.top + f.bottom)
+                                    };
                                     // Draw a contrast-aware rotated pill behind inline contour labels for readability.
                                     let (pill_col, pill_alpha) = if luminance(*color) > 0.65 {
                                         (Color(0.10, 0.12, 0.16), 0.78)
@@ -2416,7 +2895,8 @@ fn render_panel(
                                         None,
                                     );
                                     c.end_group();
-                                    let mut ltx = Latex::new(&txt, pix(px), pix(py), lsz, font, 22).color(*color);
+                                    let mut ltx = Latex::new(&txt, pix(px), pix(py), lsz, font, 22)
+                                        .color(*color);
                                     if ang.abs() > 1e-6 {
                                         ltx = ltx.angle(ang);
                                     }
@@ -2427,7 +2907,15 @@ fn render_panel(
                     }
                 }
             }
-            LayerKind::VLine { x, color, style, width, label, label_y, label_angle } => {
+            LayerKind::VLine {
+                x,
+                color,
+                style,
+                width,
+                label,
+                label_y,
+                label_angle,
+            } => {
                 if !(f.logx && *x <= 0.0) && x.is_finite() {
                     let u = f.ux(*x);
                     if u >= f.ux_min() && u <= f.ux_max() {
@@ -2440,8 +2928,13 @@ fn render_panel(
                             let ly_frac = label_y.unwrap_or(0.95).clamp(0.05, 0.98);
                             let py = f.bottom - ly_frac * fh;
                             let right_side = px <= f.x0 + 0.5 * fw + 1.0;
-                            let (lx, align) = if right_side { (px + 7.0, 13) } else { (px - 7.0, 33) };
-                            let mut ltx = Latex::new(label, pix(lx), pix(py), 0.027, font, align).color(*color);
+                            let (lx, align) = if right_side {
+                                (px + 7.0, 13)
+                            } else {
+                                (px - 7.0, 33)
+                            };
+                            let mut ltx = Latex::new(label, pix(lx), pix(py), 0.027, font, align)
+                                .color(*color);
                             if label_angle.abs() > 1e-6 {
                                 ltx = ltx.angle(*label_angle);
                             }
@@ -2453,7 +2946,15 @@ fn render_panel(
                     }
                 }
             }
-            LayerKind::HLine { y, color, style, width, label, label_x, axis } => {
+            LayerKind::HLine {
+                y,
+                color,
+                style,
+                width,
+                label,
+                label_x,
+                axis,
+            } => {
                 let af = frame_for(*axis);
                 if !(af.logy && *y <= 0.0) && y.is_finite() {
                     let v = af.uy(*y);
@@ -2466,7 +2967,13 @@ fn render_panel(
                         if !label.is_empty() {
                             let lx_frac = label_x.unwrap_or(0.98).clamp(0.02, 0.99);
                             let px = af.x0 + lx_frac * fw;
-                            let align = if lx_frac > 0.65 { 31 } else if lx_frac < 0.35 { 11 } else { 21 };
+                            let align = if lx_frac > 0.65 {
+                                31
+                            } else if lx_frac < 0.35 {
+                                11
+                            } else {
+                                21
+                            };
                             Latex::new(label, pix(px), pix(py - 5.0), 0.027, font, align)
                                 .color(*color)
                                 .draw(c, &pad);
@@ -2495,33 +3002,59 @@ fn render_panel(
                 for seg in segments {
                     let mut sub = Vec::new();
                     let mut sub_data = Vec::new();
-                    let mut flush = |pts: &mut Vec<(f64, f64)>, dpts: &mut Vec<(f64, f64, f64, f64)>| {
-                        if !style.is_none() && *width > 0.0 && pts.len() >= 2 {
-                            if let Some(ga) = glow_alpha {
-                                let gw = glow_width.unwrap_or((*width * 2.6).max(*width + 3.0));
-                                let halo = Stroke::solid(*color, gw * c.line_unit()).round().with_alpha(*ga);
-                                c.polyline_styled(pts, halo);
+                    let mut flush =
+                        |pts: &mut Vec<(f64, f64)>, dpts: &mut Vec<(f64, f64, f64, f64)>| {
+                            if !style.is_none() && *width > 0.0 && pts.len() >= 2 {
+                                if let Some(ga) = glow_alpha {
+                                    let gw = glow_width.unwrap_or((*width * 2.6).max(*width + 3.0));
+                                    let halo = Stroke::solid(*color, gw * c.line_unit())
+                                        .round()
+                                        .with_alpha(*ga);
+                                    c.polyline_styled(pts, halo);
+                                }
+                                let base = style.stroke(c, *color, *width);
+                                let st = if *round {
+                                    base.round().with_alpha(*alpha)
+                                } else {
+                                    base.with_alpha(*alpha)
+                                };
+                                c.polyline_styled(pts, st);
+                                obstacles.push_polyline(pts.clone(), 1.0);
                             }
-                            let base = style.stroke(c, *color, *width);
-                            let st = if *round { base.round().with_alpha(*alpha) } else { base.with_alpha(*alpha) };
-                            c.polyline_styled(pts, st);
-                            obstacles.push_polyline(pts.clone(), 1.0);
-                        }
-                        if let Some(m) = marker {
-                            for &(xd, yd, px, py) in dpts.iter() {
-                                obstacles.push_point(px, py, 1.0);
-                                if cm {
-                                    draw_marker_with_edge(c, *m, px, py, *marker_size, *color, *marker_edge);
-                                } else if af.contains(af.ux(xd), af.uy(yd)) {
-                                    unclipped_markers.push((*m, px, py, *marker_size, *color, *marker_edge));
+                            if let Some(m) = marker {
+                                for &(xd, yd, px, py) in dpts.iter() {
+                                    obstacles.push_point(px, py, 1.0);
+                                    if cm {
+                                        draw_marker_with_edge(
+                                            c,
+                                            *m,
+                                            px,
+                                            py,
+                                            *marker_size,
+                                            *color,
+                                            *marker_edge,
+                                        );
+                                    } else if af.contains(af.ux(xd), af.uy(yd)) {
+                                        unclipped_markers.push((
+                                            *m,
+                                            px,
+                                            py,
+                                            *marker_size,
+                                            *color,
+                                            *marker_edge,
+                                        ));
+                                    }
                                 }
                             }
-                        }
-                        pts.clear();
-                        dpts.clear();
-                    };
+                            pts.clear();
+                            dpts.clear();
+                        };
                     for &(xv, yv) in seg {
-                        if xv.is_finite() && yv.is_finite() && (!af.logx || xv > 0.0) && (!af.logy || yv > 0.0) {
+                        if xv.is_finite()
+                            && yv.is_finite()
+                            && (!af.logx || xv > 0.0)
+                            && (!af.logy || yv > 0.0)
+                        {
                             let (px, py) = (map_x(xv, af), map_y(yv, af));
                             sub.push((px, py));
                             sub_data.push((xv, yv, px, py));
@@ -2532,7 +3065,18 @@ fn render_panel(
                     flush(&mut sub, &mut sub_data);
                 }
             }
-            LayerKind::ErrorRows { y_positions, values, stat_lo, stat_hi, tot_lo, tot_hi, color, marker, marker_size, .. } => {
+            LayerKind::ErrorRows {
+                y_positions,
+                values,
+                stat_lo,
+                stat_hi,
+                tot_lo,
+                tot_hi,
+                color,
+                marker,
+                marker_size,
+                ..
+            } => {
                 let outer_pen = Stroke::solid(*color, 1.9 * c.line_unit());
                 let inner_pen = Stroke::solid(*color, 4.2 * c.line_unit());
                 let cap = 5.0;
@@ -2541,7 +3085,10 @@ fn render_panel(
                     && panel.y_axis.range.is_none()
                     && y_positions.as_ref().is_some_and(|yp| {
                         yp.len() == values.len()
-                            && yp.iter().enumerate().all(|(k, &v)| (v - k as f64).abs() < 1e-9)
+                            && yp
+                                .iter()
+                                .enumerate()
+                                .all(|(k, &v)| (v - k as f64).abs() < 1e-9)
                     });
                 for (i, &val) in values.iter().enumerate() {
                     if !val.is_finite() {
@@ -2577,7 +3124,13 @@ fn render_panel(
                         stat_hi.as_ref().and_then(|a| a.get(i).copied()),
                     ) {
                         if sl > 0.0 || sh > 0.0 {
-                            c.line(map_x(val - sl.max(0.0), &f), py, map_x(val + sh.max(0.0), &f), py, &inner_pen);
+                            c.line(
+                                map_x(val - sl.max(0.0), &f),
+                                py,
+                                map_x(val + sh.max(0.0), &f),
+                                py,
+                                &inner_pen,
+                            );
                         }
                     }
                     if let Some(m) = marker {
@@ -2608,8 +3161,14 @@ fn render_panel(
             } => {
                 let af = frame_for(*axis);
                 let n = values.len();
-                let (xs, hw_lo, hw_hi) = resolve_data_centers_and_widths(n, edges.as_deref(), x.as_deref());
-                let (elo, ehi) = data_errors(values, errors_lo.as_deref(), errors_hi.as_deref(), *error_mode);
+                let (xs, hw_lo, hw_hi) =
+                    resolve_data_centers_and_widths(n, edges.as_deref(), x.as_deref());
+                let (elo, ehi) = data_errors(
+                    values,
+                    errors_lo.as_deref(),
+                    errors_hi.as_deref(),
+                    *error_mode,
+                );
                 let bar_pen = Stroke::solid(*color, 1.6 * c.line_unit());
                 let cm = clip_markers.unwrap_or(true);
                 let arrow_col = if *color == Color::BLACK {
@@ -2648,8 +3207,11 @@ fn render_panel(
                     // Off-scale point above top or below bottom.
                     if yv > af.ymax {
                         if yv - dl < af.ymax {
-                            let py_bot = map_y((yv - dl).max(if af.logy { af.ymin } else { f64::NEG_INFINITY }), af)
-                                .min(af.bottom);
+                            let py_bot = map_y(
+                                (yv - dl).max(if af.logy { af.ymin } else { f64::NEG_INFINITY }),
+                                af,
+                            )
+                            .min(af.bottom);
                             c.line(px, af.top, px, py_bot, &bar_pen);
                         }
                         if *offscale_arrows {
@@ -2678,8 +3240,15 @@ fn render_panel(
                             let bx0 = (px - 6.0).max(af.x0);
                             let bx1 = (px + 6.0).min(af.x1);
                             let by_t = map_y(yv + sh.max(0.0), af).max(af.top);
-                            let by_b = map_y((yv - sl.max(0.0)).max(if af.logy { af.ymin * 0.5 } else { f64::NEG_INFINITY }), af)
-                                .min(af.bottom);
+                            let by_b = map_y(
+                                (yv - sl.max(0.0)).max(if af.logy {
+                                    af.ymin * 0.5
+                                } else {
+                                    f64::NEG_INFINITY
+                                }),
+                                af,
+                            )
+                            .min(af.bottom);
                             c.root_box(bx0, by_t, bx1, by_b, *color, 0.20);
                         }
                     }
@@ -2703,7 +3272,11 @@ fn render_panel(
                     }
                     // Vertical error bar
                     if dl > 0.0 || dh > 0.0 {
-                        let lo_v = if af.logy { (yv - dl).max(af.ymin * 0.5) } else { yv - dl };
+                        let lo_v = if af.logy {
+                            (yv - dl).max(af.ymin * 0.5)
+                        } else {
+                            yv - dl
+                        };
                         let hi_v = yv + dh;
                         let py_bot = map_y(lo_v, af).min(af.bottom);
                         let py_top = map_y(hi_v, af).max(af.top);
@@ -2715,9 +3288,24 @@ fn render_panel(
                         if !(yv == 0.0 && dl == 0.0 && dh == 0.0 && !*draw_zero_bars) {
                             obstacles.push_point(px, py, 1.0);
                             if cm {
-                                draw_marker_with_edge(c, *m, px, py, *marker_size, *color, *marker_edge);
+                                draw_marker_with_edge(
+                                    c,
+                                    *m,
+                                    px,
+                                    py,
+                                    *marker_size,
+                                    *color,
+                                    *marker_edge,
+                                );
                             } else {
-                                unclipped_markers.push((*m, px, py, *marker_size, *color, *marker_edge));
+                                unclipped_markers.push((
+                                    *m,
+                                    px,
+                                    py,
+                                    *marker_size,
+                                    *color,
+                                    *marker_edge,
+                                ));
                             }
                         }
                     }
@@ -2775,41 +3363,58 @@ fn render_panel(
                                 } else {
                                     23
                                 };
-                                let off_x = if dx > 8.0 { -5.0 } else if dx < -8.0 { 5.0 } else { 0.0 };
+                                let off_x = if dx > 8.0 {
+                                    -5.0
+                                } else if dx < -8.0 {
+                                    5.0
+                                } else {
+                                    0.0
+                                };
                                 let off_y = if dx.abs() <= 8.0 {
-                                    if dy > 0.0 { -5.0 } else { 5.0 }
+                                    if dy > 0.0 {
+                                        -5.0
+                                    } else {
+                                        5.0
+                                    }
                                 } else {
                                     0.0
                                 };
                                 (px1 + off_x, py1 + off_y, al)
                             }
                             ArrowTextPos::End => {
-                                let al = if dx > 8.0 { 12 } else if dx < -8.0 { 32 } else { 22 };
-                                (px2 + if dx > 8.0 { 6.0 } else if dx < -8.0 { -6.0 } else { 0.0 }, py2, al)
+                                let al = if dx > 8.0 {
+                                    12
+                                } else if dx < -8.0 {
+                                    32
+                                } else {
+                                    22
+                                };
+                                (
+                                    px2 + if dx > 8.0 {
+                                        6.0
+                                    } else if dx < -8.0 {
+                                        -6.0
+                                    } else {
+                                        0.0
+                                    },
+                                    py2,
+                                    al,
+                                )
                             }
                             ArrowTextPos::Mid => (0.5 * (px1 + px2), 0.5 * (py1 + py2) - 8.0, 21),
                         };
                         let bg_opt = draw_box.then_some((*box_bg, 0.94));
                         let border_opt = if *draw_box { *box_border } else { None };
                         let (eff_tx, eff_ty) = if *draw_box {
-                            clamp_multiline_box_anchor(txt, tx, ty, *text_size, font, align, &pad, &f)
+                            clamp_multiline_box_anchor(
+                                txt, tx, ty, *text_size, font, align, &pad, &f,
+                            )
                         } else {
                             (tx, ty)
                         };
                         draw_multiline_box(
-                            c,
-                            &pad,
-                            txt,
-                            eff_tx,
-                            eff_ty,
-                            *text_size,
-                            font,
-                            align,
-                            *color,
-                            0.0,
-                            bg_opt,
-                            border_opt,
-                            4.0,
+                            c, &pad, txt, eff_tx, eff_ty, *text_size, font, align, *color, 0.0,
+                            bg_opt, border_opt, 4.0,
                         );
                     }
                 }
@@ -2936,21 +3541,38 @@ fn render_panel(
                 TickDir::Out => 9.0,
                 TickDir::Both => 4.5,
             };
-            // Exact pixel offset so colorbar title never drifts on wide 1200px grids or crowds wide discrete ticks!
-            let discrete_max_w = cb
-                .z_levels
-                .as_deref()
-                .filter(|zl| zl.len() >= 2)
-                .map(|zl| {
-                    zl.iter()
-                        .map(|&v| {
-                            let s = axis::format_g(v, 5);
-                            Latex::new(&s, 0.0, 0.0, label_sz, font, 12).size(&pad).width
-                        })
-                        .fold(0.0f64, f64::max)
-                })
-                .unwrap_or(0.0);
-            let desired_dx = (discrete_max_w + 24.0).max(54.0) + tick_clear;
+            // Exact pixel offset so colorbar title never drifts on wide 1200px grids or crowds wide/negative ticks!
+            let max_tick_w = if let Some(zl) = cb.z_levels.as_deref().filter(|zl| zl.len() >= 2) {
+                zl.iter()
+                    .map(|&v| {
+                        let s = axis::format_g(v, 5);
+                        Latex::new(&s, 0.0, 0.0, label_sz, font, 12)
+                            .size(&pad)
+                            .width
+                    })
+                    .fold(0.0f64, f64::max)
+            } else {
+                let divs = if cb.log_z {
+                    axis::log(
+                        cb.zmin.max(1e-30),
+                        cb.zmax.max(cb.zmin.max(1e-30) * 10.0),
+                        10,
+                        (f.bottom - f.top) / c.height().max(1.0),
+                    )
+                } else {
+                    axis::linear(cb.zmin, cb.zmax, 510)
+                };
+                divs.labels
+                    .iter()
+                    .map(|l| {
+                        Latex::new(&l.text, 0.0, 0.0, label_sz, font, 12)
+                            .size(&pad)
+                            .width
+                    })
+                    .fold(0.0f64, f64::max)
+            };
+            let max_dx = (c.width() - cx2 - 14.0).max(54.0);
+            let desired_dx = ((max_tick_w + 26.0).max(54.0) + tick_clear).min(max_dx);
             let title_offset = desired_dx / (1.6 * title_sz * c.width().max(1.0));
             let pal = PaletteAxis {
                 x1: cx1,
@@ -2971,7 +3593,9 @@ fn render_panel(
                 title_size: title_sz,
                 title_offset,
             };
-            let popts = PaletteOptions::new().reversed(cb.reversed).tick_dir(cb.tick_dir);
+            let popts = PaletteOptions::new()
+                .reversed(cb.reversed)
+                .tick_dir(cb.tick_dir);
             if let Some(ref zl) = cb.z_levels {
                 if zl.len() >= 2 {
                     pal.draw_discrete_levels(c, &pad, zl, popts);
@@ -2999,14 +3623,19 @@ fn render_panel(
         let x2_shift = if !panel_meta.theme.label_loc.is_inside()
             || matches!(panel_meta.theme.label_loc, LabelLoc::Split)
             || (panel_meta.theme.experiment == crate::plots::Experiment::Cms
-                && matches!(panel_meta.theme.label_loc, LabelLoc::InsideTopLeft | LabelLoc::InsideTopLeftStacked))
-        {
+                && matches!(
+                    panel_meta.theme.label_loc,
+                    LabelLoc::InsideTopLeft | LabelLoc::InsideTopLeftStacked
+                )) {
             x2_top_reserve(panel, pad, font)
         } else {
             0.0
         };
         let header_frame = if x2_shift > 0.0 && !panel_meta.theme.label_loc.is_inside() {
-            Frame { top: f.top - x2_shift, ..f }
+            Frame {
+                top: f.top - x2_shift,
+                ..f
+            }
         } else {
             f
         };
@@ -3046,7 +3675,9 @@ fn render_panel(
             let bg = lspec.bg.unwrap_or(Color::WHITE);
             let alpha = lspec.alpha.unwrap_or(if frame { 0.96 } else { 0.0 });
             let border = lspec.border.unwrap_or(Color(0.78, 0.78, 0.78));
-            let fsz = lspec.size.unwrap_or(if pl.is_inset { 0.028 } else { 0.029 });
+            let fsz = lspec
+                .size
+                .unwrap_or(if pl.is_inset { 0.028 } else { 0.029 });
             let mut leg = UnifiedLegend::new(final_entries)
                 .ncol(lspec.ncol)
                 .font_size(fsz)
@@ -3064,7 +3695,13 @@ fn render_panel(
             // Avoid colliding with measured inside-frame experiment headers (e.g. ATLAS + 139 fb^{-1})
             // by tightening column/swatch gaps and smoothly scaling font_size (down to 0.72x).
             let h_size = if pl.is_inset { 0.036 } else { 0.042 };
-            let header_box = crate::plots::compute_header_box_measured(&f, &pad, &panel_meta, header_bot, h_size);
+            let header_box = crate::plots::compute_header_box_measured(
+                &f,
+                &pad,
+                &panel_meta,
+                header_bot,
+                h_size,
+            );
             let mut eff_inset = 14.0f64;
             let max_w_budget: Option<f64> = match (lspec.placement, header_box) {
                 (LegendPlacement::TopRight | LegendPlacement::Auto, Some((_, _, hx1, _)))
@@ -3125,21 +3762,49 @@ fn render_panel(
             // dividers never strike across legend entries.
             if !frame && lspec.alpha.is_none() && alpha == 0.0 && !has_heatmap {
                 let (lw, lh) = leg.measure(pad);
-                let has_inside_left = header_box.is_some() && !panel_meta.theme.label_loc.is_inside_right();
-                let has_inside_right = header_box.is_some() && panel_meta.theme.label_loc.is_inside_right();
-                let top_left_y = if has_inside_left { header_bot + 6.0 } else { f.top + 16.0 };
-                let top_right_y = if has_inside_right { header_bot + 6.0 } else { f.top + 16.0 };
+                let has_inside_left =
+                    header_box.is_some() && !panel_meta.theme.label_loc.is_inside_right();
+                let has_inside_right =
+                    header_box.is_some() && panel_meta.theme.label_loc.is_inside_right();
+                let top_left_y = if has_inside_left {
+                    header_bot + 6.0
+                } else {
+                    f.top + 16.0
+                };
+                let top_right_y = if has_inside_right {
+                    header_bot + 6.0
+                } else {
+                    f.top + 16.0
+                };
                 let bot_y = (f.bottom - eff_inset - lh).max(f.top + 16.0);
                 let center_x = 0.5 * (f.x0 + f.x1) - 0.5 * lw;
                 let est_rect = match lspec.placement {
                     LegendPlacement::TopRight | LegendPlacement::Auto | LegendPlacement::None => {
-                        Some((f.x1 - eff_inset - lw, top_right_y, f.x1 - eff_inset, top_right_y + lh))
+                        Some((
+                            f.x1 - eff_inset - lw,
+                            top_right_y,
+                            f.x1 - eff_inset,
+                            top_right_y + lh,
+                        ))
                     }
-                    LegendPlacement::TopLeft => Some((f.x0 + eff_inset, top_left_y, f.x0 + eff_inset + lw, top_left_y + lh)),
-                    LegendPlacement::BottomRight => Some((f.x1 - eff_inset - lw, bot_y, f.x1 - eff_inset, bot_y + lh)),
-                    LegendPlacement::BottomLeft => Some((f.x0 + eff_inset, bot_y, f.x0 + eff_inset + lw, bot_y + lh)),
-                    LegendPlacement::TopCenter => Some((center_x, f.top + 16.0, center_x + lw, f.top + 16.0 + lh)),
-                    LegendPlacement::BottomCenter => Some((center_x, bot_y, center_x + lw, bot_y + lh)),
+                    LegendPlacement::TopLeft => Some((
+                        f.x0 + eff_inset,
+                        top_left_y,
+                        f.x0 + eff_inset + lw,
+                        top_left_y + lh,
+                    )),
+                    LegendPlacement::BottomRight => {
+                        Some((f.x1 - eff_inset - lw, bot_y, f.x1 - eff_inset, bot_y + lh))
+                    }
+                    LegendPlacement::BottomLeft => {
+                        Some((f.x0 + eff_inset, bot_y, f.x0 + eff_inset + lw, bot_y + lh))
+                    }
+                    LegendPlacement::TopCenter => {
+                        Some((center_x, f.top + 16.0, center_x + lw, f.top + 16.0 + lh))
+                    }
+                    LegendPlacement::BottomCenter => {
+                        Some((center_x, bot_y, center_x + lw, bot_y + lh))
+                    }
                     LegendPlacement::Anchor(fx, fy) => {
                         let ax = f.x0 + fx * fw;
                         let ay = f.bottom - fy * fh;
@@ -3149,15 +3814,23 @@ fn render_panel(
                 };
                 if let Some((lx0, ly0, lx1, ly1)) = est_rect {
                     let divider_crosses = panel.layers.iter().any(|l| match &l.kind {
-                        LayerKind::VLine { x, style, width, .. }
-                            if !style.is_none() && *width > 0.0 && x.is_finite() && (!f.logx || *x > 0.0) =>
+                        LayerKind::VLine {
+                            x, style, width, ..
+                        } if !style.is_none()
+                            && *width > 0.0
+                            && x.is_finite()
+                            && (!f.logx || *x > 0.0) =>
                         {
                             let px = map_x(*x, &f);
                             px >= lx0 - 2.0 && px <= lx1 + 2.0
                         }
-                        LayerKind::HLine { y, style, width, axis, .. }
-                            if !style.is_none() && *width > 0.0 && y.is_finite() =>
-                        {
+                        LayerKind::HLine {
+                            y,
+                            style,
+                            width,
+                            axis,
+                            ..
+                        } if !style.is_none() && *width > 0.0 && y.is_finite() => {
                             let af = frame_for(*axis);
                             if af.logy && *y <= 0.0 {
                                 false
@@ -3225,7 +3898,9 @@ fn draw_annotation_layer(
                 Some((map_x(x, f), map_y(y, f)))
             }
         }
-        AnnotationCoords::Axes => Some((f.x0 + x * (f.x1 - f.x0), f.bottom - y * (f.bottom - f.top))),
+        AnnotationCoords::Axes => {
+            Some((f.x0 + x * (f.x1 - f.x0), f.bottom - y * (f.bottom - f.top)))
+        }
         AnnotationCoords::Ndc => Some((pad_rect.x(x), pad_rect.y(y))),
     };
     let Some((px, py)) = pos else { return };
@@ -3238,9 +3913,19 @@ fn draw_annotation_layer(
         let span_x = (f.xmax - f.xmin).abs().max(1e-9);
         let span_y = (f.ymax - f.ymin).abs().max(1e-9);
         let eps = 1e-3;
-        let step_x = if f.logx { x0.abs().max(f.xmin.max(1e-9)) * eps } else { span_x * eps };
-        let step_y = if f.logy { y0.abs().max(f.ymin.max(1e-9)) * eps } else { span_y * eps };
-        let scale = (step_x / dx.abs().max(1e-12)).min(step_y / dy.abs().max(1e-12)).min(1.0);
+        let step_x = if f.logx {
+            x0.abs().max(f.xmin.max(1e-9)) * eps
+        } else {
+            span_x * eps
+        };
+        let step_y = if f.logy {
+            y0.abs().max(f.ymin.max(1e-9)) * eps
+        } else {
+            span_y * eps
+        };
+        let scale = (step_x / dx.abs().max(1e-12))
+            .min(step_y / dy.abs().max(1e-12))
+            .min(1.0);
         let (x1, y1) = (x0 + dx * scale, y0 + dy * scale);
         if (!f.logx || (x0 > 0.0 && x1 > 0.0)) && (!f.logy || (y0 > 0.0 && y1 > 0.0)) {
             let dpx = f.px(f.ux(x1)) - f.px(f.ux(x0));
@@ -3258,10 +3943,38 @@ fn draw_annotation_layer(
     };
 
     let bg_opt = bg.map(|bc| (bc, bg_alpha));
-    draw_multiline_box(c, pad, text, px, py, size, font, align, color, resolved_angle, bg_opt, border, rx);
+    draw_multiline_box(
+        c,
+        pad,
+        text,
+        px,
+        py,
+        size,
+        font,
+        align,
+        color,
+        resolved_angle,
+        bg_opt,
+        border,
+        rx,
+    );
     // Register obstacle approximate footprint for auto-legend avoidance.
-    let sz = Latex::new(text.lines().next().unwrap_or(text), 0.0, 0.0, size, font, align).size(pad);
-    obstacles.push_rect(px - 0.5 * sz.width, py - 0.5 * sz.height(), px + 0.5 * sz.width, py + 0.5 * sz.height(), 1.2);
+    let sz = Latex::new(
+        text.lines().next().unwrap_or(text),
+        0.0,
+        0.0,
+        size,
+        font,
+        align,
+    )
+    .size(pad);
+    obstacles.push_rect(
+        px - 0.5 * sz.width,
+        py - 0.5 * sz.height(),
+        px + 0.5 * sz.width,
+        py + 0.5 * sz.height(),
+        1.2,
+    );
 }
 
 fn build_panel_meta(spec: &FigureSpec, panel: &PanelSpec) -> Meta {
@@ -3334,7 +4047,10 @@ fn draw_panel_axes(
 
     // Scale tick & label sizing consistently against the panel typography `pad` (not thin ratio pad height).
     let ref_dim = pad.height;
-    let label_size = panel.x_axis.label_size.unwrap_or(if pl.is_inset { 0.034 } else { 0.036 });
+    let label_size = panel
+        .x_axis
+        .label_size
+        .unwrap_or(if pl.is_inset { 0.034 } else { 0.036 });
     let y_label_size = panel.y_axis.label_size.unwrap_or(if pl.is_inset {
         0.034
     } else if fh < 145.0 {
@@ -3417,7 +4133,8 @@ fn draw_panel_axes(
             };
             let has_sup = xdiv.labels.iter().any(|l| l.text.contains('^'));
             let sup_extra = if has_sup { 0.18 * label_size } else { 0.0 };
-            x_bottom_ink = f.bottom + out_clear + (0.010 + sup_extra + 0.95 * label_size) * ref_dim + 4.0;
+            x_bottom_ink =
+                f.bottom + out_clear + (0.010 + sup_extra + 0.95 * label_size) * ref_dim + 4.0;
         }
 
         // Top inward ticks when no secondary x2_axis
@@ -3449,7 +4166,14 @@ fn draw_panel_axes(
             TitleAlign::Center => (0.5 * (f.x0 + f.x1), 22),
             TitleAlign::End => (f.x1, 32),
         };
-        let mut ltx = Latex::new(&panel.x_axis.title, pix(tx), pix(ty), title_size, font, align);
+        let mut ltx = Latex::new(
+            &panel.x_axis.title,
+            pix(tx),
+            pix(ty),
+            title_size,
+            font,
+            align,
+        );
         if let Some(col) = panel.x_axis.color {
             ltx = ltx.color(col);
         }
@@ -3464,7 +4188,9 @@ fn draw_panel_axes(
         } else {
             axis::linear(x2_lo, x2_hi, x_ndiv)
         };
-        let x2_opts = AxisOptions::new().tick_dir(x2.tick_dir).with_color(x2.color);
+        let x2_opts = AxisOptions::new()
+            .tick_dir(x2.tick_dir)
+            .with_color(x2.color);
         HorizontalAxis {
             y: f.top,
             left: f.x0,
@@ -3489,7 +4215,14 @@ fn draw_panel_axes(
                 TickDir::Both => 0.5 * tick_px,
             };
             let ty = f.top - out_clear - 0.008 * ref_dim - label_size * ref_dim - 10.0;
-            let mut ltx = Latex::new(&x2.title, pix(0.5 * (f.x0 + f.x1)), pix(ty), title_size * 0.92, font, 21);
+            let mut ltx = Latex::new(
+                &x2.title,
+                pix(0.5 * (f.x0 + f.x1)),
+                pix(ty),
+                title_size * 0.92,
+                font,
+                21,
+            );
             if let Some(col) = x2.color {
                 ltx = ltx.color(col);
             }
@@ -3508,7 +4241,11 @@ fn draw_panel_axes(
             .y_axis
             .categories
             .iter()
-            .map(|s| Latex::new(s, 0.0, 0.0, y_label_size, font, 32).size(pad).width)
+            .map(|s| {
+                Latex::new(s, 0.0, 0.0, y_label_size, font, 32)
+                    .size(pad)
+                    .width
+            })
             .fold(0.0f64, f64::max);
         let eff_sz = if max_w > max_avail && max_w > 0.0 {
             (y_label_size * (max_avail / max_w)).max(0.015)
@@ -3529,10 +4266,17 @@ fn draw_panel_axes(
         }
         if !panel.y_axis.title.is_empty() {
             let tx = (pl.pad_rect.x + 16.0).min(f.x0 - max_w.min(max_avail) - 22.0);
-            Latex::new(&panel.y_axis.title, pix(tx), pix(0.5 * (f.top + f.bottom)), title_size, font, 22)
-                .angle(90.0)
-                .color(col)
-                .draw(c, pad);
+            Latex::new(
+                &panel.y_axis.title,
+                pix(tx),
+                pix(0.5 * (f.top + f.bottom)),
+                title_size,
+                font,
+                22,
+            )
+            .angle(90.0)
+            .color(col)
+            .draw(c, pad);
         }
     } else {
         let y_opts = AxisOptions::new()
@@ -3583,7 +4327,10 @@ fn draw_panel_axes(
                 && panel.title.is_none()
                 && panel.x2_axis.is_none();
             let stamp_above = (pl.show_header
-                && matches!(panel_label_loc(spec, panel), LabelLoc::AboveLeft | LabelLoc::Split))
+                && matches!(
+                    panel_label_loc(spec, panel),
+                    LabelLoc::AboveLeft | LabelLoc::Split
+                ))
                 || fig_hdr_hugs_top;
             if stamp_above {
                 let y = (f.top - 12.0).max(exp_size * pad.height + 2.0);
@@ -3596,7 +4343,11 @@ fn draw_panel_axes(
 
         // Y-axis title (guaranteed clearance past y-tick labels via VerticalAxis::draw_title_with_options!).
         if !panel.y_axis.title.is_empty() {
-            let y_title_sz = if fh < 150.0 { title_size * 0.86 } else { title_size };
+            let y_title_sz = if fh < 150.0 {
+                title_size * 0.86
+            } else {
+                title_size
+            };
             va.draw_title_with_options(c, pad, &panel.y_axis.title, y_title_sz, 0.0, y_opts);
         }
     }
@@ -3608,7 +4359,9 @@ fn draw_panel_axes(
         } else {
             axis::linear(fy2.ymin, fy2.ymax, y_ndiv)
         };
-        let y2_opts = AxisOptions::new().tick_dir(y2.tick_dir).with_color(y2.color);
+        let y2_opts = AxisOptions::new()
+            .tick_dir(y2.tick_dir)
+            .with_color(y2.color);
         let va2 = VerticalAxis {
             x: f.x1,
             bottom: f.bottom,
@@ -3643,8 +4396,14 @@ fn wrap_text_lines(text: &str, max_w: f64, size: f64, font: u16, pad: &Pad) -> V
         }
         let mut cur = String::new();
         for word in para.split_whitespace() {
-            let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-            if !cur.is_empty() && Latex::new(&cand, 0.0, 0.0, size, font, 12).size(pad).width > max_w {
+            let cand = if cur.is_empty() {
+                word.to_string()
+            } else {
+                format!("{cur} {word}")
+            };
+            if !cur.is_empty()
+                && Latex::new(&cand, 0.0, 0.0, size, font, 12).size(pad).width > max_w
+            {
                 out.push(cur);
                 cur = word.to_string();
             } else {
@@ -3672,7 +4431,17 @@ fn render_sidebar(
 
     for block in &sb.blocks {
         match block {
-            SidebarBlock::Legend { title, panel, ncol, frame, bg, alpha, border, size, entries } => {
+            SidebarBlock::Legend {
+                title,
+                panel,
+                ncol,
+                frame,
+                bg,
+                alpha,
+                border,
+                size,
+                entries,
+            } => {
                 let ents = entries
                     .clone()
                     .or_else(|| panel_entries.get(*panel).cloned())
@@ -3697,7 +4466,16 @@ fn render_sidebar(
                     size.unwrap_or(0.025),
                 ) + block_gap;
             }
-            SidebarBlock::StyleKey { title, entries, ncol, frame, bg, alpha, border, size } => {
+            SidebarBlock::StyleKey {
+                title,
+                entries,
+                ncol,
+                frame,
+                bg,
+                alpha,
+                border,
+                size,
+            } => {
                 if entries.is_empty() && title.is_none() {
                     continue;
                 }
@@ -3718,14 +4496,27 @@ fn render_sidebar(
                     size.unwrap_or(0.024),
                 ) + block_gap;
             }
-            SidebarBlock::Note { text, title, bg, alpha, border, rx, size, color } => {
+            SidebarBlock::Note {
+                text,
+                title,
+                bg,
+                alpha,
+                border,
+                rx,
+                size,
+                color,
+            } => {
                 let pad_x = 11.0;
                 let pad_y = 9.0;
                 let inner_w = (sr.w - 2.0 * pad_x).max(60.0);
                 let lines = wrap_text_lines(text, inner_w, *size, font, &pad);
                 let line_gap = (*size * pad.height * 0.30).max(4.0);
                 let title_h = title.as_ref().map_or(0.0, |t| {
-                    Latex::new(t, 0.0, 0.0, *size * 1.08, font, 12).size(&pad).height().max(15.0) + 6.0
+                    Latex::new(t, 0.0, 0.0, *size * 1.08, font, 12)
+                        .size(&pad)
+                        .height()
+                        .max(15.0)
+                        + 6.0
                 });
                 let line_heights: Vec<f64> = lines
                     .iter()
@@ -3740,26 +4531,52 @@ fn render_sidebar(
                         }
                     })
                     .collect();
-                let body_h: f64 =
-                    line_heights.iter().sum::<f64>() + line_gap * (line_heights.len().saturating_sub(1)) as f64;
+                let body_h: f64 = line_heights.iter().sum::<f64>()
+                    + line_gap * (line_heights.len().saturating_sub(1)) as f64;
                 let box_h = 2.0 * pad_y + title_h + body_h;
                 let stroke = border.map(|bc| Stroke::solid(bc, 1.0 * c.line_unit()));
-                c.rounded_rect(sr.x, cur_y, sr.w, box_h, *rx, Some(*bg), *alpha, stroke.as_ref());
+                c.rounded_rect(
+                    sr.x,
+                    cur_y,
+                    sr.w,
+                    box_h,
+                    *rx,
+                    Some(*bg),
+                    *alpha,
+                    stroke.as_ref(),
+                );
 
                 let mut ty = cur_y + pad_y;
                 if let Some(ref t) = title {
                     let tf = if font == 42 { 62 } else { font };
-                    let h = Latex::new(t, 0.0, 0.0, *size * 1.08, tf, 12).size(&pad).height().max(15.0);
-                    Latex::new(t, pix(sr.x + pad_x), pix(ty + 0.5 * h), *size * 1.08, tf, 12)
-                        .color(*color)
-                        .draw(c, &pad);
+                    let h = Latex::new(t, 0.0, 0.0, *size * 1.08, tf, 12)
+                        .size(&pad)
+                        .height()
+                        .max(15.0);
+                    Latex::new(
+                        t,
+                        pix(sr.x + pad_x),
+                        pix(ty + 0.5 * h),
+                        *size * 1.08,
+                        tf,
+                        12,
+                    )
+                    .color(*color)
+                    .draw(c, &pad);
                     ty += h + 6.0;
                 }
                 for (i, line) in lines.iter().enumerate() {
                     if !line.trim().is_empty() {
-                        Latex::new(line, pix(sr.x + pad_x), pix(ty + 0.5 * line_heights[i]), *size, font, 12)
-                            .color(*color)
-                            .draw(c, &pad);
+                        Latex::new(
+                            line,
+                            pix(sr.x + pad_x),
+                            pix(ty + 0.5 * line_heights[i]),
+                            *size,
+                            font,
+                            12,
+                        )
+                        .color(*color)
+                        .draw(c, &pad);
                     }
                     ty += line_heights[i] + line_gap;
                 }
@@ -3826,7 +4643,11 @@ fn render_figure_chrome(c: &mut Canvas, spec: &FigureSpec, layout: &SolvedLayout
     let pad = layout.fig_pad;
 
     if let (Some(ref sup), Some((cx, top_y))) = (&spec.suptitle, layout.suptitle_pos) {
-        let sup_font = if font == 42 && !sup.contains("#bf") && !sup.contains("#it") { 62 } else { font };
+        let sup_font = if font == 42 && !sup.contains("#bf") && !sup.contains("#it") {
+            62
+        } else {
+            font
+        };
         Latex::new(sup, pix(cx), pix(top_y), 0.042, sup_font, 23).draw(c, &pad);
     }
 
@@ -3889,17 +4710,37 @@ mod tests {
         .unwrap();
         let canvas = draw(&spec).unwrap();
         let svg = canvas.svg();
-        for lbl in [">0.5</text>", ">0.75</text>", ">1</text>", ">1.5</text>", ">2</text>", ">10</text>"] {
-            assert!(svg.contains(lbl), "missing discrete colorbar boundary label {lbl}");
+        for lbl in [
+            ">0.5</text>",
+            ">0.75</text>",
+            ">1</text>",
+            ">1.5</text>",
+            ">2</text>",
+            ">10</text>",
+        ] {
+            assert!(
+                svg.contains(lbl),
+                "missing discrete colorbar boundary label {lbl}"
+            );
         }
         // Reversed: 0.5 sits above 10 (smaller y)
         let y_of = |needle: &str| -> f64 {
             let ln = svg.lines().find(|l| l.contains(needle)).unwrap();
-            ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap()
+            ln.split("y=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
         };
         assert!(y_of(">0.5</text>") < y_of(">10</text>"));
         // Band edge_color must appear as fill_edge stroke on the legend swatch
-        assert!(svg.contains("stroke=\"#ff9900\""), "expected orange fill_edge on band legend swatch");
+        assert!(
+            svg.contains("stroke=\"#ff9900\""),
+            "expected orange fill_edge on band legend swatch"
+        );
     }
 
     #[test]
@@ -3932,15 +4773,30 @@ mod tests {
         let strip_x1 = f.x0 + ((103.5 - 80.0) / (1050.0 - 80.0)) * (f.x1 - f.x0);
         let svg = draw(&spec).unwrap().svg();
         // Translucent white pill drawn for narrow vspan label
-        assert!(svg.contains("fill-opacity=\"0.7800\""), "expected white pill bg_alpha=0.78 for narrow vspan");
+        assert!(
+            svg.contains("fill-opacity=\"0.7800\""),
+            "expected white pill bg_alpha=0.78 for narrow vspan"
+        );
         // Rotated group for LEP2 sits to the right of strip_x1 + 4.0
         let grp = svg
             .lines()
             .find(|l| l.contains("rotate(-90.0000 "))
             .expect("expected 90-deg rotated LEP2 label");
-        let parts: Vec<&str> = grp.split("rotate(-90.0000 ").nth(1).unwrap().split(')').next().unwrap().split_whitespace().collect();
+        let parts: Vec<&str> = grp
+            .split("rotate(-90.0000 ")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect();
         let cx: f64 = parts[0].parse().unwrap();
-        assert!(cx > strip_x1 + 4.0, "narrow vspan label center ({cx:.1}) must sit right of strip x1+4 ({:.1})", strip_x1 + 4.0);
+        assert!(
+            cx > strip_x1 + 4.0,
+            "narrow vspan label center ({cx:.1}) must sit right of strip x1+4 ({:.1})",
+            strip_x1 + 4.0
+        );
     }
 
     #[test]
@@ -3986,20 +4842,37 @@ mod tests {
         )
         .unwrap();
         let lay = solve_layout(&spec);
-        assert!(lay.panels[1].seam_above, "lower shared-x pad must have seam_above=true");
+        assert!(
+            lay.panels[1].seam_above,
+            "lower shared-x pad must have seam_above=true"
+        );
         let svg = draw(&spec).unwrap().svg();
         // Divider-masked frameless legend emits white backing rect with opacity 0.92
-        assert!(svg.contains("fill-opacity=\"0.9200\""), "expected white frameless backing over crossing vline");
+        assert!(
+            svg.contains("fill-opacity=\"0.9200\""),
+            "expected white frameless backing over crossing vline"
+        );
         // Lower pad y_range [-2, 2] drops top-most colliding seam label "2" while keeping "-2", "-1", "0", "1"
         let lower_top = lay.panels[1].frame.top;
         let seam_two = svg.lines().any(|l| {
             if !l.contains(">2</text>") {
                 return false;
             }
-            let y: f64 = l.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+            let y: f64 = l
+                .split("y=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
             (y - lower_top).abs() < 12.0
         });
-        assert!(!seam_two, "lower shared-x pad should drop top-seam y-tick label '2' near y={lower_top:.1}");
+        assert!(
+            !seam_two,
+            "lower shared-x pad should drop top-seam y-tick label '2' near y={lower_top:.1}"
+        );
     }
 
     #[test]
@@ -4040,8 +4913,24 @@ mod tests {
             .lines()
             .find(|l| l.contains("rx=\"3.0000\""))
             .expect("expected contour label pill rect");
-        let y: f64 = pill_line.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        let h: f64 = pill_line.split("height=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        let y: f64 = pill_line
+            .split("y=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let h: f64 = pill_line
+            .split("height=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
         assert!(
             y + h <= f.bottom - 2.0,
             "contour pill bottom ({:.1}) must stay clamped inside frame.bottom ({:.1})",
@@ -4070,7 +4959,10 @@ mod tests {
                     if h == "/" && *hc == Color::hex("#B5BCC4").unwrap()
             )
         });
-        assert!(has_light_wedge, "expected lighter '/' hatch with #B5BCC4 on forbidden_wedge");
+        assert!(
+            has_light_wedge,
+            "expected lighter '/' hatch with #B5BCC4 on forbidden_wedge"
+        );
         let has_white_pill = fig.panels[0].layers.iter().any(|l| {
             matches!(
                 &l.kind,
@@ -4078,9 +4970,15 @@ mod tests {
                     if *bg == Color::WHITE && (*bg_alpha - 0.80).abs() < 1e-6
             )
         });
-        assert!(has_white_pill, "expected white translucent pill bg_alpha=0.80 on forbidden_wedge label");
+        assert!(
+            has_white_pill,
+            "expected white translucent pill bg_alpha=0.80 on forbidden_wedge label"
+        );
         // And rendering produces a rotated pill rect in SVG
         let svg = draw(&fig).unwrap().svg();
-        assert!(svg.contains("fill-opacity=\"0.8000\""), "expected rendered rotated white pill in SVG");
+        assert!(
+            svg.contains("fill-opacity=\"0.8000\""),
+            "expected rendered rotated white pill in SVG"
+        );
     }
 }

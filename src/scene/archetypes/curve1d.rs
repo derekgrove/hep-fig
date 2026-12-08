@@ -11,9 +11,9 @@ use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 
 use super::{
-    build_legend_value, copy_figure_meta, copy_if_present, f64_slice_to_json, parse_f64_vec, parse_opt_f64_vec,
-    parse_range, parse_root_object, push_annotations, push_arrows, push_hlines, push_hspans, push_vlines, push_vspans,
-    resolve_sym_or_asym,
+    build_legend_value, copy_figure_meta, copy_if_present, f64_slice_to_json, parse_f64_vec,
+    parse_opt_f64_vec, parse_range, parse_root_object, push_annotations, push_arrows, push_hlines,
+    push_hspans, push_vlines, push_vspans, resolve_sym_or_asym,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema curve1d`.
@@ -114,11 +114,15 @@ pub struct Curve1dSpec {
 
 impl Curve1dSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        Ok(Self { figure: compile_json(text)? })
+        Ok(Self {
+            figure: compile_json(text)?,
+        })
     }
 
     pub fn from_value(v: &Value) -> Result<Self, String> {
-        Ok(Self { figure: compile_value(v)? })
+        Ok(Self {
+            figure: compile_value(v)?,
+        })
     }
 }
 
@@ -161,11 +165,20 @@ struct CurveRecord {
     is_y2: bool,
 }
 
-const DEFAULT_POINT_MARKERS: [&str; 6] = ["circle", "open_circle", "square", "triangle", "triangle_down", "diamond"];
+const DEFAULT_POINT_MARKERS: [&str; 6] = [
+    "circle",
+    "open_circle",
+    "square",
+    "triangle",
+    "triangle_down",
+    "diamond",
+];
 
 /// Compile a `curve1d` [`serde_json::Value`] into a [`FigureSpec`].
 pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
-    let obj = v.as_object().ok_or_else(|| "curve1d spec must be a JSON object".to_string())?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "curve1d spec must be a JSON object".to_string())?;
 
     let mut top_layers: Vec<Value> = Vec::new();
     let mut point_records: Vec<PointRecord> = Vec::new();
@@ -204,16 +217,22 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             let mut layer = c_obj.clone();
             layer.insert("kind".into(), json!("curve"));
             layer.entry("zorder").or_insert_with(|| json!(8.0));
-            let is_y2 = c_obj
-                .get("axis")
-                .and_then(Value::as_str)
-                .is_some_and(|a| matches!(a.trim().to_ascii_lowercase().as_str(), "y2" | "right" | "secondary"));
+            let is_y2 = c_obj.get("axis").and_then(Value::as_str).is_some_and(|a| {
+                matches!(
+                    a.trim().to_ascii_lowercase().as_str(),
+                    "y2" | "right" | "secondary"
+                )
+            });
             if let (Some(xv), Some(yv)) = (
                 parse_opt_f64_vec(c_obj.get("x"), &format!("curves[{ci}].x"))?,
                 parse_opt_f64_vec(c_obj.get("y"), &format!("curves[{ci}].y"))?,
             ) {
                 if xv.len() != yv.len() {
-                    return Err(format!("curves[{ci}]: x length ({}) != y length ({})", xv.len(), yv.len()));
+                    return Err(format!(
+                        "curves[{ci}]: x length ({}) != y length ({})",
+                        xv.len(),
+                        yv.len()
+                    ));
                 }
                 curve_records.push(CurveRecord {
                     x: xv,
@@ -222,7 +241,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     style: c_obj.get("style").cloned(),
                     width: c_obj.get("width").cloned(),
                     marker: c_obj.get("marker").cloned(),
-                    label: c_obj.get("label").and_then(Value::as_str).unwrap_or("").to_string(),
+                    label: c_obj
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                     is_y2,
                 });
             }
@@ -248,7 +271,9 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 .and_then(|m| m.get("total"))
                 .or_else(|| p_obj.get("total"));
 
-            let (values, err_lo, err_hi, error_mode_str) = if let (Some(pv_a), Some(tv_a)) = (passed_v, total_v) {
+            let (values, err_lo, err_hi, error_mode_str) = if let (Some(pv_a), Some(tv_a)) =
+                (passed_v, total_v)
+            {
                 let passed = parse_f64_vec(pv_a, &format!("points[{pi}].passed"))?;
                 let total = parse_f64_vec(tv_a, &format!("points[{pi}].total"))?;
                 if passed.len() != total.len() {
@@ -272,12 +297,35 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 let raw_vals = p_obj
                     .get("values")
                     .or_else(|| p_obj.get("y"))
-                    .ok_or_else(|| format!("points[{pi}] missing \"values\" (or \"y\" / \"clopper_pearson\")"))?;
+                    .ok_or_else(|| {
+                        format!("points[{pi}] missing \"values\" (or \"y\" / \"clopper_pearson\")")
+                    })?;
                 let vals = parse_f64_vec(raw_vals, &format!("points[{pi}].values"))?;
                 let n = vals.len();
-                let explicit = resolve_sym_or_asym(pv, n, "errors", "errors_lo", "errors_hi", &format!("points[{pi}]"))?
-                    .or(resolve_sym_or_asym(pv, n, "stat", "stat_lo", "stat_hi", &format!("points[{pi}]"))?)
-                    .or(resolve_sym_or_asym(pv, n, "err", "err_lo", "err_hi", &format!("points[{pi}]"))?);
+                let explicit = resolve_sym_or_asym(
+                    pv,
+                    n,
+                    "errors",
+                    "errors_lo",
+                    "errors_hi",
+                    &format!("points[{pi}]"),
+                )?
+                .or(resolve_sym_or_asym(
+                    pv,
+                    n,
+                    "stat",
+                    "stat_lo",
+                    "stat_hi",
+                    &format!("points[{pi}]"),
+                )?)
+                .or(resolve_sym_or_asym(
+                    pv,
+                    n,
+                    "err",
+                    "err_lo",
+                    "err_hi",
+                    &format!("points[{pi}]"),
+                )?);
                 let req_mode = p_obj
                     .get("error_mode")
                     .and_then(Value::as_str)
@@ -287,9 +335,14 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 } else {
                     let mode = req_mode.unwrap_or_else(|| "none".into());
                     let (lo, hi) = match mode.as_str() {
-                        "garwood" | "poisson" => vals.iter().map(|&x| crate::shapes::garwood(x)).unzip(),
+                        "garwood" | "poisson" => {
+                            vals.iter().map(|&x| crate::shapes::garwood(x)).unzip()
+                        }
                         "sqrt" | "symmetric" => {
-                            let e: Vec<f64> = vals.iter().map(|&x| if x > 0.0 { x.sqrt() } else { 0.0 }).collect();
+                            let e: Vec<f64> = vals
+                                .iter()
+                                .map(|&x| if x > 0.0 { x.sqrt() } else { 0.0 })
+                                .collect();
                             (e.clone(), e)
                         }
                         _ => (vec![0.0; n], vec![0.0; n]),
@@ -301,23 +354,40 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             let n = values.len();
             let xs: Vec<f64> = if let Some(ref e) = edges {
                 if e.len() != n + 1 {
-                    return Err(format!("points[{pi}]: edges length ({}) != values + 1 ({})", e.len(), n + 1));
+                    return Err(format!(
+                        "points[{pi}]: edges length ({}) != values + 1 ({})",
+                        e.len(),
+                        n + 1
+                    ));
                 }
                 e.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect()
             } else if let Some(ref xv) = x_opt {
                 if xv.len() != n {
-                    return Err(format!("points[{pi}]: x length ({}) != values length ({n})", xv.len()));
+                    return Err(format!(
+                        "points[{pi}]: x length ({}) != values length ({n})",
+                        xv.len()
+                    ));
                 }
                 xv.clone()
             } else {
                 (0..n).map(|i| i as f64 + 0.5).collect()
             };
 
-            let syst_pair = resolve_sym_or_asym(pv, n, "syst", "syst_lo", "syst_hi", &format!("points[{pi}]"))?;
+            let syst_pair = resolve_sym_or_asym(
+                pv,
+                n,
+                "syst",
+                "syst_lo",
+                "syst_hi",
+                &format!("points[{pi}]"),
+            )?;
 
             let mut layer = Map::new();
             layer.insert("kind".into(), json!("data"));
-            layer.insert("zorder".into(), p_obj.get("zorder").cloned().unwrap_or_else(|| json!(10.0)));
+            layer.insert(
+                "zorder".into(),
+                p_obj.get("zorder").cloned().unwrap_or_else(|| json!(10.0)),
+            );
             if let Some(ref e) = edges {
                 layer.insert("edges".into(), f64_slice_to_json(e));
             } else {
@@ -346,10 +416,13 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 layer.insert("x_err".into(), xe.clone());
             }
 
-            let color_val = p_obj
-                .get("color")
-                .cloned()
-                .unwrap_or_else(|| if pi == 0 && arr.len() == 1 { json!("#000000") } else { json!(format!("C{pi}")) });
+            let color_val = p_obj.get("color").cloned().unwrap_or_else(|| {
+                if pi == 0 && arr.len() == 1 {
+                    json!("#000000")
+                } else {
+                    json!(format!("C{pi}"))
+                }
+            });
             layer.insert("color".into(), color_val.clone());
 
             let marker_val = p_obj
@@ -372,10 +445,12 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 ],
             );
 
-            let is_y2 = p_obj
-                .get("axis")
-                .and_then(Value::as_str)
-                .is_some_and(|a| matches!(a.trim().to_ascii_lowercase().as_str(), "y2" | "right" | "secondary"));
+            let is_y2 = p_obj.get("axis").and_then(Value::as_str).is_some_and(|a| {
+                matches!(
+                    a.trim().to_ascii_lowercase().as_str(),
+                    "y2" | "right" | "secondary"
+                )
+            });
             point_records.push(PointRecord {
                 x: xs,
                 edges,
@@ -386,7 +461,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 color: Some(color_val),
                 marker: Some(marker_val),
                 marker_size: p_obj.get("marker_size").cloned(),
-                label: p_obj.get("label").and_then(Value::as_str).unwrap_or("").to_string(),
+                label: p_obj
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 is_y2,
             });
             top_layers.push(Value::Object(layer));
@@ -394,7 +473,10 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     }
 
     if top_layers.is_empty() {
-        return Err("curve1d requires at least one of \"brazil\", \"bands\", \"curves\", or \"points\"".into());
+        return Err(
+            "curve1d requires at least one of \"brazil\", \"bands\", \"curves\", or \"points\""
+                .into(),
+        );
     }
 
     // 5. Reference lines, spans, arrows, annotations
@@ -419,7 +501,11 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
     let mut top_panel = Map::new();
     top_panel.insert("id".into(), json!("main"));
-    if let Some(title) = obj.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(title) = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         top_panel.insert("title".into(), json!(title));
     }
 
@@ -459,8 +545,13 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     let mut heights = vec![3.0];
 
     if let Some(rc) = ratio_cfg {
-        let ratio_panel = build_ratio_pad(&rc, obj, &point_records, &curve_records, x_range, log_x)?;
-        let rh = rc.get("height").and_then(Value::as_f64).filter(|&h| h > 0.0).unwrap_or(1.0);
+        let ratio_panel =
+            build_ratio_pad(&rc, obj, &point_records, &curve_records, x_range, log_x)?;
+        let rh = rc
+            .get("height")
+            .and_then(Value::as_f64)
+            .filter(|&h| h > 0.0)
+            .unwrap_or(1.0);
         panels.push(ratio_panel);
         heights.push(rh);
     }
@@ -500,9 +591,9 @@ fn compile_brazil(bv: &Value, layers: &mut Vec<Value>) -> Result<(), String> {
 
     // In horizontal mode, accept `y` OR fallback to `x` as the independent vertical coordinate.
     let coord_v = if horizontal {
-        b.get("y")
-            .or_else(|| b.get("x"))
-            .ok_or_else(|| "brazil (horizontal) missing \"y\" (or \"x\") coordinate array".to_string())?
+        b.get("y").or_else(|| b.get("x")).ok_or_else(|| {
+            "brazil (horizontal) missing \"y\" (or \"x\") coordinate array".to_string()
+        })?
     } else {
         b.get("x")
             .ok_or_else(|| "brazil missing \"x\" coordinate array".to_string())?
@@ -516,62 +607,127 @@ fn compile_brazil(bv: &Value, layers: &mut Vec<Value>) -> Result<(), String> {
     let check_len = |name: &str, v: Option<Vec<f64>>| -> Result<Option<Vec<f64>>, String> {
         if let Some(ref arr) = v {
             if arr.len() != n {
-                return Err(format!("brazil.{name} length ({}) != coordinate length ({n})", arr.len()));
+                return Err(format!(
+                    "brazil.{name} length ({}) != coordinate length ({n})",
+                    arr.len()
+                ));
             }
         }
         Ok(v)
     };
 
     let exp = check_len("exp", parse_opt_f64_vec(b.get("exp"), "brazil.exp")?)?;
-    let exp_m1 = check_len("exp_m1", parse_opt_f64_vec(b.get("exp_m1"), "brazil.exp_m1")?)?;
-    let exp_p1 = check_len("exp_p1", parse_opt_f64_vec(b.get("exp_p1"), "brazil.exp_p1")?)?;
-    let exp_m2 = check_len("exp_m2", parse_opt_f64_vec(b.get("exp_m2"), "brazil.exp_m2")?)?;
-    let exp_p2 = check_len("exp_p2", parse_opt_f64_vec(b.get("exp_p2"), "brazil.exp_p2")?)?;
+    let exp_m1 = check_len(
+        "exp_m1",
+        parse_opt_f64_vec(b.get("exp_m1"), "brazil.exp_m1")?,
+    )?;
+    let exp_p1 = check_len(
+        "exp_p1",
+        parse_opt_f64_vec(b.get("exp_p1"), "brazil.exp_p1")?,
+    )?;
+    let exp_m2 = check_len(
+        "exp_m2",
+        parse_opt_f64_vec(b.get("exp_m2"), "brazil.exp_m2")?,
+    )?;
+    let exp_p2 = check_len(
+        "exp_p2",
+        parse_opt_f64_vec(b.get("exp_p2"), "brazil.exp_p2")?,
+    )?;
     let obs = check_len("obs", parse_opt_f64_vec(b.get("obs"), "brazil.obs")?)?;
-    let theory = check_len("theory", parse_opt_f64_vec(b.get("theory"), "brazil.theory")?)?;
-    let theory_down = check_len("theory_down", parse_opt_f64_vec(b.get("theory_down"), "brazil.theory_down")?)?;
-    let theory_up = check_len("theory_up", parse_opt_f64_vec(b.get("theory_up"), "brazil.theory_up")?)?;
+    let theory = check_len(
+        "theory",
+        parse_opt_f64_vec(b.get("theory"), "brazil.theory")?,
+    )?;
+    let theory_down = check_len(
+        "theory_down",
+        parse_opt_f64_vec(b.get("theory_down"), "brazil.theory_down")?,
+    )?;
+    let theory_up = check_len(
+        "theory_up",
+        parse_opt_f64_vec(b.get("theory_up"), "brazil.theory_up")?,
+    )?;
 
-    let c_1s = b.get("band_1s_color").cloned().unwrap_or_else(|| json!("#58C458"));
-    let c_2s = b.get("band_2s_color").cloned().unwrap_or_else(|| json!("#F7D138"));
-    let c_exp = b.get("exp_color").cloned().unwrap_or_else(|| json!("#000000"));
-    let c_obs = b.get("obs_color").cloned().unwrap_or_else(|| json!("#000000"));
-    let c_th = b.get("theory_color").cloned().unwrap_or_else(|| json!("#BD1F01"));
-    let c_th_band = b.get("theory_band_color").cloned().unwrap_or_else(|| json!("#F49C93"));
+    let c_1s = b
+        .get("band_1s_color")
+        .cloned()
+        .unwrap_or_else(|| json!("#58C458"));
+    let c_2s = b
+        .get("band_2s_color")
+        .cloned()
+        .unwrap_or_else(|| json!("#F7D138"));
+    let c_exp = b
+        .get("exp_color")
+        .cloned()
+        .unwrap_or_else(|| json!("#000000"));
+    let c_obs = b
+        .get("obs_color")
+        .cloned()
+        .unwrap_or_else(|| json!("#000000"));
+    let c_th = b
+        .get("theory_color")
+        .cloned()
+        .unwrap_or_else(|| json!("#BD1F01"));
+    let c_th_band = b
+        .get("theory_band_color")
+        .cloned()
+        .unwrap_or_else(|| json!("#F49C93"));
 
-    let lbl_1s = b.get("band_1s_label").and_then(Value::as_str).unwrap_or("68% expected");
-    let lbl_2s = b.get("band_2s_label").and_then(Value::as_str).unwrap_or("95% expected");
-    let lbl_exp = b.get("exp_label").and_then(Value::as_str).unwrap_or("Median expected");
-    let lbl_obs = b.get("obs_label").and_then(Value::as_str).unwrap_or("Observed");
-    let lbl_th = b.get("theory_label").and_then(Value::as_str).unwrap_or("Theory");
+    let lbl_1s = b
+        .get("band_1s_label")
+        .and_then(Value::as_str)
+        .unwrap_or("68% expected");
+    let lbl_2s = b
+        .get("band_2s_label")
+        .and_then(Value::as_str)
+        .unwrap_or("95% expected");
+    let lbl_exp = b
+        .get("exp_label")
+        .and_then(Value::as_str)
+        .unwrap_or("Median expected");
+    let lbl_obs = b
+        .get("obs_label")
+        .and_then(Value::as_str)
+        .unwrap_or("Observed");
+    let lbl_th = b
+        .get("theory_label")
+        .and_then(Value::as_str)
+        .unwrap_or("Theory");
 
-    let make_band = |lo: &[f64], hi: &[f64], col: Value, alpha: f64, label: &str, z: f64| -> Value {
-        if horizontal {
-            json!({
-                "kind": "band",
-                "zorder": z,
-                "y": f64_slice_to_json(&coord),
-                "x_lo": f64_slice_to_json(lo),
-                "x_hi": f64_slice_to_json(hi),
-                "color": col,
-                "alpha": alpha,
-                "label": label
-            })
-        } else {
-            json!({
-                "kind": "band",
-                "zorder": z,
-                "x": f64_slice_to_json(&coord),
-                "y_lo": f64_slice_to_json(lo),
-                "y_hi": f64_slice_to_json(hi),
-                "color": col,
-                "alpha": alpha,
-                "label": label
-            })
-        }
-    };
+    let make_band =
+        |lo: &[f64], hi: &[f64], col: Value, alpha: f64, label: &str, z: f64| -> Value {
+            if horizontal {
+                json!({
+                    "kind": "band",
+                    "zorder": z,
+                    "y": f64_slice_to_json(&coord),
+                    "x_lo": f64_slice_to_json(lo),
+                    "x_hi": f64_slice_to_json(hi),
+                    "color": col,
+                    "alpha": alpha,
+                    "label": label
+                })
+            } else {
+                json!({
+                    "kind": "band",
+                    "zorder": z,
+                    "x": f64_slice_to_json(&coord),
+                    "y_lo": f64_slice_to_json(lo),
+                    "y_hi": f64_slice_to_json(hi),
+                    "color": col,
+                    "alpha": alpha,
+                    "label": label
+                })
+            }
+        };
 
-    let make_curve = |vals: &[f64], col: Value, style: Value, width: f64, label: &str, marker: Option<Value>, z: f64| -> Value {
+    let make_curve = |vals: &[f64],
+                      col: Value,
+                      style: Value,
+                      width: f64,
+                      label: &str,
+                      marker: Option<Value>,
+                      z: f64|
+     -> Value {
         let mut m = Map::new();
         m.insert("kind".into(), json!("curve"));
         m.insert("zorder".into(), json!(z));
@@ -607,17 +763,35 @@ fn compile_brazil(bv: &Value, layers: &mut Vec<Value>) -> Result<(), String> {
         layers.push(make_band(td, tu, c_th_band, 0.40, "", 3.5));
     }
     if let Some(ref e) = exp {
-        layers.push(make_curve(e, c_exp, json!("dashed"), 2.2, lbl_exp, None, 7.0));
+        layers.push(make_curve(
+            e,
+            c_exp,
+            json!("dashed"),
+            2.2,
+            lbl_exp,
+            None,
+            7.0,
+        ));
     }
     if let Some(ref th) = theory {
-        let ts = b.get("theory_style").cloned().unwrap_or_else(|| json!("solid"));
+        let ts = b
+            .get("theory_style")
+            .cloned()
+            .unwrap_or_else(|| json!("solid"));
         layers.push(make_curve(th, c_th, ts, 2.2, lbl_th, None, 8.0));
     }
     if let Some(ref o) = obs {
-        let mk = b.get("obs_marker").cloned().or_else(|| Some(json!("circle")));
+        let mk = b
+            .get("obs_marker")
+            .cloned()
+            .or_else(|| Some(json!("circle")));
         layers.push(make_curve(o, c_obs, json!("solid"), 2.4, lbl_obs, mk, 9.0));
     }
-    if let Some(rl) = b.get("ref_line").and_then(Value::as_f64).filter(|x| x.is_finite()) {
+    if let Some(rl) = b
+        .get("ref_line")
+        .and_then(Value::as_f64)
+        .filter(|x| x.is_finite())
+    {
         if horizontal {
             layers.push(json!({
                 "kind": "vline",
@@ -682,7 +856,8 @@ fn build_ratio_pad(
         "zorder": 3.0
     })];
 
-    let has_explicit = rc.contains_key("curves") || rc.contains_key("points") || rc.contains_key("layers");
+    let has_explicit =
+        rc.contains_key("curves") || rc.contains_key("points") || rc.contains_key("layers");
     if let Some(arr) = rc.get("layers").and_then(Value::as_array) {
         pad_layers.extend(arr.iter().cloned());
     }
@@ -724,13 +899,25 @@ fn build_ratio_pad(
                     .y
                     .iter()
                     .zip(&denom.err_lo)
-                    .map(|(&yv, &el)| if yv.abs() > 1e-12 { 1.0 - el / yv.abs() } else { 1.0 })
+                    .map(|(&yv, &el)| {
+                        if yv.abs() > 1e-12 {
+                            1.0 - el / yv.abs()
+                        } else {
+                            1.0
+                        }
+                    })
                     .collect();
                 let y_hi: Vec<f64> = denom
                     .y
                     .iter()
                     .zip(&denom.err_hi)
-                    .map(|(&yv, &eh)| if yv.abs() > 1e-12 { 1.0 + eh / yv.abs() } else { 1.0 })
+                    .map(|(&yv, &eh)| {
+                        if yv.abs() > 1e-12 {
+                            1.0 + eh / yv.abs()
+                        } else {
+                            1.0
+                        }
+                    })
                     .collect();
                 pad_layers.push(json!({
                     "kind": "band",
@@ -750,11 +937,12 @@ fn build_ratio_pad(
                 let mut rlo = Vec::with_capacity(num.x.len());
                 let mut rhi = Vec::with_capacity(num.x.len());
                 for i in 0..num.x.len() {
-                    let y_den = if num.x.len() == denom.x.len() && (num.x[i] - denom.x[i]).abs() < 1e-9 {
-                        Some(denom.y[i])
-                    } else {
-                        interp_linear(&denom.x, &denom.y, num.x[i])
-                    };
+                    let y_den =
+                        if num.x.len() == denom.x.len() && (num.x[i] - denom.x[i]).abs() < 1e-9 {
+                            Some(denom.y[i])
+                        } else {
+                            interp_linear(&denom.x, &denom.y, num.x[i])
+                        };
                     if let Some(d) = y_den.filter(|&v| v.is_finite() && v.abs() > 1e-12) {
                         let ratio = num.y[i] / d;
                         rv.push(ratio);
@@ -805,11 +993,12 @@ fn build_ratio_pad(
                 let mut rx = Vec::with_capacity(num.x.len());
                 let mut ry = Vec::with_capacity(num.x.len());
                 for i in 0..num.x.len() {
-                    let y_den = if num.x.len() == denom.x.len() && (num.x[i] - denom.x[i]).abs() < 1e-9 {
-                        Some(denom.y[i])
-                    } else {
-                        interp_linear(&denom.x, &denom.y, num.x[i])
-                    };
+                    let y_den =
+                        if num.x.len() == denom.x.len() && (num.x[i] - denom.x[i]).abs() < 1e-9 {
+                            Some(denom.y[i])
+                        } else {
+                            interp_linear(&denom.x, &denom.y, num.x[i])
+                        };
                     if let Some(d) = y_den.filter(|&v| v.is_finite() && v.abs() > 1e-12) {
                         rx.push(num.x[i]);
                         ry.push(num.y[i] / d);
@@ -873,7 +1062,11 @@ fn build_ratio_pad(
     }
     pad_panel.insert("y_axis".into(), Value::Object(ry_axis));
 
-    if let Some(g) = rc.get("grid").or_else(|| root.get("grid")).filter(|x| !x.is_null()) {
+    if let Some(g) = rc
+        .get("grid")
+        .or_else(|| root.get("grid"))
+        .filter(|x| !x.is_null())
+    {
         pad_panel.insert("grid".into(), g.clone());
     } else {
         pad_panel.insert("grid".into(), json!({ "x": false, "y": true }));

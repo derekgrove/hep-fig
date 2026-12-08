@@ -2,7 +2,7 @@
 
 Analysis-agnostic publication figures for HEP statistical fits, without a ROOT installation.
 
-> **Visual Reference:** See the **[Figure Gallery](docs/figures.md)** for rendered examples of every figure type alongside minimal CLI commands and self-contained input snippets.
+> **Visual Reference:** See the **[Figure Gallery](docs/figures.md)** for rendered examples of every figure type alongside minimal CLI commands and self-contained input snippets, and **[`hep-fig` vs `matplotlib` + `mplhep` vs `ROOT`](docs/comparison_mplhep.md)** for reproducible 3-way side-by-side parity tests across 14 plot families from the exact same underlying data.
 
 | Command | Produces | Primary Input(s) |
 |---|---|---|
@@ -89,7 +89,7 @@ spec_json = fig.to_json()        # 1:1 declarative JSON spec for `hep-fig figure
 ```
 
 2. **Fluent multi-panel builder** (`hep_fig.Figure`, `.panel()`, `.grid(rows, cols)`, `.inset(...)`, `.add_ratio_pad()`, `.add_significance_pad()`, `.sidebar_right()`) composes arbitrary 1–3 pad stacks, multi-panel grids, zoomed insets, dual secondary axes (`x2`/`y2`), and right-sidebar comparison overlays.
-3. **5 core semantic archetypes & 20 classic catalogue renderers** (`dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`, `figure`, plus `brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist1d`, `hist2d`, `points`) all accept a Python `dict`, `.json` path, or keyword arguments (with zero-dependency NumPy duck-typing) and return a `Figure`:
+3. **5 core semantic archetypes & 20 classic catalogue renderers** (`dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`, `figure`, plus `brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist1d`, `hist2d`, `points`) all accept a Python `dict`, `.json` path, or keyword arguments (with zero-dependency NumPy duck-typing, plus direct PyROOT `TH1`/`TH2`, UHI/`uproot`/`hist`, and `np.histogram`/`np.histogram2d` drop-in support in `hist`/`hist2d`) and return a `Figure`:
 
 - **Jupyter / IPython display:** `Figure` implements `_repr_png_()`, rendering inline with embedded fonts.
 - **Fit-framework workflows & KU preset isolation:** `hep_fig.stack(...)`, `significance(...)`, `cutflow2d(...)`, `tables(...)`, `impacts(...)`, `limits(...)`, and `zscore(...)` (also grouped under `hep_fig.presets.ku`) support `preset="ku" | "generic"`, full cross-experiment themes (`experiment="atlas"`, etc.), and `return_figure=True` to return in-memory multi-page `Figure` objects without writing temporary files.

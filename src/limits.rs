@@ -45,17 +45,26 @@ pub fn masses(name: &str) -> Result<(f64, f64), String> {
     let mut parts = name.rsplitn(3, '_');
     if let (Some(b), Some(a)) = (parts.next(), parts.next()) {
         if let (Some(a), Some(b)) = (mass(a), mass(b)) {
-            return Ok(if a >= 10000.0 { (a / 100.0, b / 100.0) } else { (a, b) });
+            return Ok(if a >= 10000.0 {
+                (a / 100.0, b / 100.0)
+            } else {
+                (a, b)
+            });
         }
     }
-    let k = name.trim().parse::<f64>().map_err(|_| format!("{name}: no masses in the name"))? as i64;
+    let k = name
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("{name}: no masses in the name"))? as i64;
     Ok(((k / 10000) as f64, (k % 10000) as f64))
 }
 
 /// Parse a limits JSON document; `name` names the figures.
 pub fn parse(text: &str, name: &str) -> Result<Limits, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-    let obj = v.as_object().ok_or("expected {\"<mass point>\": {\"exp0\": r, ...}}")?;
+    let obj = v
+        .as_object()
+        .ok_or("expected {\"<mass point>\": {\"exp0\": r, ...}}")?;
     let mut points = Vec::new();
     for (key, entry) in obj {
         let Some(e) = entry.as_object() else { continue };
@@ -74,13 +83,19 @@ pub fn parse(text: &str, name: &str) -> Result<Limits, String> {
     if points.is_empty() {
         return Err("no mass points".into());
     }
-    Ok(Limits { name: name.to_string(), points })
+    Ok(Limits {
+        name: name.to_string(),
+        points,
+    })
 }
 
 /// Read a limits JSON file.
 pub fn load(path: &Path) -> Result<Limits, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("limits");
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("limits");
     parse(&text, name).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -93,12 +108,18 @@ pub fn resolve(input: &Path) -> Result<PathBuf, String> {
     if !input.exists() {
         return Err(format!("{}: no such file or directory", input.display()));
     }
-    for c in [input.join("datacards_Limits.json"), input.join("datacards").join("datacards_Limits.json")] {
+    for c in [
+        input.join("datacards_Limits.json"),
+        input.join("datacards").join("datacards_Limits.json"),
+    ] {
         if c.is_file() {
             return Ok(c);
         }
     }
-    Err(format!("{}: found no datacards_Limits.json here", input.display()))
+    Err(format!(
+        "{}: found no datacards_Limits.json here",
+        input.display()
+    ))
 }
 
 #[cfg(test)]
@@ -135,7 +156,8 @@ mod tests {
         let l = parse(combine_fit, "x").unwrap();
         assert_eq!((l.points[0].mp, l.points[0].mc), (100.0, 97.0));
         assert_eq!(l.points[0].exp0, Some(0.55));
-        let fractional = r#"{"sig_300_292p5": {"exp0": 0.85, "obs": 0.92}, "sig_112p5_100": {"exp0": 0.40}}"#;
+        let fractional =
+            r#"{"sig_300_292p5": {"exp0": 0.85, "obs": 0.92}, "sig_112p5_100": {"exp0": 0.40}}"#;
         let lf = parse(fractional, "frac").unwrap();
         let p_300 = lf.points.iter().find(|p| p.key == "sig_300_292p5").unwrap();
         assert_eq!((p_300.mp, p_300.mc), (300.0, 292.5));

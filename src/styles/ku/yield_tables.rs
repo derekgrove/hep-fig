@@ -58,16 +58,29 @@ impl TableLabels {
     /// {..}, "sum_rows": [{"name": .., "include": [..], "after": ..}]}`, each optional.
     pub fn from_json(text: &str) -> Result<TableLabels, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-        let section = |key: &str| v.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
+        let section = |key: &str| {
+            v.get(key)
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default()
+        };
         let texts = |key: &str| -> Result<HashMap<String, String>, String> {
             section(key)
                 .into_iter()
-                .map(|(k, x)| x.as_str().map(|s| (k.clone(), s.to_string())).ok_or(format!("{key}.{k}: not a string")))
+                .map(|(k, x)| {
+                    x.as_str()
+                        .map(|s| (k.clone(), s.to_string()))
+                        .ok_or(format!("{key}.{k}: not a string"))
+                })
                 .collect()
         };
         let risr_upper = section("risr_upper")
             .into_iter()
-            .map(|(k, x)| x.as_f64().map(|f| (k.clone(), f)).ok_or(format!("risr_upper.{k}: not a number")))
+            .map(|(k, x)| {
+                x.as_f64()
+                    .map(|f| (k.clone(), f))
+                    .ok_or(format!("risr_upper.{k}: not a number"))
+            })
             .collect::<Result<_, _>>()?;
         let mut sum_rows = Vec::new();
         if let Some(arr) = v.get("sum_rows").and_then(Value::as_array) {
@@ -76,7 +89,9 @@ impl TableLabels {
                     sum_rows.push(SumRow::parse(spec)?);
                     continue;
                 }
-                let obj = item.as_object().ok_or(format!("sum_rows[{i}]: expected object or string"))?;
+                let obj = item
+                    .as_object()
+                    .ok_or(format!("sum_rows[{i}]: expected object or string"))?;
                 let name = obj
                     .get("name")
                     .and_then(Value::as_str)
@@ -85,10 +100,18 @@ impl TableLabels {
                 let include: Vec<String> = obj
                     .get("include")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let after = obj.get("after").and_then(Value::as_str).map(String::from);
-                sum_rows.push(SumRow { name, include, after });
+                sum_rows.push(SumRow {
+                    name,
+                    include,
+                    after,
+                });
             }
         }
         Ok(TableLabels {
@@ -200,11 +223,28 @@ pub fn yield_tables_with_preset(
     for g in cutflow::group(yields, tables) {
         let g = g.with_sum(Summation::Compensated);
         for &mode in modes {
-            if let Some(t) = g.table_with_options(mode, yields.has_data, Summation::Compensated, signals, &sum_rows) {
+            if let Some(t) = g.table_with_options(
+                mode,
+                yields.has_data,
+                Summation::Compensated,
+                signals,
+                &sum_rows,
+            ) {
                 let key = file_key(&t.group);
                 let name = PathBuf::from(format!("{key}_Cutflow2D_{}", mode.name()));
-                let page = draw_with_preset(&t, labels, lumi, cms_label, preset, experiment, palette_colors.clone())?;
-                out.push(Figure { name, pages: vec![page] });
+                let page = draw_with_preset(
+                    &t,
+                    labels,
+                    lumi,
+                    cms_label,
+                    preset,
+                    experiment,
+                    palette_colors.clone(),
+                )?;
+                out.push(Figure {
+                    name,
+                    pages: vec![page],
+                });
             }
         }
     }
@@ -250,7 +290,13 @@ fn draw_with_preset(
     palette: Option<Vec<Color>>,
 ) -> Result<Canvas, String> {
     let is_generic = preset == Preset::Generic;
-    let theme = Theme::for_experiment(experiment.unwrap_or(Experiment::Cms), None, None, None, None);
+    let theme = Theme::for_experiment(
+        experiment.unwrap_or(Experiment::Cms),
+        None,
+        None,
+        None,
+        None,
+    );
     let font = if is_generic { theme.font } else { 42 };
     let (nx, ny) = (t.bins.len(), t.rows.len());
     let wide = nx > 6;
@@ -272,13 +318,17 @@ fn draw_with_preset(
         .rows
         .iter()
         .map(|r| {
-            labels.process_labels.get(&r.name).cloned().unwrap_or_else(|| {
-                if is_generic {
-                    r.name.clone()
-                } else {
-                    row_label(&r.name)
-                }
-            })
+            labels
+                .process_labels
+                .get(&r.name)
+                .cloned()
+                .unwrap_or_else(|| {
+                    if is_generic {
+                        r.name.clone()
+                    } else {
+                        row_label(&r.name)
+                    }
+                })
         })
         .collect();
     let z_title = match t.mode {
@@ -318,7 +368,12 @@ fn draw_with_preset(
 
     let make_look = |w: f64, h: f64, right_px: f64, pal: Option<Vec<Color>>| Look {
         canvas: (w, h),
-        margins: (left_px / w, right_px / w, (h - top_px - frame_h) / h, top_px / h),
+        margins: (
+            left_px / w,
+            right_px / w,
+            (h - top_px - frame_h) / h,
+            top_px / h,
+        ),
         x_labels: &x_labels,
         y_labels: &y_labels,
         x_label_size,
@@ -370,26 +425,55 @@ fn draw_with_preset(
 
     // the title at the top right (anchored to the frame's right edge)
     let key = file_key(&t.group);
-    let mut title = labels.group_titles.get(&key).cloned().unwrap_or_else(|| key.replace('_', " "));
+    let mut title = labels
+        .group_titles
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| key.replace('_', " "));
     if !is_generic {
-        title = title.replace("PTISR", "p_{T}^{ISR}").replace("RISR", "R_{ISR}");
-        title = title.replace("TauSjet p", "TauSjet, p").replace("} R_", "}, R_");
+        title = title
+            .replace("PTISR", "p_{T}^{ISR}")
+            .replace("RISR", "R_{ISR}");
+        title = title
+            .replace("TauSjet p", "TauSjet, p")
+            .replace("} R_", "}, R_");
     }
-    let size = if title.chars().count() < 16 { 0.04 } else { 0.032 };
+    let size = if title.chars().count() < 16 {
+        0.04
+    } else {
+        0.032
+    };
     let tx = pix(x1 + 0.01 * W);
     let cms_end = if cms_label.is_empty() {
         pix(x0)
     } else {
-        pix(x0) + Latex::new(cms_label, 0.0, 0.0, 0.04, font, 11).size(&pad).width
+        pix(x0)
+            + Latex::new(cms_label, 0.0, 0.0, 0.04, font, 11)
+                .size(&pad)
+                .width
     };
     let title_avail = (tx - cms_end - 12.0).max(40.0);
-    let title_size = fit_text_size(&pad, [title.as_str()], size, font, 31, title_avail, f64::INFINITY);
+    let title_size = fit_text_size(
+        &pad,
+        [title.as_str()],
+        size,
+        font,
+        31,
+        title_avail,
+        f64::INFINITY,
+    );
     Latex::new(&title, tx, header_y, title_size, font, 31).draw(&mut c, &pad);
 
     // a thick line between the Sum column and the bins
     if t.bins.first().is_some_and(|b| b == "Sum") {
         let x = x0 + (x1 - x0) / nx as f64;
-        c.line(x, bottom, x, top, &Stroke::solid(Color::BLACK, 3.0 * c.line_unit()));
+        c.line(
+            x,
+            bottom,
+            x,
+            top,
+            &Stroke::solid(Color::BLACK, 3.0 * c.line_unit()),
+        );
     }
 
     // the R_ISR bins under the column labels: a line over each run of columns with the same R_ISR, its range under it
@@ -397,10 +481,24 @@ fn draw_with_preset(
     let inset = (0.004 * W).min(0.15 * col_px);
     for (c0, c1, label) in blocks {
         let (xa, xb) = (x0 + (c0 - 1) as f64 * col_px, x0 + c1 as f64 * col_px);
-        c.line(xa + inset, bracket_y, xb - inset, bracket_y, &Stroke::solid(Color::BLACK, 2.0 * c.line_unit()));
+        c.line(
+            xa + inset,
+            bracket_y,
+            xb - inset,
+            bracket_y,
+            &Stroke::solid(Color::BLACK, 2.0 * c.line_unit()),
+        );
         let (lx, ly) = (pix(0.5 * (xa + xb)), pix(bracket_y + 0.03 * H));
         let lbl_avail = (xb - xa - 4.0).max(16.0);
-        let lbl_size = fit_text_size(&pad, [label.as_str()], 0.03, font, 22, lbl_avail, f64::INFINITY);
+        let lbl_size = fit_text_size(
+            &pad,
+            [label.as_str()],
+            0.03,
+            font,
+            22,
+            lbl_avail,
+            f64::INFINITY,
+        );
         Latex::new(&label, lx, ly, lbl_size, font, 22).draw(&mut c, &pad);
     }
     c.crop_to_ink(CROP_MARGIN)?;
@@ -410,7 +508,12 @@ fn draw_with_preset(
 /// The runs of columns (first, last, counting from 1) whose bins have the same R_ISR, with their labels; none when
 /// the table has only one R_ISR. The Sum column belongs to no run.
 fn risr_blocks(bins: &[String], labels: &TableLabels) -> Vec<(usize, usize, String)> {
-    let real: Vec<(usize, f64)> = bins.iter().enumerate().filter(|(_, b)| *b != "Sum").map(|(i, b)| (i + 1, risr(b))).collect();
+    let real: Vec<(usize, f64)> = bins
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| *b != "Sum")
+        .map(|(i, b)| (i + 1, risr(b)))
+        .collect();
     let mut distinct: Vec<f64> = real.iter().map(|r| r.1).collect();
     distinct.sort_by(f64::total_cmp);
     distinct.dedup();
@@ -428,7 +531,11 @@ fn risr_blocks(bins: &[String], labels: &TableLabels) -> Vec<(usize, usize, Stri
                 .or_else(|| labels.risr_upper.get(&python_str(r)))
                 .copied()
                 .unwrap_or_else(|| format!("{:.2}", r + 0.1).parse().unwrap_or(r + 0.1));
-            out.push((first, real[i - 1].0, format!("R_{{ISR}} {}-{}", format_g(r, 6), format_g(upper, 6))));
+            out.push((
+                first,
+                real[i - 1].0,
+                format!("R_{{ISR}} {}-{}", format_g(r, 6), format_g(upper, 6)),
+            ));
             start = i;
         }
     }
@@ -448,7 +555,9 @@ fn python_str(v: f64) -> String {
 /// The digit run starting at byte `i` of `s`.
 fn digits_at(s: &str, i: usize) -> &str {
     let rest = &s[i..];
-    &rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())]
+    &rest[..rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len())]
 }
 
 /// The digit runs after each `prefix` in `s`, with what follows each run.
@@ -482,12 +591,24 @@ fn short_label(b: &str) -> String {
     const PERP: &str = "M_{#font[122]{^}}";
     let mut parts = Vec::new();
     let range = runs_after(b, "_M").into_iter().find_map(|(lo, rest)| {
-        let hi = rest.strip_prefix('_').map(|r| digits_at(r, 0)).filter(|d| !d.is_empty())?;
+        let hi = rest
+            .strip_prefix('_')
+            .map(|r| digits_at(r, 0))
+            .filter(|d| !d.is_empty())?;
         rest[1 + hi.len()..].starts_with('_').then_some((lo, hi))
     });
-    let ending = |prefix: &str| runs_after(b, prefix).into_iter().find(|(_, rest)| rest.starts_with('_')).map(|r| r.0);
+    let ending = |prefix: &str| {
+        runs_after(b, prefix)
+            .into_iter()
+            .find(|(_, rest)| rest.starts_with('_'))
+            .map(|r| r.0)
+    };
     if let Some((lo, hi)) = range {
-        parts.push(if lo != "0" { format!("{lo} #leq {PERP} < {hi}") } else { format!("{PERP} < {hi}") });
+        parts.push(if lo != "0" {
+            format!("{lo} #leq {PERP} < {hi}")
+        } else {
+            format!("{PERP} < {hi}")
+        });
     } else if let Some(n) = ending("_Mge") {
         parts.push(format!("{PERP} #geq {n}"));
     } else if let Some(n) = ending("_Mlt") {
@@ -505,7 +626,13 @@ fn short_label(b: &str) -> String {
     if let Some((sign, n)) = sj {
         parts.push(format!("p_{{T}}^{{SJ}} {sign} {n}"));
     }
-    let pairs = [("OS_OF", "OS e#mu"), ("OS_emu", "OS e#mu"), ("OSSF", "OSSF"), ("OS_SF", "OSSF"), ("SS", "SS")];
+    let pairs = [
+        ("OS_OF", "OS e#mu"),
+        ("OS_emu", "OS e#mu"),
+        ("OSSF", "OSSF"),
+        ("OS_SF", "OSSF"),
+        ("SS", "SS"),
+    ];
     if let Some((_, label)) = pairs.iter().find(|(tok, _)| b.contains(tok)) {
         parts.push(label.to_string());
     }
@@ -518,7 +645,10 @@ fn short_label(b: &str) -> String {
 
 /// A row label without a `process_labels` entry: strips a trailing `_Run2` or `_Run3` suffix if present.
 fn row_label(p: &str) -> String {
-    p.strip_suffix("_Run2").or_else(|| p.strip_suffix("_Run3")).unwrap_or(p).to_string()
+    p.strip_suffix("_Run2")
+        .or_else(|| p.strip_suffix("_Run3"))
+        .unwrap_or(p)
+        .to_string()
 }
 
 #[cfg(test)]
@@ -532,10 +662,22 @@ mod tests {
         assert_eq!(risr("Bin_Run2_2L_R755_R8_x"), 0.8);
         assert_eq!(risr("Bin_Run2_2L"), 9.99);
         let perp = "M_{#font[122]{^}}";
-        assert_eq!(short_label("Bin_Run2_2L_Gold_1J_Pinc_R80_M0_50_SJlt45_OSSF_TauSjet"), format!("{perp} < 50, p_{{T}}^{{SJ}} < 45, OSSF"));
-        assert_eq!(short_label("Bin_Run2_2L_R80_M10_50_SJge45_OS_OF"), format!("10 #leq {perp} < 50, p_{{T}}^{{SJ}} #geq 45, OS e#mu"));
-        assert_eq!(short_label("Bin_Run2_2L_Gold_R80_Mge50_SS"), "M_{#font[122]{^}} #geq 50, SS");
-        assert_eq!(short_label("Bin_Run2_2L_Gold_R80_Mlt7_x"), "M_{#font[122]{^}} < 7");
+        assert_eq!(
+            short_label("Bin_Run2_2L_Gold_1J_Pinc_R80_M0_50_SJlt45_OSSF_TauSjet"),
+            format!("{perp} < 50, p_{{T}}^{{SJ}} < 45, OSSF")
+        );
+        assert_eq!(
+            short_label("Bin_Run2_2L_R80_M10_50_SJge45_OS_OF"),
+            format!("10 #leq {perp} < 50, p_{{T}}^{{SJ}} #geq 45, OS e#mu")
+        );
+        assert_eq!(
+            short_label("Bin_Run2_2L_Gold_R80_Mge50_SS"),
+            "M_{#font[122]{^}} #geq 50, SS"
+        );
+        assert_eq!(
+            short_label("Bin_Run2_2L_Gold_R80_Mlt7_x"),
+            "M_{#font[122]{^}} < 7"
+        );
         assert_eq!(short_label("Bin_X"), "Bin_X");
         assert_eq!(python_str(0.8), "0.8");
         assert_eq!(python_str(1.0), "1.0");
@@ -550,11 +692,18 @@ mod tests {
 
     #[test]
     fn risr_runs() {
-        let bins: Vec<String> = ["Sum", "B_R75_a", "B_R75_b", "B_R8_a", "B_R9_a"].iter().map(|s| s.to_string()).collect();
+        let bins: Vec<String> = ["Sum", "B_R75_a", "B_R75_b", "B_R8_a", "B_R9_a"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let mut labels = TableLabels::default();
         labels.risr_upper.insert("B_R8_a".into(), 0.9);
         let got = risr_blocks(&bins, &labels);
-        let want = [(2, 3, "R_{ISR} 0.75-0.85"), (4, 4, "R_{ISR} 0.8-0.9"), (5, 5, "R_{ISR} 0.9-1")];
+        let want = [
+            (2, 3, "R_{ISR} 0.75-0.85"),
+            (4, 4, "R_{ISR} 0.8-0.9"),
+            (5, 5, "R_{ISR} 0.9-1"),
+        ];
         assert_eq!(got, want.map(|(a, b, s)| (a, b, s.to_string())));
         assert!(risr_blocks(&bins[..3], &labels).is_empty());
     }
@@ -576,7 +725,11 @@ mod tests {
         let mut x_labels = vec!["#bf{Sum}".to_string()];
         for r in [70, 75, 80, 90] {
             for k in 0..7 {
-                let b = format!("Bin_Run2_2L_Bronze_1J_Pinc_R{r}_M{}_{}_SJlt45_OSSF_{k}", k * 10, (k + 1) * 10);
+                let b = format!(
+                    "Bin_Run2_2L_Bronze_1J_Pinc_R{r}_M{}_{}_SJlt45_OSSF_{k}",
+                    k * 10,
+                    (k + 1) * 10
+                );
                 x_labels.push(short_label(&b));
                 bins.push(b);
             }
@@ -584,20 +737,48 @@ mod tests {
         let nx = bins.len();
         assert_eq!(nx, 29);
         let rows = vec![
-            Row { name: "Total Bkg".into(), kind: Kind::Total, values: vec![1123.0; nx] },
-            Row { name: "top_Run2".into(), kind: Kind::Background, values: vec![-12.3; nx] },
-            Row { name: "fakes_Run2".into(), kind: Kind::Background, values: vec![-1123.0; nx] },
-            Row { name: "boson_Run2".into(), kind: Kind::Background, values: vec![0.045; nx] },
+            Row {
+                name: "Total Bkg".into(),
+                kind: Kind::Total,
+                values: vec![1123.0; nx],
+            },
+            Row {
+                name: "top_Run2".into(),
+                kind: Kind::Background,
+                values: vec![-12.3; nx],
+            },
+            Row {
+                name: "fakes_Run2".into(),
+                kind: Kind::Background,
+                values: vec![-1123.0; nx],
+            },
+            Row {
+                name: "boson_Run2".into(),
+                kind: Kind::Background,
+                values: vec![0.045; nx],
+            },
         ];
-        let table = Table { group: "2L1SJ Bronze".into(), mode: Mode::Yield, bins, rows, z_range: None };
+        let table = Table {
+            group: "2L1SJ Bronze".into(),
+            mode: Mode::Yield,
+            bins,
+            rows,
+            z_range: None,
+        };
         let labels = TableLabels::default();
 
         // Render end-to-end and verify clean SVG without NaN/Inf and with all scientific strings present
         let canvas = draw(&table, &labels, 137.93, "#bf{CMS} Simulation").unwrap();
-        assert!(canvas.width() > W, "29-column table must widen past base width {W}, got {}", canvas.width());
+        assert!(
+            canvas.width() > W,
+            "29-column table must widen past base width {W}, got {}",
+            canvas.width()
+        );
         let svg = canvas.svg();
         assert!(!svg.contains("NaN") && !svg.contains("inf"));
-        assert!(svg.contains(">1.12e+03<") && svg.contains(">-1.12e+03<") && svg.contains(">-12.3<"));
+        assert!(
+            svg.contains(">1.12e+03<") && svg.contains(">-1.12e+03<") && svg.contains(">-12.3<")
+        );
 
         // Verify exact glyph bounding-box invariants for the widened table:
         // 1) cell strings strictly narrower than column width; 2) tilted x-labels fit within perpendicular pitch
@@ -625,17 +806,37 @@ mod tests {
             auto_contrast: false,
         };
         let pad = look.pad();
-        let fitted_cell = fit_text_size(&pad, ["-1.12e+03", "1.12e+03"], look.text_size, 42, 22, 0.88 * bin_px, 100.0);
-        let cell_w = Latex::new("-1.12e+03", 0.0, 0.0, fitted_cell, 42, 22).size(&pad).width;
-        assert!(cell_w < bin_px, "cell text width {cell_w} must be strictly < column width {bin_px}");
+        let fitted_cell = fit_text_size(
+            &pad,
+            ["-1.12e+03", "1.12e+03"],
+            look.text_size,
+            42,
+            22,
+            0.88 * bin_px,
+            100.0,
+        );
+        let cell_w = Latex::new("-1.12e+03", 0.0, 0.0, fitted_cell, 42, 22)
+            .size(&pad)
+            .width;
+        assert!(
+            cell_w < bin_px,
+            "cell text width {cell_w} must be strictly < column width {bin_px}"
+        );
 
         let (xsize, angle, align) = x_label_layout(&look, nx);
         let perp_pitch = bin_px * angle.to_radians().sin().abs();
         let max_xh = x_labels
             .iter()
-            .map(|l| Latex::new(l, 0.0, 0.0, xsize, 42, align).size(&pad).height())
+            .map(|l| {
+                Latex::new(l, 0.0, 0.0, xsize, 42, align)
+                    .size(&pad)
+                    .height()
+            })
             .fold(0.0f64, f64::max);
-        assert!(max_xh < perp_pitch, "tilted x-label height {max_xh} must be < perpendicular pitch {perp_pitch}");
+        assert!(
+            max_xh < perp_pitch,
+            "tilted x-label height {max_xh} must be < perpendicular pitch {perp_pitch}"
+        );
     }
 
     #[test]
@@ -647,11 +848,31 @@ mod tests {
             .map(String::from)
             .collect();
         let rows = vec![
-            Row { name: "Total Bkg".into(), kind: Kind::Total, values: vec![50.0, 10.0, 10.0, 10.0, 10.0, 10.0] },
-            Row { name: "top_Run2".into(), kind: Kind::Background, values: vec![50.0, 10.0, 10.0, 10.0, 10.0, 10.0] },
+            Row {
+                name: "Total Bkg".into(),
+                kind: Kind::Total,
+                values: vec![50.0, 10.0, 10.0, 10.0, 10.0, 10.0],
+            },
+            Row {
+                name: "top_Run2".into(),
+                kind: Kind::Background,
+                values: vec![50.0, 10.0, 10.0, 10.0, 10.0, 10.0],
+            },
         ];
-        let table = Table { group: "Standard".into(), mode: Mode::Yield, bins, rows, z_range: None };
-        let canvas = draw(&table, &TableLabels::default(), 138.0, "#bf{CMS} Simulation").unwrap();
+        let table = Table {
+            group: "Standard".into(),
+            mode: Mode::Yield,
+            bins,
+            rows,
+            z_range: None,
+        };
+        let canvas = draw(
+            &table,
+            &TableLabels::default(),
+            138.0,
+            "#bf{CMS} Simulation",
+        )
+        .unwrap();
         assert_eq!(canvas.width(), W);
     }
 
@@ -662,10 +883,22 @@ mod tests {
         let table = Table {
             group: "SR_PTISR".into(),
             mode: Mode::Yield,
-            bins: vec!["Sum".into(), "Bin_R75_M0_50_OSSF".into(), "Bin_R90_M0_50_OSSF".into()],
+            bins: vec![
+                "Sum".into(),
+                "Bin_R75_M0_50_OSSF".into(),
+                "Bin_R90_M0_50_OSSF".into(),
+            ],
             rows: vec![
-                Row { name: "Total Bkg".into(), kind: Kind::Total, values: vec![1010.0, 10.0, 1000.0] },
-                Row { name: "top_Run2".into(), kind: Kind::Background, values: vec![1010.0, 10.0, 1000.0] },
+                Row {
+                    name: "Total Bkg".into(),
+                    kind: Kind::Total,
+                    values: vec![1010.0, 10.0, 1000.0],
+                },
+                Row {
+                    name: "top_Run2".into(),
+                    kind: Kind::Background,
+                    values: vec![1010.0, 10.0, 1000.0],
+                },
             ],
             z_range: None,
         };
@@ -680,9 +913,15 @@ mod tests {
         )
         .unwrap();
         let svg = canvas.svg();
-        assert!(!svg.contains("NaN") && !svg.contains("#ff0000"), "Generic table must use auto-contrast, not red");
+        assert!(
+            !svg.contains("NaN") && !svg.contains("#ff0000"),
+            "Generic table must use auto-contrast, not red"
+        );
         assert!(svg.contains(">ATLAS<"));
-        assert!(svg.contains("fill=\"#ffffff\""), "dark viridis cells should get white text");
+        assert!(
+            svg.contains("fill=\"#ffffff\""),
+            "dark viridis cells should get white text"
+        );
         // KU bin-name heuristics (R_ISR brackets / M_perp) must stay isolated from Generic preset
         assert!(!svg.contains("R_{ISR}") && svg.contains("Bin_R75_M0_50_OSSF"));
     }

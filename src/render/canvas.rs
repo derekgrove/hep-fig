@@ -27,11 +27,19 @@ impl Color {
         let s = s.trim().trim_start_matches('#');
         match s.len() {
             6 => {
-                let c = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok().map(|v| v as f64 / 255.0);
+                let c = |i: usize| {
+                    u8::from_str_radix(&s[i..i + 2], 16)
+                        .ok()
+                        .map(|v| v as f64 / 255.0)
+                };
                 Some(Color(c(0)?, c(2)?, c(4)?))
             }
             3 => {
-                let c = |i: usize| u8::from_str_radix(&s[i..i + 1], 16).ok().map(|v| (v * 17) as f64 / 255.0);
+                let c = |i: usize| {
+                    u8::from_str_radix(&s[i..i + 1], 16)
+                        .ok()
+                        .map(|v| (v * 17) as f64 / 255.0)
+                };
                 Some(Color(c(0)?, c(1)?, c(2)?))
             }
             _ => None,
@@ -94,11 +102,19 @@ pub struct Stroke {
 
 impl Stroke {
     pub fn solid(color: Color, width: f64) -> Stroke {
-        Stroke { color, width, dash: None }
+        Stroke {
+            color,
+            width,
+            dash: None,
+        }
     }
 
     pub fn dashed(color: Color, width: f64, dash: Vec<f64>) -> Stroke {
-        Stroke { color, width, dash: Some(dash) }
+        Stroke {
+            color,
+            width,
+            dash: Some(dash),
+        }
     }
 
     /// Upgrade to a [`StrokeStyle`] with the given line cap.
@@ -150,13 +166,23 @@ pub struct StrokeStyle {
 
 impl From<Stroke> for StrokeStyle {
     fn from(stroke: Stroke) -> StrokeStyle {
-        StrokeStyle { stroke, cap: LineCap::Butt, join: LineJoin::Miter, alpha: 1.0 }
+        StrokeStyle {
+            stroke,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+            alpha: 1.0,
+        }
     }
 }
 
 impl From<&Stroke> for StrokeStyle {
     fn from(stroke: &Stroke) -> StrokeStyle {
-        StrokeStyle { stroke: stroke.clone(), cap: LineCap::Butt, join: LineJoin::Miter, alpha: 1.0 }
+        StrokeStyle {
+            stroke: stroke.clone(),
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+            alpha: 1.0,
+        }
     }
 }
 
@@ -221,7 +247,10 @@ pub struct Canvas {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
@@ -234,8 +263,16 @@ fn base64_encode(bytes: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -330,7 +367,16 @@ impl Canvas {
     /// A white figure `width` x `height` pixels, each pixel `pt_per_px` points on the page.
     pub fn new(width: f64, height: f64, pt_per_px: f64) -> Canvas {
         let page = (width * pt_per_px, height * pt_per_px);
-        Canvas { width, height, pt_per_px, page, view: None, body: String::new(), clips: String::new(), next_id: 0 }
+        Canvas {
+            width,
+            height,
+            pt_per_px,
+            page,
+            view: None,
+            body: String::new(),
+            clips: String::new(),
+            next_id: 0,
+        }
     }
 
     /// Put the drawing on a page of `w` x `h` points, in its lower-left corner (the rest white, or the drawing's
@@ -350,9 +396,18 @@ impl Canvas {
         let per_pt = 4.0;
         let tree = self.tree()?;
         let scale = (per_pt * self.pt_per_px) as f32;
-        let size = tree.size().to_int_size().scale_by(scale).ok_or("the figure has no area")?;
-        let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the figure has no area")?;
-        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+        let size = tree
+            .size()
+            .to_int_size()
+            .scale_by(scale)
+            .ok_or("the figure has no area")?;
+        let mut pixmap =
+            tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the figure has no area")?;
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
         let (pw, ph) = (pixmap.width() as usize, pixmap.height() as usize);
         let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
         for (i, px) in pixmap.pixels().iter().enumerate() {
@@ -370,7 +425,10 @@ impl Canvas {
         let (left, right) = (pt(x0).floor(), pt(x1).ceil());
         let (low, high) = ((h_pt - pt(y1.min(ph))).floor(), (h_pt - pt(y0)).ceil());
         self.page = (right - left + 2.0 * margin, high - low + 2.0 * margin);
-        self.view = Some(((left - margin) / self.pt_per_px, (h_pt - high - margin) / self.pt_per_px));
+        self.view = Some((
+            (left - margin) / self.pt_per_px,
+            (h_pt - high - margin) / self.pt_per_px,
+        ));
         Ok(())
     }
 
@@ -422,7 +480,14 @@ impl Canvas {
     }
 
     /// A line drawn with extended [`StrokeStyle`] (configurable cap, join, and opacity).
-    pub fn line_styled(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, style: impl Into<StrokeStyle>) {
+    pub fn line_styled(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        style: impl Into<StrokeStyle>,
+    ) {
         let style = style.into();
         if style.alpha <= 0.0 {
             return;
@@ -438,7 +503,12 @@ impl Canvas {
         if pts.len() < 2 {
             return;
         }
-        let _ = writeln!(self.body, "<polyline points=\"{}\" {}/>", points(pts), stroke.svg());
+        let _ = writeln!(
+            self.body,
+            "<polyline points=\"{}\" {}/>",
+            points(pts),
+            stroke.svg()
+        );
     }
 
     /// A polyline drawn with stroke opacity `alpha` (`0..1`).
@@ -464,7 +534,12 @@ impl Canvas {
         if pts.len() < 2 || style.alpha <= 0.0 {
             return;
         }
-        let _ = writeln!(self.body, "<polyline points=\"{}\" {}/>", points(pts), style.svg());
+        let _ = writeln!(
+            self.body,
+            "<polyline points=\"{}\" {}/>",
+            points(pts),
+            style.svg()
+        );
     }
 
     /// A filled polygon (even-odd rule, no outline).
@@ -498,7 +573,12 @@ impl Canvas {
         if pts.len() < 2 {
             return;
         }
-        let _ = writeln!(self.body, "<polygon points=\"{}\" {}/>", points(pts), stroke.svg());
+        let _ = writeln!(
+            self.body,
+            "<polygon points=\"{}\" {}/>",
+            points(pts),
+            stroke.svg()
+        );
     }
 
     /// A closed outline drawn with extended [`StrokeStyle`] (configurable cap, join, and opacity).
@@ -507,11 +587,24 @@ impl Canvas {
         if pts.len() < 2 || style.alpha <= 0.0 {
             return;
         }
-        let _ = writeln!(self.body, "<polygon points=\"{}\" {}/>", points(pts), style.svg());
+        let _ = writeln!(
+            self.body,
+            "<polygon points=\"{}\" {}/>",
+            points(pts),
+            style.svg()
+        );
     }
 
     /// A rectangle (x, y is the top-left corner), filled and/or outlined.
-    pub fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, fill: Option<Color>, stroke: Option<&Stroke>) {
+    pub fn rect(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        fill: Option<Color>,
+        stroke: Option<&Stroke>,
+    ) {
         let fill = fill.map_or("none".to_string(), |c| c.svg());
         let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| {
             s.svg().replacen("fill=\"none\" ", "", 1)
@@ -628,7 +721,11 @@ impl Canvas {
             } else {
                 (x1, y1)
             };
-            let (sx2, sy2) = if hl > 0.0 { (x2 - ux * trim, y2 - uy * trim) } else { (x2, y2) };
+            let (sx2, sy2) = if hl > 0.0 {
+                (x2 - ux * trim, y2 - uy * trim)
+            } else {
+                (x2, y2)
+            };
             self.line_styled(sx1, sy1, sx2, sy2, style.clone());
         }
 
@@ -684,8 +781,14 @@ impl Canvas {
         let half_w = 0.42 * size;
         let pts = [
             (cx + half_len * fx, cy + half_len * fy),
-            (cx - half_len * fx + half_w * px, cy - half_len * fy + half_w * py),
-            (cx - half_len * fx - half_w * px, cy - half_len * fy - half_w * py),
+            (
+                cx - half_len * fx + half_w * px,
+                cy - half_len * fy + half_w * py,
+            ),
+            (
+                cx - half_len * fx - half_w * px,
+                cy - half_len * fy - half_w * py,
+            ),
         ];
         let fill_attr = fill.map_or("none".to_string(), |c| c.svg());
         let stroke_attr = stroke.map_or("stroke=\"none\"".to_string(), |s| {
@@ -701,7 +804,9 @@ impl Canvas {
     /// An SVG path (`d` in canvas pixels), filled and/or stroked: ROOT's markers and curves.
     pub fn path(&mut self, d: &str, fill: Option<Color>, stroke: Option<&Stroke>) {
         let fill = fill.map_or("none".to_string(), |c| c.svg());
-        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| s.svg().replacen("fill=\"none\" ", "", 1));
+        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| {
+            s.svg().replacen("fill=\"none\" ", "", 1)
+        });
         let _ = writeln!(self.body, "<path d=\"{d}\" fill=\"{fill}\" {stroke}/>");
     }
 
@@ -720,8 +825,14 @@ impl Canvas {
             Some((_, a)) if a <= 0.0 => "fill=\"none\"".to_string(),
             Some((c, a)) => format!("fill=\"{}\" fill-opacity=\"{a:.4}\"", c.svg()),
         };
-        let rule = if even_odd { " fill-rule=\"evenodd\"" } else { "" };
-        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| s.svg().replacen("fill=\"none\" ", "", 1));
+        let rule = if even_odd {
+            " fill-rule=\"evenodd\""
+        } else {
+            ""
+        };
+        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| {
+            s.svg().replacen("fill=\"none\" ", "", 1)
+        });
         let _ = writeln!(self.body, "<path d=\"{d}\" {fill_attr}{rule} {stroke}/>");
     }
 
@@ -740,13 +851,21 @@ impl Canvas {
         px_h: u32,
         rgba: &[u8],
     ) -> Result<(), String> {
-        let expected = (px_w as usize).saturating_mul(px_h as usize).saturating_mul(4);
+        let expected = (px_w as usize)
+            .saturating_mul(px_h as usize)
+            .saturating_mul(4);
         if rgba.len() != expected || px_w == 0 || px_h == 0 {
-            return Err(format!("invalid raster buffer: {px_w}x{px_h}, {} bytes", rgba.len()));
+            return Err(format!(
+                "invalid raster buffer: {px_w}x{px_h}, {} bytes",
+                rgba.len()
+            ));
         }
-        let mut pixmap = tiny_skia::Pixmap::new(px_w, px_h).ok_or("failed to allocate raster pixmap")?;
+        let mut pixmap =
+            tiny_skia::Pixmap::new(px_w, px_h).ok_or("failed to allocate raster pixmap")?;
         pixmap.data_mut().copy_from_slice(rgba);
-        let png_bytes = pixmap.encode_png().map_err(|e| format!("raster PNG encode failed: {e}"))?;
+        let png_bytes = pixmap
+            .encode_png()
+            .map_err(|e| format!("raster PNG encode failed: {e}"))?;
         let b64 = base64_encode(&png_bytes);
         let _ = writeln!(
             self.body,
@@ -763,7 +882,11 @@ impl Canvas {
             let edge = Stroke::solid(color, 0.4 / self.pt_per_px);
             self.rect(x, y, w, h, Some(color), Some(&edge));
         } else {
-            self.fill_alpha(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], color, alpha);
+            self.fill_alpha(
+                &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+                color,
+                alpha,
+            );
         }
     }
 
@@ -777,7 +900,16 @@ impl Canvas {
 
     /// Text with its baseline starting at (x, y), turned `angle` degrees counter-clockwise about that point.
     #[allow(clippy::too_many_arguments)]
-    pub fn text(&mut self, x: f64, y: f64, text: &str, face: Face, size: f64, color: Color, angle: f64) {
+    pub fn text(
+        &mut self,
+        x: f64,
+        y: f64,
+        text: &str,
+        face: Face,
+        size: f64,
+        color: Color,
+        angle: f64,
+    ) {
         if text.trim().is_empty() {
             return;
         }
@@ -791,7 +923,10 @@ impl Canvas {
                 || (!fonts::has_glyph(c, face) && fonts::has_liberation_glyph(c))
         };
         let body = if text.chars().any(needs_liberation) {
-            let reset_style = matches!(face, Face::SansBold | Face::SansItalic | Face::SansBoldItalic);
+            let reset_style = matches!(
+                face,
+                Face::SansBold | Face::SansItalic | Face::SansBoldItalic
+            );
             let tspan_open = if reset_style {
                 "<tspan font-family=\"Liberation Sans\" font-weight=\"normal\" font-style=\"normal\">"
             } else {
@@ -838,7 +973,11 @@ impl Canvas {
 
     /// Begin an SVG group rotated `angle` degrees counter-clockwise about `(cx, cy)`.
     pub fn begin_rotate(&mut self, angle: f64, cx: f64, cy: f64) {
-        let _ = writeln!(self.body, "<g transform=\"rotate({:.4} {cx:.4} {cy:.4})\">", -angle);
+        let _ = writeln!(
+            self.body,
+            "<g transform=\"rotate({:.4} {cx:.4} {cy:.4})\">",
+            -angle
+        );
     }
 
     /// Close the innermost SVG `<g>` group.
@@ -1009,11 +1148,18 @@ impl Canvas {
                 if y < y0 - r || y > y1 + r {
                     continue;
                 }
-                let x_off = if j.rem_euclid(2) == 1 { 0.5 * step } else { 0.0 };
+                let x_off = if j.rem_euclid(2) == 1 {
+                    0.5 * step
+                } else {
+                    0.0
+                };
                 for i in i0..=i1 {
                     let x = i as f64 * step + x_off;
                     if x >= x0 - r && x <= x1 + r {
-                        let _ = writeln!(self.body, "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>");
+                        let _ = writeln!(
+                            self.body,
+                            "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>"
+                        );
                     }
                 }
             }
@@ -1038,11 +1184,18 @@ impl Canvas {
                 if y < y0 - r || y > y1 + r {
                     continue;
                 }
-                let x_off = if j.rem_euclid(2) == 1 { 0.5 * step } else { 0.0 };
+                let x_off = if j.rem_euclid(2) == 1 {
+                    0.5 * step
+                } else {
+                    0.0
+                };
                 for i in i0..=i1 {
                     let x = i as f64 * step + x_off;
                     if x >= x0 - r && x <= x1 + r {
-                        let _ = writeln!(self.body, "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>");
+                        let _ = writeln!(
+                            self.body,
+                            "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>"
+                        );
                     }
                 }
             }
@@ -1103,7 +1256,9 @@ impl Canvas {
             return;
         }
         self.begin_clip_polygons(rings, even_odd);
-        self.draw_hatch_in_bbox(xmin, ymin, xmax, ymax, &counts, color, line_width, spacing, alpha);
+        self.draw_hatch_in_bbox(
+            xmin, ymin, xmax, ymax, &counts, color, line_width, spacing, alpha,
+        );
         self.end_clip();
     }
 
@@ -1121,7 +1276,15 @@ impl Canvas {
         if pts.len() < 3 {
             return;
         }
-        self.hatch_polygons(&[pts.to_vec()], false, pattern, color, line_width, spacing, alpha);
+        self.hatch_polygons(
+            &[pts.to_vec()],
+            false,
+            pattern,
+            color,
+            line_width,
+            spacing,
+            alpha,
+        );
     }
 
     /// Fill a rectangle `(x, y, w, h)` with a pure-vector `<clipPath>`-clipped hatch pattern.
@@ -1146,7 +1309,17 @@ impl Canvas {
             return;
         }
         self.begin_clip(x, y, w, h);
-        self.draw_hatch_in_bbox(x, y, x + w, y + h, &counts, color, line_width, spacing, alpha);
+        self.draw_hatch_in_bbox(
+            x,
+            y,
+            x + w,
+            y + h,
+            &counts,
+            color,
+            line_width,
+            spacing,
+            alpha,
+        );
         self.end_clip();
     }
 
@@ -1176,7 +1349,9 @@ impl Canvas {
         svg2pdf::to_pdf(
             &tree,
             svg2pdf::ConversionOptions::default(),
-            svg2pdf::PageOptions { dpi: (72.0 / self.pt_per_px) as f32 },
+            svg2pdf::PageOptions {
+                dpi: (72.0 / self.pt_per_px) as f32,
+            },
         )
         .map_err(|e| format!("{e:?}"))
     }
@@ -1185,9 +1360,18 @@ impl Canvas {
     pub fn to_png(&self, dpi: f64) -> Result<Vec<u8>, String> {
         let tree = self.tree()?;
         let scale = (self.pt_per_px * dpi / 72.0) as f32;
-        let size = tree.size().to_int_size().scale_by(scale).ok_or("the figure has no area")?;
-        let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the figure has no area")?;
-        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+        let size = tree
+            .size()
+            .to_int_size()
+            .scale_by(scale)
+            .ok_or("the figure has no area")?;
+        let mut pixmap =
+            tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the figure has no area")?;
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
         pixmap.encode_png().map_err(|e| e.to_string())
     }
 
@@ -1210,7 +1394,9 @@ impl Canvas {
         let keep: String = s[..end]
             .split(' ')
             .skip(1)
-            .filter(|a| !a.starts_with("width=") && !a.starts_with("height=") && !a.starts_with("viewBox="))
+            .filter(|a| {
+                !a.starts_with("width=") && !a.starts_with("height=") && !a.starts_with("viewBox=")
+            })
             .map(|a| format!(" {a}"))
             .collect();
         Ok(format!("{header}{keep}{}", &s[end..]))
@@ -1218,7 +1404,11 @@ impl Canvas {
 
     /// Save as PDF, PNG (`dpi` pixels per inch of the page) or SVG, by the file extension.
     pub fn save(&self, path: &Path, dpi: f64) -> Result<(), String> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let bytes = match ext.as_str() {
             "pdf" => self.to_pdf()?,
             "png" => self.to_png(dpi)?,
@@ -1249,16 +1439,21 @@ pub fn pages_to_pdf(pages: &[Canvas]) -> Result<Vec<u8>, String> {
     let page_refs: Vec<(Ref, Ref)> = pages.iter().map(|_| (alloc.bump(), alloc.bump())).collect();
     let mut pdf = Pdf::new();
     pdf.catalog(catalog).pages(tree_ref);
-    pdf.pages(tree_ref).kids(page_refs.iter().map(|p| p.0)).count(pages.len() as i32);
+    pdf.pages(tree_ref)
+        .kids(page_refs.iter().map(|p| p.0))
+        .count(pages.len() as i32);
     for (canvas, &(page_ref, content_ref)) in pages.iter().zip(&page_refs) {
         let tree = canvas.tree()?;
-        let (chunk, svg_ref) =
-            svg2pdf::to_chunk(&tree, svg2pdf::ConversionOptions::default()).map_err(|e| format!("{e:?}"))?;
+        let (chunk, svg_ref) = svg2pdf::to_chunk(&tree, svg2pdf::ConversionOptions::default())
+            .map_err(|e| format!("{e:?}"))?;
         let mut map = std::collections::HashMap::new();
         let chunk = chunk.renumber(|old| *map.entry(old).or_insert_with(|| alloc.bump()));
         let svg_ref = map[&svg_ref];
         // the page in points; the SVG (pixels) scaled onto it
-        let (w, h) = (tree.size().width() as f64 * canvas.pt_per_px, tree.size().height() as f64 * canvas.pt_per_px);
+        let (w, h) = (
+            tree.size().width() as f64 * canvas.pt_per_px,
+            tree.size().height() as f64 * canvas.pt_per_px,
+        );
         let mut page = pdf.page(page_ref);
         page.media_box(Rect::new(0.0, 0.0, w as f32, h as f32));
         page.parent(tree_ref);
@@ -1266,7 +1461,9 @@ pub fn pages_to_pdf(pages: &[Canvas]) -> Result<Vec<u8>, String> {
         page.resources().x_objects().pair(Name(b"S1"), svg_ref);
         page.finish();
         let mut content = Content::new();
-        content.transform([w as f32, 0.0, 0.0, h as f32, 0.0, 0.0]).x_object(Name(b"S1"));
+        content
+            .transform([w as f32, 0.0, 0.0, h as f32, 0.0, 0.0])
+            .x_object(Name(b"S1"));
         pdf.stream(content_ref, &content.finish());
         pdf.extend(&chunk);
     }
@@ -1284,14 +1481,25 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Save several figures as one document: a PDF with one page per figure (as ROOT's `Print("x.pdf(")` ...
 /// `Print("x.pdf)")` writes them); for PNG and SVG one file per figure, `<name>_page<i>.<ext>` (counting from 0, the
 /// names Combine gives its canvases), or just `path` when there is one figure. Returns the files written.
-pub fn save_pages(pages: &[Canvas], path: &Path, dpi: f64) -> Result<Vec<std::path::PathBuf>, String> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+pub fn save_pages(
+    pages: &[Canvas],
+    path: &Path,
+    dpi: f64,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if pages.len() == 1 {
         pages[0].save(path, dpi)?;
         return Ok(vec![path.to_path_buf()]);
     }
     if ext != "pdf" {
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("figure");
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("figure");
         let mut out = Vec::new();
         for (i, p) in pages.iter().enumerate() {
             let file = path.with_file_name(format!("{stem}_page{i}.{ext}"));
@@ -1306,7 +1514,10 @@ pub fn save_pages(pages: &[Canvas], path: &Path, dpi: f64) -> Result<Vec<std::pa
 
 /// The opening of an SVG element `w` x `h` user units shown at `page` points.
 fn svg_header(w: f64, h: f64, page: (f64, f64)) -> String {
-    format!("<svg width=\"{:.3}pt\" height=\"{:.3}pt\" viewBox=\"0 0 {w} {h}\"", page.0, page.1)
+    format!(
+        "<svg width=\"{:.3}pt\" height=\"{:.3}pt\" viewBox=\"0 0 {w} {h}\"",
+        page.0, page.1
+    )
 }
 
 #[cfg(test)]
@@ -1321,7 +1532,9 @@ mod tests {
         c.crop_to_ink(6.0).unwrap();
         assert_eq!(c.page, (32.0, 32.0));
         assert_eq!(c.view, Some((14.0, 4.0)));
-        assert!(c.svg().contains("viewBox=\"14.0000 4.0000 32.0000 32.0000\""));
+        assert!(c
+            .svg()
+            .contains("viewBox=\"14.0000 4.0000 32.0000 32.0000\""));
     }
 
     #[test]
@@ -1334,7 +1547,11 @@ mod tests {
         c.save(&path, 72.0).unwrap();
         let s = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_file(&path);
-        assert!(s.starts_with("<svg width=\"51.000pt\" height=\"26.000pt\" viewBox=\"0 0 102 52\""), "{}", &s[..200]);
+        assert!(
+            s.starts_with("<svg width=\"51.000pt\" height=\"26.000pt\" viewBox=\"0 0 102 52\""),
+            "{}",
+            &s[..200]
+        );
         assert!(s.contains("xmlns=\"http://www.w3.org/2000/svg\""));
     }
 
@@ -1361,7 +1578,11 @@ mod tests {
         // Pixel-level check via resvg at 1:1 scale: ink in the ring, pure white inside the hole
         let tree = c.tree().unwrap();
         let mut pixmap = tiny_skia::Pixmap::new(120, 120).unwrap();
-        resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::identity(),
+            &mut pixmap.as_mut(),
+        );
         let pixel = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().demultiply();
 
         // Inside the inner hole [40..80] x [40..80]: every pixel MUST be pure white!
@@ -1392,7 +1613,10 @@ mod tests {
                 }
             }
         }
-        assert!(inked > 200, "expected visible red hatch ink inside annulus, got {inked} pixels");
+        assert!(
+            inked > 200,
+            "expected visible red hatch ink inside annulus, got {inked} pixels"
+        );
     }
 
     #[test]
@@ -1404,11 +1628,16 @@ mod tests {
 
         let segs1 = c1.svg().matches('L').count();
         let segs3 = c3.svg().matches('L').count();
-        assert!(segs3 >= segs1 * 2 + 2, "expected /// ({segs3}) to be ~3x denser than / ({segs1})");
+        assert!(
+            segs3 >= segs1 * 2 + 2,
+            "expected /// ({segs3}) to be ~3x denser than / ({segs1})"
+        );
 
         // Exercise every supported hatch token and verify PNG + PDF render cleanly
         let mut all = Canvas::new(360.0, 120.0, 1.0);
-        let patterns = ["/", "\\", "x", "X", "///", "\\\\\\", "xxx", "|", "-", "+", ".", "o"];
+        let patterns = [
+            "/", "\\", "x", "X", "///", "\\\\\\", "xxx", "|", "-", "+", ".", "o",
+        ];
         for (idx, pat) in patterns.iter().enumerate() {
             let col = idx % 6;
             let row = idx / 6;
@@ -1436,7 +1665,13 @@ mod tests {
         let rounded = base.round().with_alpha(0.6);
         let mut c = Canvas::new(100.0, 100.0, 1.0);
         c.polyline_styled(&[(10.0, 10.0), (50.0, 80.0), (90.0, 20.0)], rounded);
-        c.line_styled(5.0, 5.0, 95.0, 5.0, Stroke::solid(Color::RED, 3.0).with_cap(LineCap::Square));
+        c.line_styled(
+            5.0,
+            5.0,
+            95.0,
+            5.0,
+            Stroke::solid(Color::RED, 3.0).with_cap(LineCap::Square),
+        );
         c.polygon_styled(
             &[(20.0, 20.0), (40.0, 20.0), (30.0, 40.0)],
             Stroke::dashed(Color::BLACK, 1.5, vec![4.0, 2.0]).with_join(LineJoin::Bevel),
@@ -1458,13 +1693,49 @@ mod tests {
     fn rounded_rect_arrows_and_triangle_markers() {
         let mut c = Canvas::new(200.0, 120.0, 1.0);
         let border = Stroke::solid(Color(0.2, 0.2, 0.2), 1.5);
-        c.rounded_rect(10.0, 10.0, 80.0, 40.0, 8.0, Some(Color(0.95, 0.95, 0.98)), 0.85, Some(&border));
+        c.rounded_rect(
+            10.0,
+            10.0,
+            80.0,
+            40.0,
+            8.0,
+            Some(Color(0.95, 0.95, 0.98)),
+            0.85,
+            Some(&border),
+        );
         // Radius larger than half height is clamped cleanly
-        c.rounded_rect(100.0, 10.0, 80.0, 20.0, 50.0, Some(Color::WHITE), 1.0, Some(&border));
+        c.rounded_rect(
+            100.0,
+            10.0,
+            80.0,
+            20.0,
+            50.0,
+            Some(Color::WHITE),
+            1.0,
+            Some(&border),
+        );
 
         // Single-ended and double-ended arrows
-        c.arrow(20.0, 75.0, 100.0, 75.0, Stroke::solid(Color::RED, 2.5), 12.0, 8.0, false);
-        c.arrow(20.0, 98.0, 120.0, 98.0, Stroke::solid(Color::BLACK, 2.0).round(), 10.0, 7.0, true);
+        c.arrow(
+            20.0,
+            75.0,
+            100.0,
+            75.0,
+            Stroke::solid(Color::RED, 2.5),
+            12.0,
+            8.0,
+            false,
+        );
+        c.arrow(
+            20.0,
+            98.0,
+            120.0,
+            98.0,
+            Stroke::solid(Color::BLACK, 2.0).round(),
+            10.0,
+            7.0,
+            true,
+        );
 
         // Directional triangle markers: up (90), down (-90), right (0), left (180)
         c.triangle_marker(150.0, 75.0, 90.0, 12.0, Some(Color::RED), Some(&border));

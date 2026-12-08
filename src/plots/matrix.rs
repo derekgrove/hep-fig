@@ -15,7 +15,8 @@ use crate::render::zaxis::PaletteAxis;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::cmap::{
-    color_index_for, luminance, parse_custom_palette, quantize_colors, resolve_palette_colors, NamedPalette,
+    color_index_for, luminance, parse_custom_palette, quantize_colors, resolve_palette_colors,
+    NamedPalette,
 };
 use super::{draw_annotations, draw_header_above, draw_ref_lines, json_opt_f64_vec, Meta};
 
@@ -80,53 +81,92 @@ impl MatrixSpec {
                 .and_then(Value::as_array)
                 .ok_or_else(|| format!("missing string array \"{key}\""))?
                 .iter()
-                .map(|x| x.as_str().map(String::from).ok_or_else(|| format!("\"{key}\" must contain strings")))
+                .map(|x| {
+                    x.as_str()
+                        .map(String::from)
+                        .ok_or_else(|| format!("\"{key}\" must contain strings"))
+                })
                 .collect()
         };
         let x_labels = strings("x_labels")?;
         if x_labels.is_empty() {
             return Err("\"x_labels\" cannot be empty".into());
         }
-        let y_labels = if v.get("y_labels").is_some() { strings("y_labels")? } else { x_labels.clone() };
-        let rows_v = v.get("values").and_then(Value::as_array).ok_or("missing 2D array \"values\"")?;
+        let y_labels = if v.get("y_labels").is_some() {
+            strings("y_labels")?
+        } else {
+            x_labels.clone()
+        };
+        let rows_v = v
+            .get("values")
+            .and_then(Value::as_array)
+            .ok_or("missing 2D array \"values\"")?;
         if rows_v.len() != y_labels.len() {
-            return Err(format!("\"values\" has {} rows, expected {} to match y_labels", rows_v.len(), y_labels.len()));
+            return Err(format!(
+                "\"values\" has {} rows, expected {} to match y_labels",
+                rows_v.len(),
+                y_labels.len()
+            ));
         }
         let mut values = Vec::with_capacity(rows_v.len());
         for (r, row) in rows_v.iter().enumerate() {
-            let arr = row.as_array().ok_or_else(|| format!("values[{r}] is not an array"))?;
+            let arr = row
+                .as_array()
+                .ok_or_else(|| format!("values[{r}] is not an array"))?;
             if arr.len() != x_labels.len() {
-                return Err(format!("values[{r}] has {} columns, expected {}", arr.len(), x_labels.len()));
+                return Err(format!(
+                    "values[{r}] has {} columns, expected {}",
+                    arr.len(),
+                    x_labels.len()
+                ));
             }
             let nums: Result<Vec<f64>, String> = arr
                 .iter()
                 .enumerate()
-                .map(|(c, x)| x.as_f64().ok_or_else(|| format!("values[{r}][{c}] is not a number")))
+                .map(|(c, x)| {
+                    x.as_f64()
+                        .ok_or_else(|| format!("values[{r}][{c}] is not a number"))
+                })
                 .collect();
             values.push(nums?);
         }
         let custom_palette = parse_custom_palette(&v, theme)?;
-        let (pal, palette_reversed) = NamedPalette::parse(v.get("palette").and_then(Value::as_str), NamedPalette::RdBu);
-        let n_levels = v.get("n_levels").and_then(Value::as_u64).map(|n| (n as usize).clamp(2, 255));
+        let (pal, palette_reversed) =
+            NamedPalette::parse(v.get("palette").and_then(Value::as_str), NamedPalette::RdBu);
+        let n_levels = v
+            .get("n_levels")
+            .and_then(Value::as_u64)
+            .map(|n| (n as usize).clamp(2, 255));
         let z_levels = match json_opt_f64_vec(&v, "z_levels")? {
             Some(lv) => {
                 if lv.len() < 2
                     || lv.windows(2).any(|w| {
-                        !w[0].is_finite() || !w[1].is_finite() || w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater)
+                        !w[0].is_finite()
+                            || !w[1].is_finite()
+                            || w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater)
                     })
                 {
-                    return Err("\"z_levels\" must be finite and strictly increasing with >= 2 values".into());
+                    return Err(
+                        "\"z_levels\" must be finite and strictly increasing with >= 2 values"
+                            .into(),
+                    );
                 }
                 Some(lv)
             }
             None => None,
         };
-        let z_scale_log = v.get("z_scale").and_then(Value::as_str).and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
-            "log" | "log10" | "logarithmic" => Some(true),
-            "lin" | "linear" => Some(false),
-            _ => None,
+        let z_scale_log = v.get("z_scale").and_then(Value::as_str).and_then(|s| {
+            match s.trim().to_ascii_lowercase().as_str() {
+                "log" | "log10" | "logarithmic" => Some(true),
+                "lin" | "linear" => Some(false),
+                _ => None,
+            }
         });
-        let log_z = v.get("log_z").and_then(Value::as_bool).or(z_scale_log).unwrap_or(false);
+        let log_z = v
+            .get("log_z")
+            .and_then(Value::as_bool)
+            .or(z_scale_log)
+            .unwrap_or(false);
         let z_range = v.get("z_range").and_then(Value::as_array).and_then(|a| {
             let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
             (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
@@ -146,9 +186,16 @@ impl MatrixSpec {
             .and_then(Value::as_f64)
             .filter(|s| s.is_finite())
             .map(|s| s.clamp(0.006, 0.06));
-        let z_title = v.get("z_title").and_then(Value::as_str).unwrap_or("Correlation coefficient").to_string();
+        let z_title = v
+            .get("z_title")
+            .and_then(Value::as_str)
+            .unwrap_or("Correlation coefficient")
+            .to_string();
         let precision = v.get("precision").and_then(Value::as_u64).unwrap_or(2) as usize;
-        let show_values = v.get("show_values").and_then(Value::as_bool).unwrap_or(true);
+        let show_values = v
+            .get("show_values")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         Ok(MatrixSpec {
             meta,
             x_labels,
@@ -187,7 +234,8 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
     let pad_rect = PadRect::canvas(w, h);
     let pad = pad_rect.text();
 
-    let base_colors = resolve_palette_colors(spec.palette, spec.palette_reversed, &spec.custom_palette);
+    let base_colors =
+        resolve_palette_colors(spec.palette, spec.palette_reversed, &spec.custom_palette);
     let discrete_n = spec
         .z_levels
         .as_ref()
@@ -208,7 +256,9 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
                 .flatten()
                 .copied()
                 .filter(|v| v.is_finite() && (!spec.log_z || *v > 0.0))
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                    (a.min(v), b.max(v))
+                });
             if spec.log_z {
                 if lo.is_finite() && hi.is_finite() {
                     (lo.max(1e-6), hi.max(lo * 10.0))
@@ -216,8 +266,16 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
                     (1.0, 100.0)
                 }
             } else if spec.custom_palette.is_empty() && spec.palette.is_diverging() {
-                let m = if lo.is_finite() && hi.is_finite() { lo.abs().max(hi.abs()) } else { 1.0 };
-                if m <= 1.001 { (-1.0, 1.0) } else { (-m, m) }
+                let m = if lo.is_finite() && hi.is_finite() {
+                    lo.abs().max(hi.abs())
+                } else {
+                    1.0
+                };
+                if m <= 1.001 {
+                    (-1.0, 1.0)
+                } else {
+                    (-m, m)
+                }
             } else if hi > lo {
                 (lo, hi)
             } else if lo.is_finite() {
@@ -241,10 +299,13 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
     let base_xsize = spec
         .x_label_size
         .unwrap_or_else(|| (0.032 * (8.0 / nx.max(8) as f64).sqrt()).clamp(0.009, 0.032));
-    let (est_max_xw, est_max_xh) = spec.x_labels.iter().fold((0.0f64, 0.0f64), |(mw, mh), lbl| {
-        let sz = Latex::new(lbl, 0.0, 0.0, base_xsize, theme.font, 12).size(&pad);
-        (mw.max(sz.width), mh.max(sz.height()))
-    });
+    let (est_max_xw, est_max_xh) = spec
+        .x_labels
+        .iter()
+        .fold((0.0f64, 0.0f64), |(mw, mh), lbl| {
+            let sz = Latex::new(lbl, 0.0, 0.0, base_xsize, theme.font, 12).size(&pad);
+            (mw.max(sz.width), mh.max(sz.height()))
+        });
     let x_angle = spec.x_label_angle.unwrap_or_else(|| {
         let diag = std::f64::consts::FRAC_1_SQRT_2;
         if nx >= 15
@@ -269,22 +330,32 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
         }
         sz
     };
-    let (mut max_xw, mut max_xh) = spec.x_labels.iter().fold((0.0f64, 0.0f64), |(mw, mh), lbl| {
-        let sz = Latex::new(lbl, 0.0, 0.0, xsize, theme.font, 12).size(&pad);
-        (mw.max(sz.width), mh.max(sz.height()))
-    });
+    let (mut max_xw, mut max_xh) = spec
+        .x_labels
+        .iter()
+        .fold((0.0f64, 0.0f64), |(mw, mh), lbl| {
+            let sz = Latex::new(lbl, 0.0, 0.0, xsize, theme.font, 12).size(&pad);
+            (mw.max(sz.width), mh.max(sz.height()))
+        });
     let x_rad = x_angle.abs().to_radians();
-    let x_title_pad = if !spec.meta.x_title.is_empty() { 34.0 } else { 10.0 };
+    let x_title_pad = if !spec.meta.x_title.is_empty() {
+        34.0
+    } else {
+        10.0
+    };
     let needed_bot = 12.0 + max_xw * x_rad.sin() + max_xh * x_rad.cos() + x_title_pad;
     let bot_m = (needed_bot / h).clamp(0.16, 0.40);
     if spec.x_label_size.is_none() && needed_bot > bot_m * h {
         let avail_depth = (bot_m * h - 12.0 - x_title_pad).max(24.0);
         let cur_depth = (max_xw * x_rad.sin() + max_xh * x_rad.cos()).max(1.0);
         xsize = (xsize * (avail_depth / cur_depth)).max(0.006);
-        let m = spec.x_labels.iter().fold((0.0f64, 0.0f64), |(mw, mh), lbl| {
-            let sz = Latex::new(lbl, 0.0, 0.0, xsize, theme.font, 12).size(&pad);
-            (mw.max(sz.width), mh.max(sz.height()))
-        });
+        let m = spec
+            .x_labels
+            .iter()
+            .fold((0.0f64, 0.0f64), |(mw, mh), lbl| {
+                let sz = Latex::new(lbl, 0.0, 0.0, xsize, theme.font, 12).size(&pad);
+                (mw.max(sz.width), mh.max(sz.height()))
+            });
         max_xw = m.0;
         max_xh = m.1;
     }
@@ -302,11 +373,17 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
     let max_yw = spec
         .y_labels
         .iter()
-        .map(|l| Latex::new(l, 0.0, 0.0, ysize, theme.font, 32).size(&pad).width)
+        .map(|l| {
+            Latex::new(l, 0.0, 0.0, ysize, theme.font, 32)
+                .size(&pad)
+                .width
+        })
         .fold(0.0f64, f64::max);
     let left_m = ((max_yw + 24.0) / w).clamp(0.16, 0.34);
 
-    let f = pad_rect.frame(left_m, right_m, bot_m, top_m, 0.0, nx as f64, 0.0, ny as f64);
+    let f = pad_rect.frame(
+        left_m, right_m, bot_m, top_m, 0.0, nx as f64, 0.0, ny as f64,
+    );
     let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
     let cell_w = (f.x1 - f.x0) / nx as f64;
     let cell_h = (f.bottom - f.top) / ny as f64;
@@ -325,7 +402,14 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
     let _ = max_xh;
     let ndivz = discrete_n.map(|n| n as i32).unwrap_or(50);
 
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, Some(Color::WHITE), None);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        Some(Color::WHITE),
+        None,
+    );
 
     // Draw coloured cells (row 0 = top, row ny-1 = bottom)
     for r in 0..ny {
@@ -355,15 +439,28 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
                 if txt == "-0.00" || txt == "-0.0" || txt == "-0" {
                     txt = txt.trim_start_matches('-').to_string();
                 }
-                let ink = if luminance(fill) < 0.48 { Color::WHITE } else { Color::BLACK };
+                let ink = if luminance(fill) < 0.48 {
+                    Color::WHITE
+                } else {
+                    Color::BLACK
+                };
                 let mut sz = (0.34 * cell_h / pad.height).min(0.036);
-                let tw = Latex::new(&txt, 0.0, 0.0, sz, theme.font, 22).size(&pad).width;
+                let tw = Latex::new(&txt, 0.0, 0.0, sz, theme.font, 22)
+                    .size(&pad)
+                    .width;
                 if tw > 0.84 * cell_w && tw > 0.0 {
                     sz *= 0.84 * cell_w / tw;
                 }
-                Latex::new(&txt, pix(x0 + 0.5 * cell_w), pix(y0 + 0.5 * cell_h), sz, theme.font, 22)
-                    .color(ink)
-                    .draw(&mut c, &pad);
+                Latex::new(
+                    &txt,
+                    pix(x0 + 0.5 * cell_w),
+                    pix(y0 + 0.5 * cell_h),
+                    sz,
+                    theme.font,
+                    22,
+                )
+                .color(ink)
+                .draw(&mut c, &pad);
             }
         }
     }
@@ -379,11 +476,41 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
         c.line(f.x0, y, f.x1, y, &sep);
     }
     c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
-    draw_ref_lines(&mut c, &pad, &f, &spec.meta.vlines, &spec.meta.hlines, theme);
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, true);
+    draw_ref_lines(
+        &mut c,
+        &pad,
+        &f,
+        &spec.meta.vlines,
+        &spec.meta.hlines,
+        theme,
+    );
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        true,
+    );
     c.end_clip();
-    c.rect(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top, None, Some(&black));
-    draw_annotations(&mut c, &pad, &pad_rect, &f, &spec.meta.annotations, theme.font, false);
+    c.rect(
+        f.x0,
+        f.top,
+        f.x1 - f.x0,
+        f.bottom - f.top,
+        None,
+        Some(&black),
+    );
+    draw_annotations(
+        &mut c,
+        &pad,
+        &pad_rect,
+        &f,
+        &spec.meta.annotations,
+        theme.font,
+        false,
+    );
 
     // X-axis tick labels with exact alignment for the resolved rotation angle
     let x_align: u8 = if x_angle <= -75.0 {
@@ -399,9 +526,16 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
     };
     for (col, lbl) in spec.x_labels.iter().enumerate() {
         let cx = f.x0 + (col as f64 + 0.5) * cell_w;
-        Latex::new(lbl, pix(cx), pix(f.bottom + 8.0), xsize, theme.font, x_align)
-            .angle(x_angle)
-            .draw(&mut c, &pad);
+        Latex::new(
+            lbl,
+            pix(cx),
+            pix(f.bottom + 8.0),
+            xsize,
+            theme.font,
+            x_align,
+        )
+        .angle(x_angle)
+        .draw(&mut c, &pad);
     }
     // Y-axis tick labels (top to bottom)
     let y_avail = (f.x0 - 16.0).max(40.0);
@@ -438,7 +572,15 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
 
     draw_header_above(&mut c, &pad, &f, &spec.meta, 0.040);
     if !spec.meta.x_title.is_empty() {
-        Latex::new(&spec.meta.x_title, pix(0.5 * (f.x0 + f.x1)), pix(h - 18.0), 0.038, theme.font, 22).draw(&mut c, &pad);
+        Latex::new(
+            &spec.meta.x_title,
+            pix(0.5 * (f.x0 + f.x1)),
+            pix(h - 18.0),
+            0.038,
+            theme.font,
+            22,
+        )
+        .draw(&mut c, &pad);
     }
     Ok(c)
 }
@@ -498,7 +640,17 @@ mod tests {
         let n = 35usize;
         let labels: Vec<String> = (0..n).map(|i| format!("CMS_jes_Absolute_{i:02}")).collect();
         let vals: Vec<Vec<f64>> = (0..n)
-            .map(|r| (0..n).map(|c| if r == c { 1.0 } else { 0.35 / (1.0 + (r as f64 - c as f64).abs()) }).collect())
+            .map(|r| {
+                (0..n)
+                    .map(|c| {
+                        if r == c {
+                            1.0
+                        } else {
+                            0.35 / (1.0 + (r as f64 - c as f64).abs())
+                        }
+                    })
+                    .collect()
+            })
             .collect();
         let spec_val = serde_json::json!({
             "x_labels": labels,
@@ -510,7 +662,10 @@ mod tests {
         let svg = draw(&spec).unwrap().svg();
         assert!(!svg.contains("NaN"));
         // 35 >= 15 => auto -90 deg (Canvas::text emits `rotate(90.0000 ...)` for -90 deg)
-        assert!(svg.contains("rotate(90.0000"), "expected -90 deg x labels for 35x35 matrix");
+        assert!(
+            svg.contains("rotate(90.0000"),
+            "expected -90 deg x labels for 35x35 matrix"
+        );
         assert!(svg.contains("CMS_jes_Absolute_00") && svg.contains("CMS_jes_Absolute_34"));
 
         // Explicit angle & sizes override

@@ -105,9 +105,14 @@ fn unpack(ndiv: i32) -> (i32, i32, i32) {
 fn parts(step: f64, n: i32) -> i64 {
     let round = |v: f64| {
         let m = v / 10f64.powf(v.log10().floor());
-        [1.0, 2.0, 2.5, 5.0, 10.0].iter().any(|r| (m - r).abs() < 1e-6 * r)
+        [1.0, 2.0, 2.5, 5.0, 10.0]
+            .iter()
+            .any(|r| (m - r).abs() < 1e-6 * r)
     };
-    (2..=n.max(1) as i64).rev().find(|&k| round(step / k as f64)).unwrap_or(1)
+    (2..=n.max(1) as i64)
+        .rev()
+        .find(|&k| round(step / k as f64))
+        .unwrap_or(1)
 }
 
 /// A number as an axis label: `decimals` places, trailing zeros dropped, a real minus sign.
@@ -144,7 +149,14 @@ pub fn linear(wmin: f64, wmax: f64, ndiv: i32) -> Divisions {
     let at = |v: f64| (v - wmin) / span;
 
     // ticks: walk the finest spacing over the whole axis, ranking each by what it divides
-    let (sub2, sub3) = (parts(step, n2), if n2 > 1 { parts(step / parts(step, n2) as f64, n3) } else { 1 });
+    let (sub2, sub3) = (
+        parts(step, n2),
+        if n2 > 1 {
+            parts(step / parts(step, n2) as f64, n3)
+        } else {
+            1
+        },
+    );
     let per_major = sub2 * sub3;
     let fine = step / per_major as f64;
     let j0 = ((wmin - first) / fine - INSIDE).ceil() as i64;
@@ -158,7 +170,10 @@ pub fn linear(wmin: f64, wmax: f64, ndiv: i32) -> Divisions {
             } else {
                 2
             };
-            Tick { at: at(first + j as f64 * fine), rank }
+            Tick {
+                at: at(first + j as f64 * fine),
+                rank,
+            }
         })
         .collect();
 
@@ -176,10 +191,19 @@ pub fn linear(wmin: f64, wmax: f64, ndiv: i32) -> Divisions {
     let labels = (0..=count)
         .map(|i| {
             let v = first + i as f64 * step;
-            Label { at: at(v), text: label_text(v / scale, decimals) }
+            Label {
+                at: at(v),
+                text: label_text(v / scale, decimals),
+            }
         })
         .collect();
-    Divisions { ticks, labels, exponent, low: first, high: last }
+    Divisions {
+        ticks,
+        labels,
+        exponent,
+        low: first,
+        high: last,
+    }
 }
 
 /// The ticks of an axis with one label per bin (`nbins` bins): one at every bin edge. Beyond 99 bins the count is
@@ -192,7 +216,10 @@ pub fn label_ticks(nbins: usize) -> Vec<Tick> {
     }
     let total = major * minor;
     (0..=total)
-        .map(|k| Tick { at: k as f64 / total.max(1) as f64, rank: if k % minor == 0 { 0 } else { 1 } })
+        .map(|k| Tick {
+            at: k as f64 / total.max(1) as f64,
+            rank: if k % minor == 0 { 0 } else { 1 },
+        })
         .collect()
 }
 
@@ -240,7 +267,10 @@ pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
             }
             let a = at(m as f64 * p);
             if inside(a) {
-                ticks.push(Tick { at: a.clamp(0.0, 1.0), rank: if m == 1 { 0 } else { 1 } });
+                ticks.push(Tick {
+                    at: a.clamp(0.0, 1.0),
+                    rank: if m == 1 { 0 } else { 1 },
+                });
                 if m == 1 {
                     decades.push((d, a.clamp(0.0, 1.0)));
                 }
@@ -254,7 +284,10 @@ pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
         .iter()
         .enumerate()
         .filter(|(i, _)| i % every == 0 || *i == last)
-        .map(|(_, &(d, a))| Label { at: a, text: decade_text(d) })
+        .map(|(_, &(d, a))| Label {
+            at: a,
+            text: decade_text(d),
+        })
         .collect();
     // Narrow log spans (< 2 whole decades inside [wmin, wmax], e.g. [2, 8] or [1.5, 25]):
     // also label the 2x and 5x multiples so the axis is never unlabelled.
@@ -270,7 +303,14 @@ pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
                     let txt = if (-3..=4).contains(&d) {
                         label_text(v, (-d).max(0) as usize)
                     } else {
-                        format!("{m}#times10^{{{}}}", if d < 0 { format!("#minus{}", -d) } else { d.to_string() })
+                        format!(
+                            "{m}#times10^{{{}}}",
+                            if d < 0 {
+                                format!("#minus{}", -d)
+                            } else {
+                                d.to_string()
+                            }
+                        )
                     };
                     sub_labels.push((ac, Label { at: ac, text: txt }));
                 }
@@ -279,7 +319,13 @@ pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
         sub_labels.sort_by(|a, b| a.0.total_cmp(&b.0));
         labels = sub_labels.into_iter().map(|(_, l)| l).collect();
     }
-    Divisions { ticks, labels, exponent: 0, low: 0.0, high: 0.0 }
+    Divisions {
+        ticks,
+        labels,
+        exponent: 0,
+        low: 0.0,
+        high: 0.0,
+    }
 }
 
 /// Where a vertical axis's labels go and which way its ticks point.
@@ -393,13 +439,33 @@ impl VerticalAxis<'_> {
     }
 
     /// Convenience wrapper drawing with a custom [`TickDir`].
-    pub fn draw_with_tick_dir(&self, c: &mut Canvas, pad: &Pad, line: &Stroke, grid: &Stroke, tick_dir: TickDir) {
-        self.draw_with_options(c, pad, line, grid, AxisOptions::default().tick_dir(tick_dir));
+    pub fn draw_with_tick_dir(
+        &self,
+        c: &mut Canvas,
+        pad: &Pad,
+        line: &Stroke,
+        grid: &Stroke,
+        tick_dir: TickDir,
+    ) {
+        self.draw_with_options(
+            c,
+            pad,
+            line,
+            grid,
+            AxisOptions::default().tick_dir(tick_dir),
+        );
     }
 
     /// Draw the axis line, ticks, optional grid lines, and tick labels with [`AxisOptions`]
     /// (custom [`TickDir`] and optional `color` for secondary / split-Y axes).
-    pub fn draw_with_options(&self, c: &mut Canvas, pad: &Pad, line: &Stroke, grid: &Stroke, opts: AxisOptions) {
+    pub fn draw_with_options(
+        &self,
+        c: &mut Canvas,
+        pad: &Pad,
+        line: &Stroke,
+        grid: &Stroke,
+        opts: AxisOptions,
+    ) {
         let (w, h) = self.canvas;
         let len = self.bottom - self.top;
         // the tick length is a fraction of the axis, measured across the canvas so both axes' ticks match
@@ -408,7 +474,11 @@ impl VerticalAxis<'_> {
         let y_of = |at: f64| self.bottom - at * len;
         let colored_line;
         let axis_line = if let Some(col) = opts.color {
-            colored_line = Stroke { color: col, width: line.width, dash: line.dash.clone() };
+            colored_line = Stroke {
+                color: col,
+                width: line.width,
+                dash: line.dash.clone(),
+            };
             &colored_line
         } else {
             line
@@ -451,7 +521,14 @@ impl VerticalAxis<'_> {
                     y -= (ink_bottom - limit).min(0.5 * sz.over);
                 }
             }
-            let mut ltx = Latex::new(&l.text, pixel(x), pixel(y), self.label_size, self.font, align);
+            let mut ltx = Latex::new(
+                &l.text,
+                pixel(x),
+                pixel(y),
+                self.label_size,
+                self.font,
+                align,
+            );
             if let Some(col) = opts.color {
                 ltx = ltx.color(col);
             }
@@ -492,21 +569,30 @@ impl VerticalAxis<'_> {
             self.divisions
                 .labels
                 .iter()
-                .map(|l| Latex::new(&l.text, 0.0, 0.0, self.label_size, self.font, align).size(pad).width)
+                .map(|l| {
+                    Latex::new(&l.text, 0.0, 0.0, self.label_size, self.font, align)
+                        .size(pad)
+                        .width
+                })
                 .fold(0.0f64, f64::max)
         } else {
             0.0
         };
         let title_sz = Latex::new(title, 0.0, 0.0, title_size, self.font, 22).size(pad);
         let min_dx = gap + max_label_w + 0.5 * title_sz.height() + 8.0;
-        let req_dx = if title_offset > 0.0 { 1.6 * title_size * title_offset * w } else { 0.0 };
+        let req_dx = if title_offset > 0.0 {
+            1.6 * title_size * title_offset * w
+        } else {
+            0.0
+        };
         let dx = req_dx.max(min_dx);
         let tx = match self.side {
             Side::Left => self.x - dx,
             Side::Right => self.x + dx,
         };
         let ty = 0.5 * (self.top + self.bottom);
-        let mut ltx = Latex::new(title, pixel(tx), pixel(ty), title_size, self.font, 22).angle(90.0);
+        let mut ltx =
+            Latex::new(title, pixel(tx), pixel(ty), title_size, self.font, 22).angle(90.0);
         if let Some(col) = opts.color {
             ltx = ltx.color(col);
         }
@@ -523,7 +609,14 @@ impl VerticalAxis<'_> {
         title_offset: f64,
         color: Option<Color>,
     ) {
-        self.draw_title_with_options(c, pad, title, title_size, title_offset, AxisOptions::default().with_color(color));
+        self.draw_title_with_options(
+            c,
+            pad,
+            title,
+            title_size,
+            title_offset,
+            AxisOptions::default().with_color(color),
+        );
     }
 }
 
@@ -558,14 +651,33 @@ impl HorizontalAxis<'_> {
     }
 
     /// Convenience wrapper drawing with a custom [`TickDir`].
-    pub fn draw_with_tick_dir(&self, c: &mut Canvas, pad: &Pad, line: &Stroke, grid: &Stroke, tick_dir: TickDir) {
-        self.draw_with_options(c, pad, line, grid, AxisOptions::default().tick_dir(tick_dir));
+    pub fn draw_with_tick_dir(
+        &self,
+        c: &mut Canvas,
+        pad: &Pad,
+        line: &Stroke,
+        grid: &Stroke,
+        tick_dir: TickDir,
+    ) {
+        self.draw_with_options(
+            c,
+            pad,
+            line,
+            grid,
+            AxisOptions::default().tick_dir(tick_dir),
+        );
     }
 
     /// Draw a secondary top horizontal axis with tick labels placed cleanly above `self.y`
     /// (enables labels even when `self.labels == false`).
     pub fn draw_top_labels(&self, c: &mut Canvas, pad: &Pad, line: &Stroke, grid: &Stroke) {
-        self.draw_top_labels_with_options(c, pad, line, grid, AxisOptions::default().label_side(AxisLabelSide::Top));
+        self.draw_top_labels_with_options(
+            c,
+            pad,
+            line,
+            grid,
+            AxisOptions::default().label_side(AxisLabelSide::Top),
+        );
     }
 
     /// Draw a secondary top horizontal axis with custom [`AxisOptions`] (forcing top labels on).
@@ -577,23 +689,49 @@ impl HorizontalAxis<'_> {
         grid: &Stroke,
         opts: AxisOptions,
     ) {
-        self.draw_inner(c, pad, line, grid, opts.label_side(AxisLabelSide::Top), true);
+        self.draw_inner(
+            c,
+            pad,
+            line,
+            grid,
+            opts.label_side(AxisLabelSide::Top),
+            true,
+        );
     }
 
     /// Draw the axis line, ticks, optional grid lines, and tick labels with [`AxisOptions`]
     /// (custom [`TickDir`], [`AxisLabelSide::Top`] / [`AxisLabelSide::Bottom`], and optional `color`).
-    pub fn draw_with_options(&self, c: &mut Canvas, pad: &Pad, line: &Stroke, grid: &Stroke, opts: AxisOptions) {
+    pub fn draw_with_options(
+        &self,
+        c: &mut Canvas,
+        pad: &Pad,
+        line: &Stroke,
+        grid: &Stroke,
+        opts: AxisOptions,
+    ) {
         self.draw_inner(c, pad, line, grid, opts, self.labels);
     }
 
-    fn draw_inner(&self, c: &mut Canvas, pad: &Pad, line: &Stroke, grid: &Stroke, opts: AxisOptions, draw_labels: bool) {
+    fn draw_inner(
+        &self,
+        c: &mut Canvas,
+        pad: &Pad,
+        line: &Stroke,
+        grid: &Stroke,
+        opts: AxisOptions,
+        draw_labels: bool,
+    ) {
         let len = self.right - self.left;
         let major = self.tick_size * len / self.pad_w * self.pad_h;
         let dir = if self.down { 1.0 } else { -1.0 };
         let x_of = |at: f64| self.left + at * len;
         let colored_line;
         let axis_line = if let Some(col) = opts.color {
-            colored_line = Stroke { color: col, width: line.width, dash: line.dash.clone() };
+            colored_line = Stroke {
+                color: col,
+                width: line.width,
+                dash: line.dash.clone(),
+            };
             &colored_line
         } else {
             line
@@ -616,7 +754,11 @@ impl HorizontalAxis<'_> {
                 let tick_clearance = m0.max(m1).max(0.0);
                 let has_sup = self.divisions.labels.iter().any(|l| l.text.contains('^'));
                 let sup_extra = if has_sup { 0.18 * self.label_size } else { 0.0 };
-                pixel(self.y + tick_clearance + (self.label_offset + sup_extra + 0.8 * self.label_size) * self.pad_h)
+                pixel(
+                    self.y
+                        + tick_clearance
+                        + (self.label_offset + sup_extra + 0.8 * self.label_size) * self.pad_h,
+                )
             }
             AxisLabelSide::Top => {
                 let tick_clearance = (-m0.min(m1)).max(0.0);
@@ -624,13 +766,24 @@ impl HorizontalAxis<'_> {
                     .divisions
                     .labels
                     .iter()
-                    .map(|l| Latex::new(&l.text, 0.0, 0.0, self.label_size, self.font, 21).size(pad).under)
+                    .map(|l| {
+                        Latex::new(&l.text, 0.0, 0.0, self.label_size, self.font, 21)
+                            .size(pad)
+                            .under
+                    })
                     .fold(0.0f64, f64::max);
                 pixel(self.y - tick_clearance - self.label_offset * self.pad_h - max_under - 2.0)
             }
         };
         for l in &self.divisions.labels {
-            let mut ltx = Latex::new(&l.text, pixel(x_of(l.at)), baseline, self.label_size, self.font, 21);
+            let mut ltx = Latex::new(
+                &l.text,
+                pixel(x_of(l.at)),
+                baseline,
+                self.label_size,
+                self.font,
+                21,
+            );
             if let Some(col) = opts.color {
                 ltx = ltx.color(col);
             }
@@ -833,7 +986,11 @@ impl CategoricalAxis {
                 .labels
                 .iter()
                 .filter(|s| !s.is_empty())
-                .map(|s| Latex::new(s, 0.0, 0.0, size, self.font, align).size(&pad).width)
+                .map(|s| {
+                    Latex::new(s, 0.0, 0.0, size, self.font, align)
+                        .size(&pad)
+                        .width
+                })
                 .fold(0.0f64, f64::max);
             let avail = 0.90 * bin_w;
             if max_w > avail && max_w > 0.0 {
@@ -846,7 +1003,11 @@ impl CategoricalAxis {
                 .labels
                 .iter()
                 .filter(|s| !s.is_empty())
-                .map(|s| Latex::new(s, 0.0, 0.0, size, self.font, align).size(&pad).height())
+                .map(|s| {
+                    Latex::new(s, 0.0, 0.0, size, self.font, align)
+                        .size(&pad)
+                        .height()
+                })
                 .fold(0.0f64, f64::max);
             let avail_h = 0.84 * pitch;
             if max_h > avail_h && max_h > 0.0 {
@@ -960,7 +1121,10 @@ pub struct BracketTierSpec {
 
 impl BracketTierSpec {
     pub fn new(caption: impl Into<String>, brackets: Vec<(usize, usize, String)>) -> Self {
-        Self { caption: caption.into(), brackets }
+        Self {
+            caption: caption.into(),
+            brackets,
+        }
     }
 }
 
@@ -979,16 +1143,25 @@ impl TierGeometry {
         let tier_gap = (0.30 * em).clamp(5.0, 10.0);
         let mut text_h = (em * 1.08).max(12.0);
         if !tier.caption.is_empty() {
-            let h = Latex::new(&tier.caption, 0.0, 0.0, font_size, font, 32).size(&pad).height();
+            let h = Latex::new(&tier.caption, 0.0, 0.0, font_size, font, 32)
+                .size(&pad)
+                .height();
             text_h = text_h.max(h);
         }
         for (_, _, lbl) in &tier.brackets {
             if !lbl.is_empty() {
-                let h = Latex::new(lbl, 0.0, 0.0, font_size, font, 22).size(&pad).height();
+                let h = Latex::new(lbl, 0.0, 0.0, font_size, font, 22)
+                    .size(&pad)
+                    .height();
                 text_h = text_h.max(h);
             }
         }
-        Self { hook_h, text_gap, text_h, tier_gap }
+        Self {
+            hook_h,
+            text_gap,
+            text_h,
+            tier_gap,
+        }
     }
 
     fn total_height(&self) -> f64 {
@@ -997,11 +1170,19 @@ impl TierGeometry {
 }
 
 /// Exact vertical space in canvas pixels required by `tiers` rendered with `font_size` and `font`.
-pub fn bracket_tiers_height_with_font(tiers: &[BracketTierSpec], font_size: f64, font: u16, pad: Pad) -> f64 {
+pub fn bracket_tiers_height_with_font(
+    tiers: &[BracketTierSpec],
+    font_size: f64,
+    font: u16,
+    pad: Pad,
+) -> f64 {
     if tiers.is_empty() || font_size <= 0.0 {
         return 0.0;
     }
-    tiers.iter().map(|t| TierGeometry::for_tier(t, font_size, font, pad).total_height()).sum()
+    tiers
+        .iter()
+        .map(|t| TierGeometry::for_tier(t, font_size, font, pad).total_height())
+        .sum()
 }
 
 /// Exact vertical space in canvas pixels required by `tiers` rendered with default font `42`.
@@ -1060,12 +1241,16 @@ pub fn draw_bracket_tiers_styled(
             if !label.is_empty() {
                 let span_w = (bx1 - bx0).max(8.0);
                 let mut draw_size = font_size;
-                let tw = Latex::new(label, 0.0, 0.0, draw_size, font, 22).size(&pad).width;
+                let tw = Latex::new(label, 0.0, 0.0, draw_size, font, 22)
+                    .size(&pad)
+                    .width;
                 if tw > span_w + 2.0 && tw > 0.0 {
                     draw_size = (draw_size * (span_w / tw)).max(font_size * 0.55).max(0.012);
                 }
                 let xc = pixel(0.5 * (bx0 + bx1));
-                Latex::new(label, xc, pixel(label_cy), draw_size, font, 22).color(text_color).draw(c, &pad);
+                Latex::new(label, xc, pixel(label_cy), draw_size, font, 22)
+                    .color(text_color)
+                    .draw(c, &pad);
             }
         }
 
@@ -1073,12 +1258,20 @@ pub fn draw_bracket_tiers_styled(
             let anchor_x = pixel((x0 - 10.0).max(4.0));
             let avail = (anchor_x - 4.0).max(16.0);
             let mut cap_size = font_size;
-            let tw = Latex::new(&tier.caption, 0.0, 0.0, cap_size, font, 32).size(&pad).width;
+            let tw = Latex::new(&tier.caption, 0.0, 0.0, cap_size, font, 32)
+                .size(&pad)
+                .width;
             if tw > avail && tw > 0.0 {
                 cap_size = (cap_size * (avail / tw)).max(0.014);
             }
-            let final_w = Latex::new(&tier.caption, 0.0, 0.0, cap_size, font, 32).size(&pad).width;
-            let draw_x = if anchor_x - final_w < 4.0 { pixel(4.0 + final_w) } else { anchor_x };
+            let final_w = Latex::new(&tier.caption, 0.0, 0.0, cap_size, font, 32)
+                .size(&pad)
+                .width;
+            let draw_x = if anchor_x - final_w < 4.0 {
+                pixel(4.0 + final_w)
+            } else {
+                anchor_x
+            };
             Latex::new(&tier.caption, draw_x, pixel(label_cy), cap_size, font, 32)
                 .color(text_color)
                 .draw(c, &pad);
@@ -1127,10 +1320,20 @@ pub fn pixel(v: f64) -> f64 {
 pub fn format_g(v: f64, prec: usize) -> String {
     let p = prec.max(1);
     if v == 0.0 {
-        return if v.is_sign_negative() { "-0".into() } else { "0".into() };
+        return if v.is_sign_negative() {
+            "-0".into()
+        } else {
+            "0".into()
+        };
     }
     if !v.is_finite() {
-        return if v.is_nan() { "nan".into() } else if v > 0.0 { "inf".into() } else { "-inf".into() };
+        return if v.is_nan() {
+            "nan".into()
+        } else if v > 0.0 {
+            "inf".into()
+        } else {
+            "-inf".into()
+        };
     }
     // the exponent after rounding to p significant digits
     let e = format!("{:.*e}", p - 1, v);
@@ -1203,7 +1406,10 @@ mod tests {
     fn linear_labels_and_ticks() {
         // the significance figure's y axis
         let d = linear(0.0, 5.0, 510);
-        assert_eq!(texts(&d), ["0", "0.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5"]);
+        assert_eq!(
+            texts(&d),
+            ["0", "0.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5"]
+        );
         assert_eq!(ranks(&d), [11, 40, 0]);
         assert_eq!((d.low, d.high, d.exponent), (0.0, 5.0, 0));
         // a colour scale, no secondary ticks
@@ -1221,9 +1427,15 @@ mod tests {
         assert_eq!(ranks(&d), [5, 24, 0]);
         assert_eq!(texts(&linear(-3.9, 3.9, 505)), ["#minus2", "0", "2"]);
         // a range a hair longer than ten steps of 50 gets steps of 100 (the limits figures' x axis)
-        assert_eq!(texts(&linear(0.0, 501.0, 510)), ["0", "100", "200", "300", "400", "500"]);
+        assert_eq!(
+            texts(&linear(0.0, 501.0, 510)),
+            ["0", "100", "200", "300", "400", "500"]
+        );
         assert_eq!(texts(&linear(21.0, 498.0, 510))[0], "50");
-        assert_eq!(texts(&linear(3.0, 150.0, 510)), ["20", "40", "60", "80", "100", "120", "140"]);
+        assert_eq!(
+            texts(&linear(3.0, 150.0, 510)),
+            ["20", "40", "60", "80", "100", "120", "140"]
+        );
         // steps split into round parts: 0.5 in quarters, 0.2 in quarters, 1 in fifths
         assert_eq!(ranks(&linear(0.0, 2.0, 405)), [5, 4, 0]);
         assert_eq!(ranks(&linear(0.6, 1.4, 505)), [5, 12, 0]);
@@ -1236,7 +1448,10 @@ mod tests {
     #[test]
     fn powers_of_ten_factored_out() {
         let d = linear(0.0, 0.00012, 510);
-        assert_eq!(texts(&d), ["0", "0.02", "0.04", "0.06", "0.08", "0.1", "0.12"]);
+        assert_eq!(
+            texts(&d),
+            ["0", "0.02", "0.04", "0.06", "0.08", "0.1", "0.12"]
+        );
         assert_eq!(d.exponent, -3);
         let d = linear(0.0, 250000.0, 510);
         assert_eq!(texts(&d), ["0", "50", "100", "150", "200", "250"]);
@@ -1275,7 +1490,10 @@ mod tests {
         assert_eq!(ranks(&log(0.003, 0.7, 10, 0.77)), [2, 21, 0]);
         assert_eq!(ranks(&log(12.0, 40000.0, 10, 0.77)), [3, 27, 0]);
         let d = log(1.0, 1e5, 10, 0.77);
-        assert_eq!(texts(&d), ["1", "10", "10^{2}", "10^{3}", "10^{4}", "10^{5}"]);
+        assert_eq!(
+            texts(&d),
+            ["1", "10", "10^{2}", "10^{3}", "10^{4}", "10^{5}"]
+        );
         // many decades: every other labelled, 5x ticks only
         let d = log(1.0, 1e30, 10, 0.77);
         assert_eq!(texts(&d).len(), 11);
@@ -1287,7 +1505,10 @@ mod tests {
     fn drawing() {
         let d = linear(0.0, 500.0, 510);
         let mut c = Canvas::new(696.0, 572.0, 0.8);
-        let pad = Pad { height: 572.0, ttf_height: 572.0 };
+        let pad = Pad {
+            height: 572.0,
+            ttf_height: 572.0,
+        };
         let line = Stroke::solid(super::super::canvas::Color::BLACK, 1.0);
         VerticalAxis {
             x: 100.0,
@@ -1306,8 +1527,14 @@ mod tests {
         .draw(&mut c, &pad, &line, &line);
         let svg = c.svg();
         // the axis, the ticks and a grid line at each major one
-        assert_eq!(svg.matches("<line").count(), 1 + d.ticks.len() + d.labels.len());
-        assert!(svg.contains("x2=\"116.2"), "a 0.03 tick on a 446 px axis is about 16 px");
+        assert_eq!(
+            svg.matches("<line").count(),
+            1 + d.ticks.len() + d.labels.len()
+        );
+        assert!(
+            svg.contains("x2=\"116.2"),
+            "a 0.03 tick on a 446 px axis is about 16 px"
+        );
         assert_eq!(svg.matches("<text").count(), d.labels.len());
     }
 
@@ -1316,7 +1543,10 @@ mod tests {
         let yd = linear(0.0, 500.0, 510);
         let xd = linear(200.0, 1200.0, 510);
         let mut c = Canvas::new(900.0, 700.0, 566.9 / 900.0);
-        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let pad = Pad {
+            height: 700.0,
+            ttf_height: 700.0,
+        };
         let line = Stroke::solid(super::super::canvas::Color::BLACK, 1.0);
         let bottom = 605.0;
         VerticalAxis {
@@ -1355,9 +1585,13 @@ mod tests {
         let find_y = |label: &str, last: bool| -> f64 {
             let needle = format!(">{label}</text>");
             let ln = if last {
-                svg.lines().rfind(|l| l.contains(&needle)).expect("label present")
+                svg.lines()
+                    .rfind(|l| l.contains(&needle))
+                    .expect("label present")
             } else {
-                svg.lines().find(|l| l.contains(&needle)).expect("label present")
+                svg.lines()
+                    .find(|l| l.contains(&needle))
+                    .expect("label present")
             };
             let ys = ln.split("y=\"").nth(1).unwrap().split('"').next().unwrap();
             ys.parse::<f64>().unwrap()
@@ -1390,7 +1624,10 @@ mod tests {
     #[test]
     fn tick_dir_secondary_axes_and_bit_identical_defaults() {
         let d = linear(0.0, 100.0, 505);
-        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let pad = Pad {
+            height: 700.0,
+            ttf_height: 700.0,
+        };
         let line = Stroke::solid(Color::BLACK, 1.0);
 
         // VerticalAxis::draw vs AxisOptions::default() must be byte-identical
@@ -1418,23 +1655,39 @@ mod tests {
         let mut c_out = Canvas::new(900.0, 700.0, 566.9 / 900.0);
         va.draw_with_tick_dir(&mut c_out, &pad, &line, &line, TickDir::Out);
         let svg_out = c_out.svg();
-        assert!(svg_out.contains("x1=\"120.0000\"") && svg_out.contains("x2=\"103."), "outward tick: {svg_out}");
+        assert!(
+            svg_out.contains("x1=\"120.0000\"") && svg_out.contains("x2=\"103."),
+            "outward tick: {svg_out}"
+        );
 
         let mut c_both = Canvas::new(900.0, 700.0, 566.9 / 900.0);
         va.draw_with_tick_dir(&mut c_both, &pad, &line, &line, TickDir::Both);
         let svg_both = c_both.svg();
-        assert!(svg_both.contains("x1=\"111.") && svg_both.contains("x2=\"128."), "straddling tick: {svg_both}");
+        assert!(
+            svg_both.contains("x1=\"111.") && svg_both.contains("x2=\"128."),
+            "straddling tick: {svg_both}"
+        );
 
         // Right secondary Y-axis with color override colors spine, ticks, labels, and rotated title
-        let va_right = VerticalAxis { side: Side::Right, x: 780.0, ..va };
+        let va_right = VerticalAxis {
+            side: Side::Right,
+            x: 780.0,
+            ..va
+        };
         let red = Color::hex("#c01c28").unwrap();
         let opts = AxisOptions::new().color(red);
         let mut c_r = Canvas::new(900.0, 700.0, 566.9 / 900.0);
         va_right.draw_with_options(&mut c_r, &pad, &line, &line, opts);
         va_right.draw_title_with_options(&mut c_r, &pad, "Efficiency [%]", 0.04, 1.4, opts);
         let svg_r = c_r.svg();
-        assert!(svg_r.contains("stroke=\"#c01c28\""), "colored spine/ticks missing");
-        assert!(svg_r.contains("fill=\"#c01c28\""), "colored labels/title missing");
+        assert!(
+            svg_r.contains("stroke=\"#c01c28\""),
+            "colored spine/ticks missing"
+        );
+        assert!(
+            svg_r.contains("fill=\"#c01c28\""),
+            "colored labels/title missing"
+        );
         assert!(svg_r.contains("Efficiency [%]"), "right title missing");
 
         // HorizontalAxis::draw vs default options byte-identical, and draw_top_labels places labels above y
@@ -1464,15 +1717,34 @@ mod tests {
         let svg_top = h_top.svg();
         assert_eq!(svg_top.matches("<text").count(), d.labels.len());
         let first_text = svg_top.lines().find(|l| l.contains("<text")).unwrap();
-        let ty: f64 = first_text.split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        assert!(ty < 96.0, "top axis label y={ty} must sit cleanly above y=100");
+        let ty: f64 = first_text
+            .split("y=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            ty < 96.0,
+            "top axis label y={ty} must sit cleanly above y=100"
+        );
     }
 
     #[test]
     fn categorical_axis_rotation_auto_shrink_and_margin() {
-        let pad = Pad { height: 700.0, ttf_height: 700.0 };
-        let labels: Vec<String> =
-            vec!["SR_{0b}".into(), "SR_{1b}".into(), "CR_{t#bar{t}}".into(), "VR_{W+jets}".into(), "VR_{Z+jets}".into()];
+        let pad = Pad {
+            height: 700.0,
+            ttf_height: 700.0,
+        };
+        let labels: Vec<String> = vec![
+            "SR_{0b}".into(),
+            "SR_{1b}".into(),
+            "CR_{t#bar{t}}".into(),
+            "VR_{W+jets}".into(),
+            "VR_{Z+jets}".into(),
+        ];
 
         let ax0 = CategoricalAxis::new(120.0, 820.0, 500.0, labels.clone()).angle(0.0);
         let ax45 = CategoricalAxis::new(120.0, 820.0, 500.0, labels.clone()).angle(-45.0);
@@ -1481,12 +1753,19 @@ mod tests {
         let m0 = ax0.needed_bottom_margin(pad);
         let m45 = ax45.needed_bottom_margin(pad);
         let m90 = ax90.needed_bottom_margin(pad);
-        assert!(m0 > 20.0 && m45 > m0 && m90 > m45, "margins should grow with rotation: m0={m0}, m45={m45}, m90={m90}");
+        assert!(
+            m0 > 20.0 && m45 > m0 && m90 > m45,
+            "margins should grow with rotation: m0={m0}, m45={m45}, m90={m90}"
+        );
 
         // Dense 45-bin categorical axis auto-shrinks cleanly
         let dense_labels: Vec<String> = (1..=45).map(|i| format!("SR_{{{i}}}")).collect();
-        let dense_auto = CategoricalAxis::new(100.0, 860.0, 500.0, dense_labels.clone()).angle(-90.0).auto_shrink(true);
-        let dense_fixed = CategoricalAxis::new(100.0, 860.0, 500.0, dense_labels).angle(-90.0).auto_shrink(false);
+        let dense_auto = CategoricalAxis::new(100.0, 860.0, 500.0, dense_labels.clone())
+            .angle(-90.0)
+            .auto_shrink(true);
+        let dense_fixed = CategoricalAxis::new(100.0, 860.0, 500.0, dense_labels)
+            .angle(-90.0)
+            .auto_shrink(false);
         assert!(
             dense_auto.effective_label_size(pad) < dense_fixed.effective_label_size(pad),
             "45 bins should auto-shrink: {} vs {}",
@@ -1496,20 +1775,33 @@ mod tests {
 
         // Edge + center ticks draw cleanly
         let mut c = Canvas::new(900.0, 700.0, 566.9 / 900.0);
-        ax45.clone().show_bin_edges(true).show_bin_centers(true).draw(&mut c, pad);
+        ax45.clone()
+            .show_bin_edges(true)
+            .show_bin_centers(true)
+            .draw(&mut c, pad);
         let svg = c.svg();
         // 1 spine + (N+1)=6 edge ticks + N=5 center ticks = 12 axis lines (+ possible bar line inside t#bar{t})
         assert!(svg.matches("<line").count() >= 1 + 6 + 5);
-        assert!(svg.contains("rotate(45.0000"), "expected -45° CW rotation in SVG");
+        assert!(
+            svg.contains("rotate(45.0000"),
+            "expected -45° CW rotation in SVG"
+        );
     }
 
     #[test]
     fn bracket_tiers_height_and_left_edge_safety() {
-        let pad = Pad { height: 700.0, ttf_height: 700.0 };
+        let pad = Pad {
+            height: 700.0,
+            ttf_height: 700.0,
+        };
         let tiers = vec![
             BracketTierSpec::new(
                 "p_{T}^{miss} [GeV]",
-                vec![(1, 2, "[250, 400]".into()), (3, 4, "[400, 600]".into()), (5, 6, "> 600".into())],
+                vec![
+                    (1, 2, "[250, 400]".into()),
+                    (3, 4, "[400, 600]".into()),
+                    (5, 6, "> 600".into()),
+                ],
             ),
             BracketTierSpec::new(
                 "Region Category (Very Long Caption)",
@@ -1528,7 +1820,15 @@ mod tests {
         assert_eq!(svg.matches("<line").count(), 15);
         // Every <text> x coordinate must stay >= 4.0 (never clips left edge!)
         for ln in svg.lines().filter(|l| l.contains("<text ")) {
-            let x: f64 = ln.split("x=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+            let x: f64 = ln
+                .split("x=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
             assert!(x >= 3.9, "caption clipped left edge at x={x}: {ln}");
         }
     }
