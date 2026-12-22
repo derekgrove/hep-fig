@@ -1292,7 +1292,7 @@
     }
   }
 
-  /* ── Quick-Slice Pill Builder (All Gold/Silver/Bronze/Main grouped together) */
+  /* ── Complete Region × Tier Slice Catalog (grouped for stepper chip + dropdown) */
   function buildQuickSlices(bins, defaultRegion, defaultTier) {
     var mainBins = bins.filter(function (b) { return !b.is_sideband; });
     var source = mainBins.length > 0 ? mainBins : bins;
@@ -1313,7 +1313,7 @@
 
     if (regions.length <= 1 && tiers.length <= 1) {
       return {
-        slices: [{ id: "all", label: "All Bins", region: "ALL", tier: "ALL", sepBefore: false }],
+        slices: [{ id: "all", label: "All Bins", region: "ALL", tier: "ALL", group: "All", sepBefore: false }],
         defaultId: "all",
         hidePills: true
       };
@@ -1321,47 +1321,55 @@
 
     var slices = [];
     var added = {};
-    function pushSlice(id, label, region, tier, sepBefore) {
+    function pushSlice(id, label, region, tier, group, sepBefore) {
       if (added[id]) return;
       added[id] = true;
-      slices.push({ id: id, label: label, region: region, tier: tier, sepBefore: Boolean(sepBefore) });
+      slices.push({
+        id: id,
+        label: label,
+        region: region,
+        tier: tier,
+        group: group || "Slices",
+        sepBefore: Boolean(sepBefore)
+      });
     }
 
-    var hasGold = tiers.indexOf("Gold") !== -1;
-
-    /* 1. Per-region Gold pills (e.g. 2L0SJ Gold .. 4L0SJ Gold) */
-    if (hasGold) {
+    /* 1. Every present (Region × Tier) combination, ordered by Region then Tier (Gold, Silver, Bronze...) */
+    var hasMultiTiers = tiers.length > 1 || (tiers.length === 1 && tiers[0] !== "All");
+    if (regions.length > 1 && hasMultiTiers) {
       for (var r = 0; r < regions.length; r++) {
-        if (pairCounts[regions[r] + "\x00Gold"]) {
-          pushSlice(regions[r] + "|Gold", regions[r] + " Gold", regions[r], "Gold", false);
+        for (var t = 0; t < tiers.length; t++) {
+          if (pairCounts[regions[r] + "\x00" + tiers[t]]) {
+            pushSlice(
+              regions[r] + "|" + tiers[t],
+              regions[r] + " " + tiers[t],
+              regions[r],
+              tiers[t],
+              regions[r],
+              false
+            );
+          }
         }
       }
-    } else {
+    } else if (regions.length > 1) {
       for (var r2 = 0; r2 < regions.length; r2++) {
-        pushSlice(regions[r2] + "|ALL", regions[r2], regions[r2], "ALL", false);
+        pushSlice(regions[r2] + "|ALL", regions[r2], regions[r2], "ALL", "Regions", false);
+      }
+    } else {
+      for (var t0 = 0; t0 < tiers.length; t0++) {
+        pushSlice("ALL|" + tiers[t0], tiers[t0], "ALL", tiers[t0], "Tiers", false);
       }
     }
 
-    /* 2. Primary-region Silver / Bronze shortcuts (e.g. 2L0SJ Silver, 2L0SJ Bronze) */
-    var primaryRegion = regions.indexOf("2L0SJ") !== -1
-      ? "2L0SJ"
-      : (defaultRegion && regions.indexOf(defaultRegion) !== -1 ? defaultRegion : regions[0]);
-    for (var t = 0; t < tiers.length; t++) {
-      if (tiers[t] === "Gold") continue;
-      if (pairCounts[primaryRegion + "\x00" + tiers[t]]) {
-        pushSlice(primaryRegion + "|" + tiers[t], primaryRegion + " " + tiers[t], primaryRegion, tiers[t], false);
-      }
-    }
-
-    /* 3. Grouped aggregate pills together: All Gold, All Silver, All Bronze, All Main */
+    /* 2. Combined aggregate slices (All Gold, All Silver, All Bronze, All Main / All Bins) */
     var addedAllGroup = false;
-    if (regions.length > 1) {
+    if (regions.length > 1 && hasMultiTiers) {
       for (var t2 = 0; t2 < tiers.length; t2++) {
-        pushSlice("ALL|" + tiers[t2], "All " + tiers[t2], "ALL", tiers[t2], !addedAllGroup);
+        pushSlice("ALL|" + tiers[t2], "All " + tiers[t2], "ALL", tiers[t2], "Combined", !addedAllGroup);
         addedAllGroup = true;
       }
     }
-    pushSlice("ALL|ALL", mainBins.length < bins.length ? "All Main" : "All Bins", "ALL", "ALL", !addedAllGroup);
+    pushSlice("ALL|ALL", mainBins.length < bins.length ? "All Main" : "All Bins", "ALL", "ALL", "Combined", !addedAllGroup);
 
     /* Choose default slice cleanly */
     var defaultId = slices[0].id;
@@ -2274,10 +2282,10 @@
     var uy = -sinP * sinA;
     var uz = cosP;
 
-    var padL = 66;
-    var padR = 66;
-    var padT = 46;
-    var padB = 74;
+    var padL = 54;
+    var padR = 54;
+    var padT = 28;
+    var padB = 48;
     var availW = Math.max(120, W - padL - padR);
     var availH = Math.max(120, H - padT - padB);
 
@@ -3538,7 +3546,7 @@
     return perVar;
   }
 
-  function render1DHistCanvas(ctx, W, H, varMeta, histData, cell, state, data, theme, isLoading) {
+  function render1DHistCanvas(ctx, W, H, varMeta, histData, cell, state, data, theme, isLoading, forExport) {
     var isDark = theme.isDark;
     var outerBg = isDark ? "#141e30" : "#ffffff";
     var plotBg = isDark ? "#0f172a" : "#ffffff";
@@ -3553,10 +3561,11 @@
     ctx.fillStyle = outerBg;
     ctx.fillRect(0, 0, W, H);
 
-    var padL = 62;
-    var padR = 16;
-    var padT = 46;
-    var padB = 42;
+    var showSubLine = Boolean(forExport);
+    var padL = 56;
+    var padR = 14;
+    var padT = showSubLine ? 44 : 23;
+    var padB = 34;
     var plotL = padL;
     var plotT = padT;
     var plotW = Math.max(120, W - padL - padR);
@@ -3614,10 +3623,10 @@
       return vl.x > xMin && vl.x < xMax;
     });
 
-    /* Subtitle & CMS header above top spine (exact Matplotlib cms_header layout!) */
+    /* Subtitle (exported standalone PNGs only; live view already shows bin boundaries right above!) */
     var fontFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
     ctx.save();
-    if (cell) {
+    if (showSubLine && cell) {
       var shortParts = [];
       if (singleBin) {
         if (singleBin.region !== "All") shortParts.push(singleBin.region);
@@ -4361,6 +4370,7 @@
       qtyMode: "weighted",
       minYield: 0,
       optionsOpen: false,
+      exportModalOpen: false,
       viewMode: data.default_view,
       expandedGroups: {},
       collapsedColGroups: {},
@@ -4622,12 +4632,16 @@
       })
     );
 
-    var btnExportPng = el("button", {
+    var btnExportOpen = el("button", {
       type: "button",
       className: "hf3d-btn hf3d-btn-sm",
-      text: "Save PNG",
-      title: "Export a crisp 2\u00d7 side-by-side PNG snapshot offline",
-      onClick: function () { setOptionsOpen(false); exportPngSnapshot(); }
+      text: "Export",
+      title: "Export Yield Table, 3D/2D view, and 1D distributions as PNGs",
+      onClick: function (ev) {
+        ev.stopPropagation();
+        if (state.optionsOpen) setOptionsOpen(false);
+        openExportModal();
+      }
     });
 
     var popoverEl = el("div", { className: "hf3d-popover", role: "dialog", "aria-label": "Viewer Options" }, [
@@ -4656,10 +4670,9 @@
         ])
       ]),
       el("div", { className: "hf3d-pop-sec" }, [
-        el("div", { className: "hf3d-pop-title", text: "Appearance & Export" }),
-        el("div", { className: "hf3d-pop-row", style: { justifyContent: "space-between" } }, [
-          themeSeg,
-          btnExportPng
+        el("div", { className: "hf3d-pop-title", text: "Appearance" }),
+        el("div", { className: "hf3d-pop-row" }, [
+          themeSeg
         ])
       ])
     ]);
@@ -4693,18 +4706,17 @@
       if (state.optionsOpen) setOptionsOpen(false);
     });
 
-    /* Non-dismissible top-of-page warning banner when any bin has 0 raw background events (fixed slot -> 0.0px shift) */
+    /* Non-dismissible 0-raw background warning pill tucked inline inside Row 1 (0px wasted vertical space!) */
     var zeroBannerEl = null;
     var zeroBannerMsg = null;
     var zeroBannerJumpBtn = null;
     var pendingZeroJump = null;
     if (cap.has_raw) {
-      root.classList.add("has-zero-slot");
       zeroBannerMsg = el("span", { className: "hf3d-zero-banner-msg", text: "" });
       zeroBannerJumpBtn = el("button", {
         type: "button",
         className: "hf3d-zero-banner-btn",
-        text: "Jump to 0-raw bin",
+        text: "Jump",
         onClick: function () {
           if (!pendingZeroJump) return;
           if (pendingZeroJump.sliceId && pendingZeroJump.sliceId !== state.sliceId) {
@@ -4729,49 +4741,181 @@
         role: "alert",
         "aria-live": "polite"
       }, [zeroBannerMsg, zeroBannerJumpBtn]);
-      root.appendChild(zeroBannerEl);
     }
 
-    /* Row 1: Compact Main Bar (Title | Quantity Mode | Options ▾) */
+    /* Row 1: Compact Main Bar (Title + Inline 0-Raw Warning | Quantity Mode | Export | Options ▾) */
     var topBarEl = el("div", { className: "hf3d-topbar" }, [
       el("div", { className: "hf3d-title-wrap" }, [
         el("h2", {
           className: "hf3d-title",
           text: data.title,
           title: data.subtitle ? (data.title + " \u2014 " + data.subtitle) : data.title
-        })
+        }),
+        zeroBannerEl
       ]),
       el("div", { className: "hf3d-topbar-controls" }, [
         qtyModeSeg,
+        btnExportOpen,
         optWrap
       ])
     ]);
     root.appendChild(topBarEl);
 
-    /* Row 2: Quick-Slice Pills + Per-Era Toggle Pills + Fixed-Width 122px Meta (0.0px shift!) */
-    var pillEls = {};
-    var pillNodes = [];
-    for (var spIdx = 0; spIdx < sliceInfo.slices.length; spIdx++) {
-      (function (sl) {
-        if (sl.sepBefore && pillNodes.length > 0) {
-          pillNodes.push(el("span", { className: "hf3d-pill-sep", "aria-hidden": "true" }));
-        }
-        var p = el("button", {
-          type: "button",
-          className: "hf3d-pill" + (sl.id === state.sliceId ? " is-active" : ""),
-          text: sl.label,
-          onClick: function () {
-            state.sliceId = sl.id;
-            state.pinnedCellIdx = -1;
-            state.hoverCellIdx = -1;
-            syncSlicePills();
-            recomputeAndRender();
-          }
-        });
-        pillEls[sl.id] = p;
-        pillNodes.push(p);
-      })(sliceInfo.slices[spIdx]);
+    /* Row 2: Slice Stepper Chip + Slice Quick-Jump Chips (0-raw / Peaks) + Per-Era Toggles + Meta */
+    function selectSliceById(nextId) {
+      if (!nextId || nextId === state.sliceId) return;
+      state.sliceId = nextId;
+      state.pinnedCellIdx = -1;
+      state.hoverCellIdx = -1;
+      syncSlicePills();
+      recomputeAndRender();
     }
+
+    function stepSlice(delta) {
+      if (sliceInfo.slices.length <= 1) return;
+      var curIdx = 0;
+      for (var si = 0; si < sliceInfo.slices.length; si++) {
+        if (sliceInfo.slices[si].id === state.sliceId) { curIdx = si; break; }
+      }
+      var nextIdx = clamp(curIdx + delta, 0, sliceInfo.slices.length - 1);
+      if (nextIdx !== curIdx) selectSliceById(sliceInfo.slices[nextIdx].id);
+    }
+
+    var selSlice = el("select", { className: "hf3d-sig-sel", title: "Select Region / Tier slice" });
+    var sliceGroupMap = {};
+    var sliceGroupOrder = [];
+    for (var spIdx = 0; spIdx < sliceInfo.slices.length; spIdx++) {
+      var slItem = sliceInfo.slices[spIdx];
+      var grpName = slItem.group || "Slices";
+      if (!sliceGroupMap[grpName]) {
+        sliceGroupMap[grpName] = [];
+        sliceGroupOrder.push(grpName);
+      }
+      sliceGroupMap[grpName].push(slItem);
+    }
+    if (sliceGroupOrder.length > 1) {
+      for (var sg0 = 0; sg0 < sliceGroupOrder.length; sg0++) {
+        var gn = sliceGroupOrder[sg0];
+        var og = el("optgroup", { label: gn }, sliceGroupMap[gn].map(function (sl) {
+          return el("option", { value: sl.id, text: sl.label });
+        }));
+        selSlice.appendChild(og);
+      }
+    } else {
+      for (var sp2 = 0; sp2 < sliceInfo.slices.length; sp2++) {
+        selSlice.appendChild(el("option", { value: sliceInfo.slices[sp2].id, text: sliceInfo.slices[sp2].label }));
+      }
+    }
+    selSlice.addEventListener("change", function () { selectSliceById(selSlice.value); });
+
+    var txtSlice = el("span", { className: "hf3d-sel-chip-txt", text: "" });
+    var chipSlice = el("span", { className: "hf3d-sel-chip is-slice", title: "Click to choose any Region / Tier slice" }, [txtSlice, selSlice]);
+    var btnSlicePrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", text: "\u2039", title: "Previous slice", onClick: function () { stepSlice(-1); } });
+    var btnSliceNext = el("button", { type: "button", className: "hf3d-step-btn is-next", text: "\u203a", title: "Next slice", onClick: function () { stepSlice(1); } });
+    var sliceStepperEl = !sliceInfo.hidePills
+      ? el("div", { className: "hf3d-sig-inline" }, [
+          el("span", { className: "hf3d-era-lbl", text: "Slice" }),
+          el("span", { className: "hf3d-stepper" }, [btnSlicePrev, chipSlice, btnSliceNext])
+        ])
+      : null;
+
+    /* Slice-Level Quick-Jump Chips (0-raw / Peak S / Peak B / Peak S/B / Peak S/√B) — live in Row 2! */
+    var inspBtnZero = cap.has_raw
+      ? el("button", {
+          type: "button",
+          className: "hf3d-jump-link hf3d-act-zero",
+          text: "0-raw: 0",
+          title: "Jump to first bin with 0 raw background MC events",
+          onClick: function () {
+            if (state.grid && state.grid.firstZeroRawCellIdx >= 0) {
+              state.pinnedCellIdx = state.grid.firstZeroRawCellIdx;
+              renderInspector();
+              renderTopBinsTable();
+              updateYieldTableHighlights();
+              scheduleRender();
+              scrollCellIntoTable(state.grid.firstZeroRawCellIdx);
+            }
+          }
+        })
+      : null;
+    var inspBtnPeakS = hasSignals
+      ? el("button", {
+          type: "button",
+          className: "hf3d-jump-link hf3d-act-peak",
+          text: "Peak S \u00b7 \u2014",
+          title: "Select bin with highest Signal",
+          onClick: function () {
+            if (state.grid && state.grid.peakSigCellIdx >= 0) {
+              state.pinnedCellIdx = state.grid.peakSigCellIdx;
+              renderInspector();
+              renderTopBinsTable();
+              updateYieldTableHighlights();
+              scheduleRender();
+              scrollCellIntoTable(state.grid.peakSigCellIdx);
+            }
+          }
+        })
+      : null;
+    var inspBtnPeakB = el("button", {
+      type: "button",
+      className: "hf3d-jump-link hf3d-act-peak",
+      text: "Peak B \u00b7 \u2014",
+      title: "Select bin with highest Background",
+      onClick: function () {
+        if (state.grid && state.grid.peakBkgCellIdx >= 0) {
+          state.pinnedCellIdx = state.grid.peakBkgCellIdx;
+          renderInspector();
+          renderTopBinsTable();
+          updateYieldTableHighlights();
+          scheduleRender();
+          scrollCellIntoTable(state.grid.peakBkgCellIdx);
+        }
+      }
+    });
+    var inspBtnPeakSB = hasSignals
+      ? el("button", {
+          type: "button",
+          className: "hf3d-jump-link hf3d-act-peak-sb",
+          text: "Peak S/B \u00b7 \u2014",
+          title: "Select bin with highest S / B",
+          onClick: function () {
+            if (state.grid && state.grid.peakSBCellIdx >= 0) {
+              state.pinnedCellIdx = state.grid.peakSBCellIdx;
+              renderInspector();
+              renderTopBinsTable();
+              updateYieldTableHighlights();
+              scheduleRender();
+              scrollCellIntoTable(state.grid.peakSBCellIdx);
+            }
+          }
+        })
+      : null;
+    var inspBtnPeakSSqrtB = hasSignals
+      ? el("button", {
+          type: "button",
+          className: "hf3d-jump-link hf3d-act-peak-ssb",
+          text: "Peak S/\u221aB \u00b7 \u2014",
+          title: "Select bin with highest S / \u221aB",
+          onClick: function () {
+            if (state.grid && state.grid.peakSSqrtBCellIdx >= 0) {
+              state.pinnedCellIdx = state.grid.peakSSqrtBCellIdx;
+              renderInspector();
+              renderTopBinsTable();
+              updateYieldTableHighlights();
+              scheduleRender();
+              scrollCellIntoTable(state.grid.peakSSqrtBCellIdx);
+            }
+          }
+        })
+      : null;
+
+    var sliceJumpsEl = el("div", { className: "hf3d-slice-jumps" }, [
+      inspBtnZero,
+      inspBtnPeakS,
+      inspBtnPeakB,
+      inspBtnPeakSB,
+      inspBtnPeakSSqrtB
+    ]);
 
     var eraBtnEls = [];
     var eraGroupEl = null;
@@ -4802,106 +4946,22 @@
 
     var sliceMetaText = el("span", { className: "hf3d-meta-fixed", text: "" });
     var sliceBar = el("div", { className: "hf3d-slice-bar" }, [
-      !sliceInfo.hidePills ? el("div", { className: "hf3d-pills" }, pillNodes) : el("div", { className: "hf3d-pills" }),
+      el("div", { className: "hf3d-slice-left" }, [
+        sliceStepperEl,
+        sliceStepperEl ? el("span", { className: "hf3d-pill-sep", "aria-hidden": "true" }) : null,
+        sliceJumpsEl
+      ]),
       el("div", { className: "hf3d-slice-meta" }, [
         eraGroupEl,
         eraGroupEl ? el("span", { className: "hf3d-pill-sep", "aria-hidden": "true" }) : null,
         sliceMetaText
       ])
     ]);
-    if (!sliceInfo.hidePills || hasMultiEras) {
-      root.appendChild(sliceBar);
-    }
+    root.appendChild(sliceBar);
 
-    /* Row 3: Sticky Bin Inspector Strip (fixed 72px height, immutable fixed-width action slots!) */
+    /* Selected-Bin Metrics Box (built here; mounted cleanly BETWEEN Stage/Camera Bar and 1D Plots!) */
     var inspStatusChip = el("span", { className: "hf3d-status-chip is-idle", text: "Ready" });
-    var inspMainContent = el("span", { style: { display: "inline-flex", alignItems: "center", gap: "8px", minWidth: "0", overflow: "hidden", flex: "1 1 auto" } });
-    var inspBtnZero = cap.has_raw
-      ? el("button", {
-          type: "button",
-          className: "hf3d-jump-link hf3d-act-zero",
-          text: "0-raw: 0",
-          title: "Jump to first bin with 0 raw background MC events",
-          onClick: function () {
-            if (state.grid && state.grid.firstZeroRawCellIdx >= 0) {
-              state.pinnedCellIdx = state.grid.firstZeroRawCellIdx;
-              renderInspector();
-              renderTopBinsTable();
-              scheduleRender();
-              scrollCellIntoTable(state.grid.firstZeroRawCellIdx);
-            }
-          }
-        })
-      : null;
-    var inspBtnPeakS = hasSignals
-      ? el("button", {
-          type: "button",
-          className: "hf3d-jump-link hf3d-act-peak",
-          text: "Peak S \u00b7 \u2014",
-          title: "Pin bin with highest Signal",
-          onClick: function () {
-            if (state.grid && state.grid.peakSigCellIdx >= 0) {
-              state.pinnedCellIdx = state.grid.peakSigCellIdx;
-              renderInspector();
-              renderTopBinsTable();
-              scheduleRender();
-              scrollCellIntoTable(state.grid.peakSigCellIdx);
-            }
-          }
-        })
-      : null;
-    var inspBtnPeakB = el("button", {
-      type: "button",
-      className: "hf3d-jump-link hf3d-act-peak",
-      text: "Peak B \u00b7 \u2014",
-      title: "Pin bin with highest Background",
-      onClick: function () {
-        if (state.grid && state.grid.peakBkgCellIdx >= 0) {
-          state.pinnedCellIdx = state.grid.peakBkgCellIdx;
-          renderInspector();
-          renderTopBinsTable();
-          updateYieldTableHighlights();
-          scheduleRender();
-          scrollCellIntoTable(state.grid.peakBkgCellIdx);
-        }
-      }
-    });
-    var inspBtnPeakSB = hasSignals
-      ? el("button", {
-          type: "button",
-          className: "hf3d-jump-link hf3d-act-peak-sb",
-          text: "Peak S/B \u00b7 \u2014",
-          title: "Pin bin with highest S / B",
-          onClick: function () {
-            if (state.grid && state.grid.peakSBCellIdx >= 0) {
-              state.pinnedCellIdx = state.grid.peakSBCellIdx;
-              renderInspector();
-              renderTopBinsTable();
-              updateYieldTableHighlights();
-              scheduleRender();
-              scrollCellIntoTable(state.grid.peakSBCellIdx);
-            }
-          }
-        })
-      : null;
-    var inspBtnPeakSSqrtB = hasSignals
-      ? el("button", {
-          type: "button",
-          className: "hf3d-jump-link hf3d-act-peak-ssb",
-          text: "Peak S/\u221aB \u00b7 \u2014",
-          title: "Pin bin with highest S / \u221aB",
-          onClick: function () {
-            if (state.grid && state.grid.peakSSqrtBCellIdx >= 0) {
-              state.pinnedCellIdx = state.grid.peakSSqrtBCellIdx;
-              renderInspector();
-              renderTopBinsTable();
-              updateYieldTableHighlights();
-              scheduleRender();
-              scrollCellIntoTable(state.grid.peakSSqrtBCellIdx);
-            }
-          }
-        })
-      : null;
+    var inspMainContent = el("span", { style: { display: "inline-flex", alignItems: "center", gap: "8px", minWidth: "0", flex: "1 1 auto" } });
     var inspBtnCopy = el("button", {
       type: "button",
       className: "hf3d-jump-link hf3d-act-copy",
@@ -4918,8 +4978,8 @@
     var inspBtnUnpin = el("button", {
       type: "button",
       className: "hf3d-jump-link hf3d-act-unpin",
-      text: "Unpin",
-      title: "Unpin selected bin",
+      text: "Unselect",
+      title: "Unselect active bin",
       onClick: function () {
         if (state.pinnedCellIdx < 0) return;
         state.pinnedCellIdx = -1;
@@ -4933,19 +4993,13 @@
     var inspTopRow = el("div", { className: "hf3d-insp-top" }, [
       el("div", { className: "hf3d-insp-main" }, [inspStatusChip, inspMainContent]),
       el("div", { className: "hf3d-insp-actions" }, [
-        inspBtnZero,
-        inspBtnPeakS,
-        inspBtnPeakB,
-        inspBtnPeakSB,
-        inspBtnPeakSSqrtB,
         inspBtnCopy,
         inspBtnUnpin
       ])
     ]);
-    var inspAttrsRow = el("div", { className: "hf3d-insp-attrs" });
     var inspBottomRow = el("div", { className: "hf3d-insp-bottom" });
-    var inspectorEl = el("div", { className: "hf3d-inspector" }, [inspTopRow, inspAttrsRow, inspBottomRow]);
-    root.appendChild(inspectorEl);
+    var inspRow2 = el("div", { className: "hf3d-insp-row2" }, [inspBottomRow]);
+    var inspectorEl = el("div", { className: "hf3d-inspector" }, [inspTopRow, inspRow2]);
 
     /* Reusable Compact By Process | By Fake Partition Toggle (synced across Table & Background Card) */
     var partToggleGroups = [];
@@ -5110,22 +5164,33 @@
     }
 
     function createSignalControlGroup(showDot) {
-      var selM = el("select", { className: "hf3d-sig-sel is-model", title: "Signal model" });
-      var selMp = el("select", { className: "hf3d-sig-sel is-mp", title: "Parent mass m_parent (GeV)" });
-      var selDm = el("select", { className: "hf3d-sig-sel is-dm", title: "Mass splitting \u0394m (GeV)" });
-      var selFb = el("select", { className: "hf3d-sig-sel is-fallback", title: "Signal point" });
+      var selM = el("select", { className: "hf3d-sig-sel", title: "Signal model" });
+      var txtM = el("span", { className: "hf3d-sel-chip-txt", text: "" });
+      var chipM = el("span", { className: "hf3d-sel-chip is-model", title: "Signal model" }, [txtM, selM]);
+
+      var selMp = el("select", { className: "hf3d-sig-sel", title: "Parent mass m_parent (GeV)" });
+      var txtMp = el("span", { className: "hf3d-sel-chip-txt", text: "" });
+      var chipMp = el("span", { className: "hf3d-sel-chip is-mp", title: "Parent mass m_parent (GeV)" }, [txtMp, selMp]);
+
+      var selDm = el("select", { className: "hf3d-sig-sel", title: "Mass splitting \u0394m (GeV)" });
+      var txtDm = el("span", { className: "hf3d-sel-chip-txt", text: "" });
+      var chipDm = el("span", { className: "hf3d-sel-chip is-dm", title: "Mass splitting \u0394m (GeV)" }, [txtDm, selDm]);
+
+      var selFb = el("select", { className: "hf3d-sig-sel", title: "Signal point" });
+      var txtFb = el("span", { className: "hf3d-sel-chip-txt", text: "" });
+      var chipFb = el("span", { className: "hf3d-sel-chip is-fallback", title: "Signal point" }, [txtFb, selFb]);
 
       var btnMpPrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", text: "\u2039", title: "Previous parent mass", onClick: function () { stepMParent(-1); } });
       var btnMpNext = el("button", { type: "button", className: "hf3d-step-btn is-next", text: "\u203a", title: "Next parent mass", onClick: function () { stepMParent(1); } });
-      var mpStepper = el("span", { className: "hf3d-stepper" }, [btnMpPrev, selMp, btnMpNext]);
+      var mpStepper = el("span", { className: "hf3d-stepper" }, [btnMpPrev, chipMp, btnMpNext]);
 
       var btnDmPrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", text: "\u2039", title: "Previous \u0394m", onClick: function () { stepDeltaM(-1); } });
       var btnDmNext = el("button", { type: "button", className: "hf3d-step-btn is-next", text: "\u203a", title: "Next \u0394m", onClick: function () { stepDeltaM(1); } });
-      var dmStepper = el("span", { className: "hf3d-stepper" }, [btnDmPrev, selDm, btnDmNext]);
+      var dmStepper = el("span", { className: "hf3d-stepper" }, [btnDmPrev, chipDm, btnDmNext]);
 
       var btnFbPrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", text: "\u2039", title: "Previous signal point", onClick: function () { stepFallbackSignal(-1); } });
       var btnFbNext = el("button", { type: "button", className: "hf3d-step-btn is-next", text: "\u203a", title: "Next signal point", onClick: function () { stepFallbackSignal(1); } });
-      var fbStepper = el("span", { className: "hf3d-stepper", style: { display: "none" } }, [btnFbPrev, selFb, btnFbNext]);
+      var fbStepper = el("span", { className: "hf3d-stepper", style: { display: "none" } }, [btnFbPrev, chipFb, btnFbNext]);
 
       var lblMp = el("span", { className: "hf3d-sig-lbl", text: "m" });
       var lblDm = el("span", { className: "hf3d-sig-lbl", text: "\u0394m" });
@@ -5147,7 +5212,7 @@
       var wrap = el("div", { className: "hf3d-sig-inline" }, [
         showDot ? el("span", { className: "hf3d-dot hf3d-dot-sig" }) : null,
         el("span", { className: "hf3d-sig-lbl", text: "Model" }),
-        selM,
+        chipM,
         lblMp,
         mpStepper,
         lblDm,
@@ -5158,9 +5223,17 @@
       var ctrl = {
         wrap: wrap,
         selM: selM,
+        txtM: txtM,
+        chipM: chipM,
         selMp: selMp,
+        txtMp: txtMp,
+        chipMp: chipMp,
         selDm: selDm,
+        txtDm: txtDm,
+        chipDm: chipDm,
         selFb: selFb,
+        txtFb: txtFb,
+        chipFb: chipFb,
         mpStepper: mpStepper,
         dmStepper: dmStepper,
         fbStepper: fbStepper,
@@ -5173,7 +5246,7 @@
         lblMp: lblMp,
         lblDm: lblDm,
         flash: function (which) {
-          var target = which === "dm" ? selDm : (which === "mp" ? selMp : null);
+          var target = which === "dm" ? chipDm : (which === "mp" ? chipMp : null);
           if (!target) return;
           target.classList.remove("is-snapped");
           void target.offsetWidth;
@@ -5199,6 +5272,7 @@
           }
         }
         c.selM.value = state.signalModel;
+        c.txtM.textContent = state.signalModel;
 
         if (info.hasMassGrid) {
           c.lblMp.style.display = "inline";
@@ -5223,6 +5297,8 @@
           }
           c.selMp.value = String(state.mParent);
           c.selDm.value = String(state.deltaM);
+          c.txtMp.textContent = state.mParent !== null ? (state.mParent + " GeV") : "\u2014";
+          c.txtDm.textContent = state.deltaM !== null ? String(state.deltaM) : "\u2014";
           var mpIdx = info.mParents.indexOf(state.mParent);
           var dmIdx = info.deltaMs.indexOf(state.deltaM);
           c.btnMpPrev.disabled = mpIdx <= 0;
@@ -5244,6 +5320,7 @@
             c.selFb.setAttribute("data-model", state.signalModel);
           }
           c.selFb.value = state.signalKey;
+          c.txtFb.textContent = state.activeSignal ? state.activeSignal.label : state.signalKey;
           var fbIdx = -1;
           for (var fi2 = 0; fi2 < info.points.length; fi2++) {
             if (info.points[fi2].key === state.signalKey) { fbIdx = fi2; break; }
@@ -5254,7 +5331,24 @@
       }
     }
 
-    /* Row 4: Unified Stage Frame (Shared 42px Header [Yield Table | 3D | 2D] + Fixed-Height Body) */
+    /* Contextual Camera & Z-Scale Controls (live inside the unused center of Stage Header; hidden when N/A!) */
+    var camBtns = [
+      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "Iso", title: "3D Isometric camera", onClick: function () { animateCamera(CAMERA_PRESETS.iso); } }),
+      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "Front", title: "Front-Low 3D angle", onClick: function () { animateCamera(CAMERA_PRESETS.front); } }),
+      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "Steep", title: "Steep 3D angle", onClick: function () { animateCamera(CAMERA_PRESETS.steep); } }),
+      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "High", title: "High oblique 3D angle", onClick: function () { animateCamera(CAMERA_PRESETS.high); } }),
+      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "\u2212", title: "Zoom out", onClick: function () { zoomBy(0.86); } }),
+      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "+", title: "Zoom in", onClick: function () { zoomBy(1.16); } }),
+      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "Reset", title: "Reset camera", onClick: function () { animateCamera(CAMERA_PRESETS.iso); } })
+    ];
+    var camGroupEl = el("div", { className: "hf3d-cam-group hf3d-is-none" }, camBtns);
+    var camScaleSepEl = el("span", { className: "hf3d-pill-sep hf3d-is-none", "aria-hidden": "true" });
+    var plotScaleGroupEl = el("div", { className: "hf3d-plot-scale-group hf3d-is-none" }, [
+      lblLogZBot,
+      hasSignals ? lblMatchZBot : null
+    ]);
+
+    /* Row 3: Unified Stage Frame (Shared 36px Header [Yield Table | 3D | 2D] + Contextual Center + ΣS/ΣB) */
     var stageSummaryEl = el("span", { className: "hf3d-stage-summary", text: "" });
     var stageSigBadge = hasSignals
       ? el("span", { className: "hf3d-sum-badge hf3d-sum-sig", text: sigBlobLoading ? "\u03a3S = \u2026" : "\u03a3S = 0" })
@@ -5265,7 +5359,12 @@
     });
     var stageHeadEl = el("div", { className: "hf3d-stage-head" }, [
       viewModeSeg,
-      stageSummaryEl,
+      el("div", { className: "hf3d-stage-center" }, [
+        stageSummaryEl,
+        camGroupEl,
+        camScaleSepEl,
+        plotScaleGroupEl
+      ]),
       el("div", { className: "hf3d-stage-badges" }, [stageSigBadge, stageBkgBadge])
     ]);
 
@@ -5389,50 +5488,34 @@
     );
 
     var stageWrap = el("div", { className: "hf3d-stage-wrap" }, [yieldTableCard, stageGrid]);
-    var stageShell = el("div", { className: "hf3d-stage-shell" }, [stageHeadEl, stageWrap]);
+    var stageShell = el("div", {
+      className: "hf3d-stage-shell" + (data.binHistsGz ? " has-hists" : "")
+    }, [stageHeadEl, stageWrap, inspectorEl]);
     root.appendChild(stageShell);
-
-    /* Row 5: Immutable Fixed-Height 36px Bottom Bar (NEVER toggles display:none; disabled cleanly when inactive) */
-    var camBtns = [
-      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "3D Iso", onClick: function () { animateCamera(CAMERA_PRESETS.iso); } }),
-      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "Front-Low", onClick: function () { animateCamera(CAMERA_PRESETS.front); } }),
-      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "Steep", onClick: function () { animateCamera(CAMERA_PRESETS.steep); } }),
-      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "High", title: "High oblique 3D angle", onClick: function () { animateCamera(CAMERA_PRESETS.high); } }),
-      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "\u2212", title: "Zoom out", onClick: function () { zoomBy(0.86); } }),
-      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "+", title: "Zoom in", onClick: function () { zoomBy(1.16); } }),
-      el("button", { type: "button", className: "hf3d-btn hf3d-btn-sm", text: "Reset", onClick: function () { animateCamera(CAMERA_PRESETS.iso); } })
-    ];
-    var camGroupEl = el("div", { className: "hf3d-cam-group" }, [
-      el("span", { className: "hf3d-cam-label", text: "Camera" })
-    ].concat(camBtns));
-    var bottomPlotToggles = el("div", { className: "hf3d-bottom-right" }, [
-      lblLogZBot,
-      hasSignals ? lblMatchZBot : null
-    ]);
-    root.appendChild(el("div", { className: "hf3d-bottom-bar" }, [
-      camGroupEl,
-      bottomPlotToggles
-    ]));
 
     function syncBottomBarControls() {
       var is3d = state.viewMode === "3d";
+      var is2d = state.viewMode === "2d";
       var isTable = state.viewMode === "table";
-      for (var cb = 0; cb < camBtns.length; cb++) {
-        camBtns[cb].disabled = !is3d;
-      }
-      chkLogZBot.disabled = isTable;
-      lblLogZBot.classList.toggle("is-disabled", isTable);
+
+      /* Show camera/scale ONLY when applicable inside the fixed-height Stage Header (0.0px shift!) */
+      stageSummaryEl.classList.toggle("hf3d-is-none", is3d);
+      camGroupEl.classList.toggle("hf3d-is-none", !is3d);
+      camScaleSepEl.classList.toggle("hf3d-is-none", !is3d && !is2d);
+      plotScaleGroupEl.classList.toggle("hf3d-is-none", isTable);
+
       var diffUnits = state.qtyMode === "sb" || state.qtyMode === "ssqrtb";
       var shareDisabled = isTable || diffUnits;
+      chkLogZBot.disabled = isTable;
+      lblLogZBot.classList.toggle("is-disabled", isTable);
       chkMatchZBot.disabled = shareDisabled;
       lblMatchZBot.classList.toggle("is-disabled", shareDisabled);
       chkMatchZPop.disabled = diffUnits;
       lblMatchZPop.classList.toggle("is-disabled", diffUnits);
     }
 
-    /* Row 5B: Interactive CMS-Style 1D In-Bin Kinematic Distributions (mounted ONLY when bin_hists_gz present!) */
+    /* 1D CMS Kinematic Distributions mounted directly inside the unified continuous workspace shell */
     var histShellEl = null;
-    var histBinLabelEl = null;
     var histCanvasItems = [];
     var histRafPending = false;
 
@@ -5453,29 +5536,32 @@
         };
       });
 
-      histBinLabelEl = el("span", { className: "hf3d-hists-bin", text: "" });
       var btnHistLin = el("button", {
         type: "button",
         className: "hf3d-seg-btn" + (!state.histLogY ? " is-active" : ""),
-        text: "Linear",
+        text: "Lin",
+        title: "Linear Y scale",
         onClick: function () { setHistLogY(false); }
       });
       var btnHistLog = el("button", {
         type: "button",
         className: "hf3d-seg-btn" + (state.histLogY ? " is-active" : ""),
         text: "Log Y",
+        title: "Logarithmic Y scale",
         onClick: function () { setHistLogY(true); }
       });
       var btnHistWt = el("button", {
         type: "button",
         className: "hf3d-seg-btn" + (!state.histNorm ? " is-active" : ""),
         text: "Weighted",
+        title: "Weighted event yields",
         onClick: function () { setHistNorm(false); }
       });
       var btnHistNorm = el("button", {
         type: "button",
         className: "hf3d-seg-btn" + (state.histNorm ? " is-active" : ""),
-        text: "Normalized",
+        text: "Norm",
+        title: "Normalized shape (unit area)",
         onClick: function () { setHistNorm(true); }
       });
 
@@ -5484,7 +5570,7 @@
       var lblHistUF = el("label", {
         className: "hf3d-check" + (state.histShowUF ? " is-checked" : ""),
         title: "Show underflow statistics box"
-      }, [chkHistUF, "Underflow"]);
+      }, [chkHistUF, "UF"]);
       chkHistUF.addEventListener("change", function () {
         state.histShowUF = Boolean(chkHistUF.checked);
         lblHistUF.classList.toggle("is-checked", state.histShowUF);
@@ -5496,7 +5582,7 @@
       var lblHistOF = el("label", {
         className: "hf3d-check" + (state.histShowOF ? " is-checked" : ""),
         title: "Show overflow statistics box"
-      }, [chkHistOF, "Overflow"]);
+      }, [chkHistOF, "OF"]);
       chkHistOF.addEventListener("change", function () {
         state.histShowOF = Boolean(chkHistOF.checked);
         lblHistOF.classList.toggle("is-checked", state.histShowOF);
@@ -5519,18 +5605,13 @@
         scheduleHistRender();
       }
 
-      var histHeadEl = el("div", { className: "hf3d-hists-head" }, [
-        el("div", { className: "hf3d-hists-left" }, [
-          el("span", { className: "hf3d-hists-title", text: "In-Bin Distributions" }),
-          histBinLabelEl
-        ]),
-        el("div", { className: "hf3d-hists-controls" }, [
-          lblHistUF,
-          lblHistOF,
-          el("div", { className: "hf3d-seg", role: "group", "aria-label": "Y Scale" }, [btnHistLin, btnHistLog]),
-          el("div", { className: "hf3d-seg", role: "group", "aria-label": "Normalization" }, [btnHistWt, btnHistNorm])
-        ])
-      ]);
+      /* Tuck 1D distribution controls directly into the unused right-hand space of Selected-Bin Row 2! */
+      inspRow2.appendChild(el("div", { className: "hf3d-hists-controls" }, [
+        lblHistUF,
+        lblHistOF,
+        el("div", { className: "hf3d-seg", role: "group", "aria-label": "Y Scale" }, [btnHistLin, btnHistLog]),
+        el("div", { className: "hf3d-seg", role: "group", "aria-label": "Normalization" }, [btnHistWt, btnHistNorm])
+      ]));
 
       var histGridCols = [];
       for (var hvi = 0; hvi < histVarsMeta.length; hvi++) {
@@ -5544,8 +5625,8 @@
         className: "hf3d-hists-grid" + (histVarsMeta.length === 1 ? " is-single" : "")
       }, histGridCols);
 
-      histShellEl = el("div", { className: "hf3d-hists-shell" }, [histHeadEl, histGridEl]);
-      root.appendChild(histShellEl);
+      histShellEl = histGridEl;
+      stageShell.appendChild(histGridEl);
     }
 
     function sizeFixedCanvas(canvas, wrap, fixedH) {
@@ -5564,28 +5645,12 @@
       return { ctx: ctx, w: cssW, h: cssH };
     }
 
-    function syncHistHeaderLabel() {
-      if (!histBinLabelEl) return;
-      var grid = state.grid;
-      var activeIdx = state.pinnedCellIdx >= 0 ? state.pinnedCellIdx : state.hoverCellIdx;
-      var cell = (grid && activeIdx >= 0 && grid.cells[activeIdx]) ? grid.cells[activeIdx] : null;
-      if (cell) {
-        var sb = (cell.isSingle && cell.bins && cell.bins[0]) ? cell.bins[0].bin : cell.displayTitle;
-        histBinLabelEl.textContent = sb;
-        histBinLabelEl.title = sb;
-      } else {
-        histBinLabelEl.textContent = "";
-        histBinLabelEl.title = "";
-      }
-    }
-
     function renderBinHistsNow() {
       if (!histShellEl || histCanvasItems.length === 0) return;
       var grid = state.grid;
       var activeIdx = state.pinnedCellIdx >= 0 ? state.pinnedCellIdx : state.hoverCellIdx;
       var cell = (grid && activeIdx >= 0 && grid.cells[activeIdx]) ? grid.cells[activeIdx] : null;
       var theme = THEMES[state.theme] || THEMES.cms_light;
-      syncHistHeaderLabel();
 
       var perVar = (decodedBinHists && cell)
         ? extractCellHists(decodedBinHists, cell, data, state, sigBuffers)
@@ -5594,14 +5659,13 @@
       for (var i = 0; i < histCanvasItems.length; i++) {
         var it = histCanvasItems[i];
         var vMeta = (decodedBinHists && decodedBinHists.variables[i]) ? decodedBinHists.variables[i] : it.meta;
-        var surf = sizeFixedCanvas(it.canvas, it.wrap, 344);
-        render1DHistCanvas(surf.ctx, surf.w, surf.h, vMeta, perVar ? perVar[i] : null, cell, state, data, theme, binHistsLoading);
+        var surf = sizeFixedCanvas(it.canvas, it.wrap, 262);
+        render1DHistCanvas(surf.ctx, surf.w, surf.h, vMeta, perVar ? perVar[i] : null, cell, state, data, theme, binHistsLoading, false);
       }
     }
 
     function scheduleHistRender() {
       if (!histShellEl) return;
-      syncHistHeaderLabel();
       if (histRafPending) return;
       histRafPending = true;
       window.requestAnimationFrame(function () {
@@ -5657,22 +5721,71 @@
     ]);
     root.appendChild(drawerEl);
 
-    /* ── Stage Height Lock (exact 36px sub-bar + ch body across ALL 3 views!) */
+    /* Bottom Controls Table */
+    function makeKbd(label) {
+      return el("kbd", { className: "hf3d-kbd", text: label });
+    }
+    var controlsRows = [
+      [[makeKbd("\u2190"), makeKbd("\u2192"), makeKbd("\u2191"), makeKbd("\u2193")], "Move bin selection across the Yield Table (including collapsed regions), 3D, and 2D views"],
+      [[makeKbd("Space")], "Toggle between Yield Table and 3D view"],
+      [[makeKbd("Enter"), " / ", makeKbd("C")], "Expand or collapse the selected column region in the Yield Table"],
+      [[makeKbd("Tab")], "Expand or collapse the background breakdown for the selected row group in the Yield Table"],
+      [[makeKbd("Esc")], "Unselect active bin, or close an open menu / dialog"]
+    ];
+    var controlsCardEl = el("div", { className: "hf3d-controls-card" }, [
+      el("div", { className: "hf3d-controls-head", text: "Controls" }),
+      el("table", { className: "hf3d-controls-tbl" }, [
+        el("thead", null, [
+          el("tr", null, [
+            el("th", { text: "Key" }),
+            el("th", { text: "Action" })
+          ])
+        ]),
+        el("tbody", null, controlsRows.map(function (row) {
+          return el("tr", null, [
+            el("td", null, row[0]),
+            el("td", { text: row[1] })
+          ]);
+        }))
+      ])
+    ]);
+    root.appendChild(controlsCardEl);
+
+    /* ── Stage Height Sync (Flush Table height:auto + capped max-height; fixed 3D/2D canvases) */
     function syncStageHeight() {
       var totalW = Math.max(300, Math.round(stageWrap.getBoundingClientRect().width));
       var stacked = hasSignals && totalW <= 920;
       var halfW = (!stacked && hasSignals) ? Math.round(totalW * 0.5) : totalW;
-      var ch = Math.max(360, Math.min(500, Math.round(halfW * 0.72)));
+      var ch = Math.max(284, Math.min(314, Math.round(halfW * 0.50)));
       state.stageCanvasH = ch;
-      var totalH = ch + 36;
-      if (stacked && state.viewMode !== "table") {
+      if (state.viewMode === "table") {
         stageWrap.style.height = "auto";
+        tableScrollEl.style.height = "auto";
+        tableScrollEl.style.maxHeight = ch + "px";
       } else {
-        stageWrap.style.height = totalH + "px";
+        stageWrap.style.height = stacked ? "auto" : (ch + 32) + "px";
       }
-      tableScrollEl.style.height = ch + "px";
       sigWrap.style.height = ch + "px";
       bkgWrap.style.height = ch + "px";
+    }
+
+    function colGroupCount(grid, blkKey) {
+      if (!grid || grid.nx <= 0) return 0;
+      var cnt = 0;
+      var target = String(blkKey);
+      for (var ix = 0; ix < grid.nx; ix++) {
+        if (String(grid.xGroups[ix]) === target) cnt++;
+      }
+      return cnt;
+    }
+
+    function isColGroupCollapsed(colDim, blkKey, count) {
+      if (count <= 1) return false;
+      var sk = colGrpStateKey(colDim, blkKey);
+      if (Object.prototype.hasOwnProperty.call(state.collapsedColGroups, sk)) {
+        return Boolean(state.collapsedColGroups[sk]);
+      }
+      return true;
     }
 
     function findCollapsedTarget(cIdx) {
@@ -5681,8 +5794,38 @@
       var ix = cIdx % grid.nx;
       var iy = Math.floor(cIdx / grid.nx);
       var gk = String(grid.xGroups[ix]);
-      if (!state.collapsedColGroups[colGrpStateKey(state.colDim, gk)]) return null;
+      if (!isColGroupCollapsed(state.colDim, gk, colGroupCount(grid, gk))) return null;
       return { iy: iy, gk: gk, blkAttr: iy + "|" + gk };
+    }
+
+    function pickRepCellInColBlk(blkAttr) {
+      var grid = state.grid;
+      if (!grid || !blkAttr || grid.nx <= 0) return -1;
+      var sep = blkAttr.indexOf("|");
+      if (sep < 0) return -1;
+      var iy = parseInt(blkAttr.slice(0, sep), 10);
+      var gk = blkAttr.slice(sep + 1);
+      if (isNaN(iy) || iy < 0 || iy >= grid.ny) return -1;
+      var bestIdx = -1;
+      var bestSig = -1;
+      var bestBkg = -1;
+      for (var ix = 0; ix < grid.nx; ix++) {
+        if (String(grid.xGroups[ix]) !== gk) continue;
+        var cIdx = iy * grid.nx + ix;
+        var c = grid.cells[cIdx];
+        if (!c) continue;
+        if (hasSignals && c.sig > bestSig) {
+          bestSig = c.sig;
+          bestBkg = c.total_bkg;
+          bestIdx = cIdx;
+        } else if (bestSig <= 0 && c.total_bkg > bestBkg) {
+          bestBkg = c.total_bkg;
+          bestIdx = cIdx;
+        } else if (bestIdx < 0) {
+          bestIdx = cIdx;
+        }
+      }
+      return bestIdx;
     }
 
     function scrollCellIntoTable(cIdx) {
@@ -5764,8 +5907,9 @@
         var gk = grid.xGroups[ix];
         var end = ix + 1;
         while (end < grid.nx && grid.xGroups[end] === gk) end++;
-        if (state.collapsedColGroups[colGrpStateKey(state.colDim, gk)]) {
-          vis.push({ collapsed: true, key: gk, start: ix, count: end - ix });
+        var cnt = end - ix;
+        if (isColGroupCollapsed(state.colDim, gk, cnt)) {
+          vis.push({ collapsed: true, key: gk, start: ix, count: cnt });
         } else {
           for (var k = ix; k < end; k++) {
             vis.push({ collapsed: false, key: gk, start: k, count: 1 });
@@ -5781,9 +5925,10 @@
       if (!grid || cIdx < 0 || !grid.cells[cIdx] || grid.nx <= 0) return false;
       var ix = cIdx % grid.nx;
       var gk = grid.xGroups[ix];
+      var cnt = colGroupCount(grid, gk);
+      if (cnt <= 1) return false;
       var sk = colGrpStateKey(state.colDim, gk);
-      if (state.collapsedColGroups[sk]) delete state.collapsedColGroups[sk];
-      else state.collapsedColGroups[sk] = true;
+      state.collapsedColGroups[sk] = !isColGroupCollapsed(state.colDim, gk, cnt);
       renderYieldTable();
       scrollCellIntoTable(cIdx);
       return true;
@@ -5808,7 +5953,7 @@
       var bkgTintRgb = isDark ? [96, 165, 250] : [45, 95, 154];
       var useFakePart = state.bkgPartition === "fake" && data.hasFakesPartition;
 
-      /* Group column headers by top-most Columns (X) blocks — each block is independently collapsible */
+      /* Group column headers by top-most Columns (X) blocks — multi-column blocks start collapsed by default */
       var colBlocks = [];
       var curBlk = null;
       for (var ix = 0; ix < grid.nx; ix++) {
@@ -5820,12 +5965,15 @@
             label: gLbl,
             start: ix,
             count: 1,
-            collapsed: Boolean(state.collapsedColGroups[colGrpStateKey(state.colDim, gKey)])
+            collapsed: false
           };
           colBlocks.push(curBlk);
         } else {
           curBlk.count++;
         }
+      }
+      for (var cb0 = 0; cb0 < colBlocks.length; cb0++) {
+        colBlocks[cb0].collapsed = isColGroupCollapsed(state.colDim, colBlocks[cb0].key, colBlocks[cb0].count);
       }
       var hasAnyExpandedBlk = false;
       for (var be = 0; be < colBlocks.length; be++) {
@@ -5851,24 +5999,27 @@
       for (var cb = 0; cb < colBlocks.length; cb++) {
         var blkH = colBlocks[cb];
         var blkLbl = blkH.label || grid.xLabels[blkH.start];
-        var thCls = "hf3d-yt-colgrp-th" + (cb > 0 ? " hf3d-yt-blk-start" : "") + (blkH.collapsed ? " is-col-collapsed" : "");
+        var isCollapsible = blkH.count > 1;
+        var thCls = (isCollapsible ? "hf3d-yt-colgrp-th" : "") + (cb > 0 ? " hf3d-yt-blk-start" : "") + (blkH.collapsed ? " is-col-collapsed" : "");
         if (blkH.collapsed) {
           if (hoverBlkTarget && hoverBlkTarget.gk === String(blkH.key)) thCls += " is-hover-col";
           if (pinBlkTarget && pinBlkTarget.gk === String(blkH.key)) thCls += " is-pin-col";
         }
         var thAttrs = {
           colSpan: blkH.collapsed ? "1" : String(blkH.count),
-          className: thCls,
-          "data-toggle-colgrp": blkH.key,
-          title: blkH.collapsed
-            ? ("Click to expand " + blkLbl + " (" + blkH.count + (blkH.count === 1 ? " bin)" : " bins)"))
-            : ("Click to collapse " + blkLbl)
+          className: thCls.trim()
         };
+        if (isCollapsible) {
+          thAttrs["data-toggle-colgrp"] = blkH.key;
+          thAttrs.title = blkH.collapsed
+            ? ("Click to expand " + blkLbl + " (" + blkH.count + " bins)")
+            : ("Click to collapse " + blkLbl);
+        }
         if (blkH.collapsed && rowSpanH > 1) {
           thAttrs.rowSpan = String(rowSpanH);
         }
         var innerChildren = [
-          el("span", { className: "hf3d-yt-chev", text: blkH.collapsed ? "\u25b8" : "\u25be" }),
+          isCollapsible ? el("span", { className: "hf3d-yt-chev", text: blkH.collapsed ? "\u25b8" : "\u25be" }) : null,
           el("span", { text: blkLbl }),
           (blkH.collapsed && blkH.count > 1)
             ? el("span", { className: "hf3d-yt-colcnt", text: "(" + blkH.count + ")" })
@@ -5905,6 +6056,40 @@
       var comps = allComps.filter(function (c) { return !state.disabledKeys[c.key]; });
       var maxSig = Math.max(grid.maxSig, 1e-9);
       var maxBkgRow = Math.max(grid.maxBkg, 1e-9);
+      /* Compute collapsed-block peak scales so default collapsed cells get vivid, full-contrast heat tinting */
+      var maxColSig = 1e-9;
+      var maxColBkg = 1e-9;
+      for (var iyM = 0; iyM < grid.ny; iyM++) {
+        for (var cbM = 0; cbM < colBlocks.length; cbM++) {
+          var blkM = colBlocks[cbM];
+          if (!blkM.collapsed) continue;
+          var mSigY = 0, mSigR = 0, mSigE2 = 0;
+          var mBkgY = 0, mBkgR = 0, mBkgE2 = 0;
+          for (var ixM = blkM.start; ixM < blkM.start + blkM.count; ixM++) {
+            var cM = grid.cells[iyM * grid.nx + ixM];
+            if (!cM) continue;
+            mSigY += cM.sig;
+            mSigR += cM.sig_raw;
+            mSigE2 += cM.sig_err * cM.sig_err;
+            mBkgY += cM.total_bkg;
+            mBkgR += cM.total_raw;
+            mBkgE2 += cM.bkg_err * cM.bkg_err;
+          }
+          var vS = 0;
+          if (qtyMode === "raw") vS = mSigR;
+          else if (qtyMode === "effective") vS = (mSigY > 0 && mSigE2 > 0) ? (mSigY * mSigY) / mSigE2 : 0;
+          else if (qtyMode === "sb") vS = mBkgY > 1e-12 ? (mSigY / mBkgY) : 0;
+          else if (qtyMode === "ssqrtb") vS = mBkgY > 1e-12 ? (mSigY / Math.sqrt(mBkgY)) : 0;
+          else vS = mSigY >= minY ? mSigY : 0;
+          if (isFinite(vS) && vS > maxColSig) maxColSig = vS;
+
+          var vB = 0;
+          if (qtyMode === "raw") vB = mBkgR;
+          else if (qtyMode === "effective") vB = (mBkgY > 0 && mBkgE2 > 0) ? (mBkgY * mBkgY) / mBkgE2 : 0;
+          else vB = mBkgY >= minY ? mBkgY : 0;
+          if (isFinite(vB) && vB > maxColBkg) maxColBkg = vB;
+        }
+      }
       var maxRawSigYield = 1e-9;
       if (isRatioMode) {
         for (var ciM = 0; ciM < grid.cells.length; ciM++) {
@@ -5934,7 +6119,7 @@
           var tr = el("tr", trAttrs);
           if (grpRowStart) {
             tr.appendChild(el("td", {
-              className: "hf3d-yt-st1 hf3d-yt-grp",
+              className: "hf3d-yt-st1 hf3d-yt-grp" + (iy === grid.ny - 1 ? " is-last-grp" : ""),
               rowSpan: String(rowsPerGroup),
               title: grid.yLabels[iy],
               text: grid.yLabels[iy]
@@ -5998,27 +6183,38 @@
               if (hoverBlkTarget && hoverBlkTarget.blkAttr === colBlkAttr) colTdCls += " is-hover-col";
               if (pinBlkTarget && pinBlkTarget.blkAttr === colBlkAttr) colTdCls += " is-pin-col";
               var colTxt = "\u00b7";
-              var colTitle = "Collapsed " + (blkR.label || blkR.key) + " (" + blkR.count + " cols) \u2014 click header to expand";
+              var colStyle = null;
+              var colTitle = (blkR.label || blkR.key) + " (" + blkR.count + " bins) \u2014 click to inspect, double-click or click header to expand";
               if (nOcc === 0) {
                 colTdCls += " is-zero";
               } else if (rowKind === "sig") {
+                var cSigVal = 0;
+                var cSigInf = false;
                 if (qtyMode === "raw") {
+                  cSigVal = cSigR;
                   colTxt = fmtInt(cSigR);
-                  if (cSigR === 0) colTdCls += " is-zero";
                 } else if (qtyMode === "effective") {
-                  var cSE = (cSigY > 0 && cSigE2 > 0) ? (cSigY * cSigY) / cSigE2 : 0;
-                  colTxt = fmtEff(cSE);
-                  if (cSE <= 1e-9) colTdCls += " is-zero";
+                  cSigVal = (cSigY > 0 && cSigE2 > 0) ? (cSigY * cSigY) / cSigE2 : 0;
+                  colTxt = fmtEff(cSigVal);
                 } else if (qtyMode === "sb") {
+                  cSigVal = cBkgY > 1e-12 ? (cSigY / cBkgY) : (cSigY > 0 ? Infinity : 0);
+                  cSigInf = !isFinite(cSigVal);
                   colTxt = fmtRatio(cSigY, cBkgY);
-                  if (cSigY <= 1e-9) colTdCls += " is-zero";
                 } else if (qtyMode === "ssqrtb") {
-                  colTxt = cBkgY > 1e-12 ? fmtYield(cSigY / Math.sqrt(cBkgY)) : (cSigY > 0 ? "\u221e" : "0");
-                  if (cSigY <= 1e-9) colTdCls += " is-zero";
+                  cSigVal = cBkgY > 1e-12 ? (cSigY / Math.sqrt(cBkgY)) : (cSigY > 0 ? Infinity : 0);
+                  cSigInf = !isFinite(cSigVal);
+                  colTxt = cBkgY > 1e-12 ? fmtYield(cSigVal) : (cSigY > 0 ? "\u221e" : "0");
                 } else {
-                  var cSigVis = cSigY >= minY ? cSigY : 0;
-                  colTxt = cSigVis <= 1e-9 ? "\u2014" : fmtYield(cSigVis);
-                  if (cSigVis <= 1e-9) colTdCls += " is-zero";
+                  cSigVal = cSigY >= minY ? cSigY : 0;
+                  colTxt = cSigVal <= 1e-9 ? "\u2014" : fmtYield(cSigVal);
+                }
+                if ((qtyMode === "raw" && cSigVal === 0) || (!cSigInf && cSigVal <= 1e-9)) {
+                  colTdCls += " is-zero";
+                } else {
+                  var cns = cSigInf ? 1 : clamp(cSigVal / maxColSig, 0, 1);
+                  var cAlphaS = isDark ? (0.09 + 0.34 * cns) : (0.07 + 0.31 * cns);
+                  colStyle = { backgroundColor: rgbCss(sigAccent, cAlphaS) };
+                  if (cns >= 0.30) colTdCls += " is-peak";
                 }
               } else if (rowKind === "ratio_s") {
                 colTxt = cSigY <= 1e-9 ? "\u2014" : fmtYield(cSigY);
@@ -6027,21 +6223,31 @@
                 colTxt = cBkgY <= 1e-9 ? "\u2014" : fmtYield(cBkgY);
                 if (cBkgY <= 1e-9) colTdCls += " is-zero";
               } else if (rowKind === "bkg") {
+                var cBkgVal = 0;
                 if (qtyMode === "raw") {
+                  cBkgVal = cBkgR;
                   colTxt = fmtInt(cBkgR);
-                  if (cBkgR === 0) colTdCls += " is-zero-raw";
-                  else if (nZeroRaw > 0) {
-                    colTdCls += " is-has-zero-inside";
-                    colTitle += " \u00b7 contains " + nZeroRaw + " bin(s) with 0 raw bkg";
-                  }
                 } else if (qtyMode === "effective") {
-                  var cBE = (cBkgY > 0 && cBkgE2 > 0) ? (cBkgY * cBkgY) / cBkgE2 : 0;
-                  colTxt = fmtEff(cBE);
-                  if (cBE <= 1e-9) colTdCls += " is-zero";
+                  cBkgVal = (cBkgY > 0 && cBkgE2 > 0) ? (cBkgY * cBkgY) / cBkgE2 : 0;
+                  colTxt = fmtEff(cBkgVal);
                 } else {
-                  var cBkgVis = cBkgY >= minY ? cBkgY : 0;
-                  colTxt = cBkgVis <= 1e-9 ? "\u2014" : fmtYield(cBkgVis);
-                  if (cBkgVis <= 1e-9) colTdCls += " is-zero";
+                  cBkgVal = cBkgY >= minY ? cBkgY : 0;
+                  colTxt = cBkgVal <= 1e-9 ? "\u2014" : fmtYield(cBkgVal);
+                }
+                if (qtyMode === "raw" && cBkgR === 0) {
+                  colTdCls += " is-zero-raw";
+                } else if (qtyMode === "raw" && nZeroRaw > 0) {
+                  colTdCls += " is-has-zero-inside";
+                  colTitle += " \u00b7 contains " + nZeroRaw + " bin(s) with 0 raw bkg";
+                } else if (qtyMode === "effective" && cBkgVal < 1) {
+                  colTdCls += " is-low-eff";
+                } else if (cBkgVal <= 1e-9) {
+                  colTdCls += " is-zero";
+                } else {
+                  var cnb = clamp(cBkgVal / maxColBkg, 0, 1);
+                  var cAlphaB = isDark ? (0.07 + 0.25 * cnb) : (0.05 + 0.22 * cnb);
+                  colStyle = { backgroundColor: rgbCss(bkgTintRgb, cAlphaB) };
+                  if (cnb >= 0.45) colTdCls += " is-peak";
                 }
               } else {
                 if (qtyMode === "raw") {
@@ -6059,6 +6265,7 @@
               }
               tr.appendChild(el("td", {
                 className: colTdCls,
+                style: colStyle,
                 "data-colblk": colBlkAttr,
                 title: colTitle,
                 text: colTxt
@@ -6255,10 +6462,11 @@
       var th = ev.target && ev.target.closest ? ev.target.closest("th[data-toggle-colgrp]") : null;
       if (!th) return;
       var gk = th.getAttribute("data-toggle-colgrp");
+      var cnt = colGroupCount(state.grid, gk);
+      if (cnt <= 1) return;
       var sk = colGrpStateKey(state.colDim, gk);
-      var wasCollapsed = Boolean(state.collapsedColGroups[sk]);
-      if (wasCollapsed) delete state.collapsedColGroups[sk];
-      else state.collapsedColGroups[sk] = true;
+      var wasCollapsed = isColGroupCollapsed(state.colDim, gk, cnt);
+      state.collapsedColGroups[sk] = !wasCollapsed;
       renderYieldTable();
       if (wasCollapsed && state.pinnedCellIdx >= 0 && state.grid && state.grid.cells[state.pinnedCellIdx]) {
         var pix = state.pinnedCellIdx % state.grid.nx;
@@ -6268,11 +6476,17 @@
       }
     });
 
-    /* Delegated hover, click-to-expand Total Bkg, click-to-pin, and double-click-to-3D on Yield Table */
+    /* Delegated hover, click-to-expand Total Bkg, click-to-pin (incl. collapsed regions), and dblclick on Yield Table */
     ytTbody.addEventListener("mouseover", function (ev) {
       var td = ev.target && ev.target.closest ? ev.target.closest("td[data-cidx]") : null;
-      var nextIdx = td ? parseInt(td.getAttribute("data-cidx"), 10) : -1;
-      if (isNaN(nextIdx)) nextIdx = -1;
+      var nextIdx = -1;
+      if (td) {
+        nextIdx = parseInt(td.getAttribute("data-cidx"), 10);
+        if (isNaN(nextIdx)) nextIdx = -1;
+      } else {
+        var cTd = ev.target && ev.target.closest ? ev.target.closest("td[data-colblk]") : null;
+        if (cTd) nextIdx = pickRepCellInColBlk(cTd.getAttribute("data-colblk"));
+      }
       if (nextIdx !== state.hoverCellIdx) {
         state.hoverCellIdx = nextIdx;
         if (state.pinnedCellIdx < 0) renderInspector();
@@ -6298,22 +6512,54 @@
         return;
       }
       var td = ev.target && ev.target.closest ? ev.target.closest("td[data-cidx]") : null;
-      if (!td) return;
-      var cIdx = parseInt(td.getAttribute("data-cidx"), 10);
-      if (isNaN(cIdx)) return;
-      state.pinnedCellIdx = state.pinnedCellIdx === cIdx ? -1 : cIdx;
-      renderInspector();
-      renderTopBinsTable();
-      updateYieldTableHighlights();
+      if (td) {
+        var cIdx = parseInt(td.getAttribute("data-cidx"), 10);
+        if (isNaN(cIdx)) return;
+        state.pinnedCellIdx = state.pinnedCellIdx === cIdx ? -1 : cIdx;
+        renderInspector();
+        renderTopBinsTable();
+        updateYieldTableHighlights();
+        return;
+      }
+      var cTd = ev.target && ev.target.closest ? ev.target.closest("td[data-colblk]") : null;
+      if (cTd) {
+        var blkAttr = cTd.getAttribute("data-colblk");
+        var curTgt = findCollapsedTarget(state.pinnedCellIdx);
+        if (curTgt && curTgt.blkAttr === blkAttr) {
+          state.pinnedCellIdx = -1;
+        } else {
+          var repIdx = pickRepCellInColBlk(blkAttr);
+          if (repIdx < 0) return;
+          state.pinnedCellIdx = repIdx;
+        }
+        renderInspector();
+        renderTopBinsTable();
+        updateYieldTableHighlights();
+      }
     });
 
     ytTbody.addEventListener("dblclick", function (ev) {
       var td = ev.target && ev.target.closest ? ev.target.closest("td[data-cidx]") : null;
-      if (!td) return;
-      var cIdx = parseInt(td.getAttribute("data-cidx"), 10);
-      if (isNaN(cIdx)) return;
-      state.pinnedCellIdx = cIdx;
-      setViewMode("3d");
+      if (td) {
+        var cIdx = parseInt(td.getAttribute("data-cidx"), 10);
+        if (isNaN(cIdx)) return;
+        state.pinnedCellIdx = cIdx;
+        setViewMode("3d");
+        return;
+      }
+      var cTd = ev.target && ev.target.closest ? ev.target.closest("td[data-colblk]") : null;
+      if (cTd) {
+        var blkAttr = cTd.getAttribute("data-colblk") || "";
+        var sep = blkAttr.indexOf("|");
+        if (sep < 0) return;
+        var gk = blkAttr.slice(sep + 1);
+        var repIdx = pickRepCellInColBlk(blkAttr);
+        if (repIdx >= 0) state.pinnedCellIdx = repIdx;
+        state.collapsedColGroups[colGrpStateKey(state.colDim, gk)] = false;
+        renderYieldTable();
+        renderInspector();
+        if (state.pinnedCellIdx >= 0) scrollCellIntoTable(state.pinnedCellIdx);
+      }
     });
 
     function getSliceBaseBins() {
@@ -6336,11 +6582,19 @@
     }
 
     function syncSlicePills() {
-      for (var id in pillEls) {
-        if (Object.prototype.hasOwnProperty.call(pillEls, id)) {
-          pillEls[id].classList.toggle("is-active", id === state.sliceId);
+      var curIdx = 0;
+      var curLabel = "";
+      for (var i = 0; i < sliceInfo.slices.length; i++) {
+        if (sliceInfo.slices[i].id === state.sliceId) {
+          curIdx = i;
+          curLabel = sliceInfo.slices[i].label;
+          break;
         }
       }
+      selSlice.value = state.sliceId;
+      txtSlice.textContent = curLabel || state.sliceId;
+      btnSlicePrev.disabled = curIdx <= 0;
+      btnSliceNext.disabled = curIdx >= sliceInfo.slices.length - 1;
     }
 
     function setTheme(themeKey) {
@@ -6626,7 +6880,6 @@
       inspBtnUnpin.classList.toggle("is-active-pin", isPinned);
 
       inspMainContent.innerHTML = "";
-      inspAttrsRow.innerHTML = "";
       inspBottomRow.innerHTML = "";
 
       var sigWCls = cap.has_raw ? " is-w-sig-raw" : " is-w-sig";
@@ -6637,16 +6890,12 @@
         inspStatusChip.textContent = "Ready";
         inspMainContent.appendChild(el("span", {
           className: "hf3d-insp-idle-msg",
-          text: "Hover any bin to inspect \u2014 click to pin."
-        }));
-        inspAttrsRow.appendChild(el("span", {
-          className: "hf3d-insp-attrs-empty",
-          text: "Bin boundaries: \u2014"
+          text: "Hover any bin above to inspect \u2014 click to select."
         }));
 
         var idleMetrics = [
-          hasSignals ? el("span", { className: "hf3d-metric is-placeholder" + sigWCls }, ["Signal:", el("b", { text: "\u2014" })]) : null,
-          el("span", { className: "hf3d-metric is-placeholder" + bkgWCls }, ["Bkg:", el("b", { text: "\u2014" })]),
+          hasSignals ? el("span", { className: "hf3d-metric is-placeholder" + sigWCls, title: "Signal yield" }, ["S:", el("b", { text: "\u2014" })]) : null,
+          el("span", { className: "hf3d-metric is-placeholder" + bkgWCls, title: "Total background yield" }, ["B:", el("b", { text: "\u2014" })]),
           hasSignals ? el("span", { className: "hf3d-metric is-placeholder is-w-sb" }, ["S/B:", el("b", { text: "\u2014" })]) : null,
           hasSignals ? el("span", { className: "hf3d-metric is-placeholder is-w-ssb" }, ["S/\u221aB:", el("b", { text: "\u2014" })]) : null,
           cap.has_fakes ? el("span", { className: "hf3d-metric is-placeholder is-w-fake" }, ["Fake:", el("b", { text: "\u2014" })]) : null
@@ -6663,7 +6912,7 @@
       var copyText = singleBin ? singleBin.bin : cell.displayTitle;
 
       inspStatusChip.className = "hf3d-status-chip" + (isPinned ? " is-pin" : "");
-      inspStatusChip.textContent = isPinned ? "Pinned" : "Hover";
+      inspStatusChip.textContent = isPinned ? "Selected" : "Hover";
 
       var attrTags = [];
       if (singleBin) {
@@ -6687,14 +6936,10 @@
 
       inspMainContent.appendChild(el("code", { className: "hf3d-bin-code", text: copyText, title: copyText }));
       if (attrTags.length > 0) {
-        for (var ati = 0; ati < attrTags.length; ati++) {
-          inspAttrsRow.appendChild(el("span", { className: "hf3d-attr-tag", text: attrTags[ati] }));
-        }
-      } else {
-        inspAttrsRow.appendChild(el("span", {
-          className: "hf3d-insp-attrs-empty",
-          text: "Bin boundaries: \u2014"
-        }));
+        inspMainContent.appendChild(el("span", { className: "hf3d-pill-sep", "aria-hidden": "true" }));
+        inspMainContent.appendChild(el("span", { className: "hf3d-insp-attr-strip" }, attrTags.map(function (t) {
+          return el("span", { className: "hf3d-attr-tag", text: t });
+        })));
       }
 
       var fakePct = cell.total_bkg > 1e-12 ? (100 * cell.total_fakes / cell.total_bkg) : 0;
@@ -6742,8 +6987,8 @@
       }
 
       var activeMetrics = [
-        hasSignals ? el("span", { className: "hf3d-metric is-sig" + sigWCls }, ["Signal:", el("b", { text: fmtYield(cell.sig) }), sigSub]) : null,
-        el("span", { className: "hf3d-metric is-bkg" + bkgWCls }, ["Bkg:", el("b", { text: bkgText }), bkgRawNode]),
+        hasSignals ? el("span", { className: "hf3d-metric is-sig" + sigWCls, title: "Signal yield" }, ["S:", el("b", { text: fmtYield(cell.sig) }), sigSub]) : null,
+        el("span", { className: "hf3d-metric is-bkg" + bkgWCls, title: "Total background yield" }, ["B:", el("b", { text: bkgText }), bkgRawNode]),
         hasSignals ? el("span", { className: "hf3d-metric is-w-sb" }, ["S/B:", el("b", { text: fmtRatio(cell.sig, cell.total_bkg) })]) : null,
         hasSignals ? el("span", { className: "hf3d-metric is-w-ssb" }, ["S/\u221aB:", el("b", { text: cell.total_bkg > 1e-12 ? fmtYield(sOverSqrtB) : (cell.sig > 0 ? "\u221e" : "0") })]) : null,
         cap.has_fakes ? el("span", { className: "hf3d-metric is-w-fake" }, ["Fake:", el("b", { text: grid.fakesExact ? (fakePct.toFixed(1) + "%") : "\u2014" })]) : null,
@@ -6938,11 +7183,12 @@
         for (var i = 0; i < sliceInfo.slices.length; i++) {
           if (sliceInfo.slices[i].id === state.sliceId) { activeSliceLbl = sliceInfo.slices[i].label; break; }
         }
-        zeroBannerMsg.textContent = "\u26a0 Warning: " + n + (n === 1 ? " bin in " : " bins in ") +
+        zeroBannerMsg.textContent = "\u26a0 " + n + (n === 1 ? " bin: 0 raw bkg" : " bins: 0 raw bkg");
+        zeroBannerEl.title = n + (n === 1 ? " bin in " : " bins in ") +
           (activeSliceLbl || "active slice") + " " + (n === 1 ? "has" : "have") +
           " 0 raw background events (fit stability risk)";
         pendingZeroJump = { sliceId: state.sliceId };
-        zeroBannerJumpBtn.textContent = "Jump to 0-raw bin";
+        zeroBannerJumpBtn.textContent = "Jump";
         zeroBannerEl.classList.add("is-active");
         return;
       }
@@ -6961,11 +7207,12 @@
       if (globalZero > 0 && firstOffender) {
         var targetSlice = findSliceForBin(firstOffender);
         var loc = targetSlice ? targetSlice.label : firstOffender.region;
-        zeroBannerMsg.textContent = "\u26a0 Warning: " + globalZero + (globalZero === 1 ? " bin" : " bins") +
+        zeroBannerMsg.textContent = "\u26a0 " + globalZero + " bins (" + loc + "): 0 raw bkg";
+        zeroBannerEl.title = globalZero + (globalZero === 1 ? " bin" : " bins") +
           " in other regions (e.g. " + loc + ") " + (globalZero === 1 ? "has" : "have") +
           " 0 raw background events (fit stability risk)";
         pendingZeroJump = { sliceId: targetSlice ? targetSlice.id : state.sliceId };
-        zeroBannerJumpBtn.textContent = "Open " + loc;
+        zeroBannerJumpBtn.textContent = "Open";
         zeroBannerEl.classList.add("is-active");
       } else {
         pendingZeroJump = null;
@@ -7194,21 +7441,134 @@
     if (hasSignals) attachCanvasInteraction(sigCanvas, "sig");
     attachCanvasInteraction(bkgCanvas, "bkg");
 
-    /* ── Offline 2x HiDPI Side-by-Side PNG Export ─────────────────────────── */
-    function exportPngSnapshot() {
-      if (!state.grid) return;
+    /* ── Offline 2x HiDPI Multi-Artifact Export & Dimmed Modal ────────────── */
+    function triggerCanvasDownload(canvas, filename) {
+      function fireHref(href, revokeLater) {
+        var link = document.createElement("a");
+        link.download = filename;
+        link.href = href;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        if (revokeLater && typeof URL !== "undefined" && URL.revokeObjectURL) {
+          setTimeout(function () { URL.revokeObjectURL(href); }, 4000);
+        }
+      }
+      if (canvas.toBlob && typeof URL !== "undefined" && URL.createObjectURL) {
+        canvas.toBlob(function (blob) {
+          if (blob) {
+            fireHref(URL.createObjectURL(blob), true);
+          } else {
+            fireHref(canvas.toDataURL("image/png"), false);
+          }
+        }, "image/png");
+      } else {
+        fireHref(canvas.toDataURL("image/png"), false);
+      }
+    }
+
+    function sanitizeFilenamePart(s, maxLen) {
+      var out = String(s || "").replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+      if (maxLen && out.length > maxLen) out = out.slice(0, maxLen);
+      return out || "export";
+    }
+
+    function collectCellInspectorInfo(cell) {
+      if (!cell) return null;
+      var singleBin = cell.isSingle ? cell.bins[0] : null;
+      var binName = singleBin ? singleBin.bin : cell.displayTitle;
+      var attrTags = [];
+      if (singleBin) {
+        if (singleBin.region !== "All") attrTags.push(singleBin.region);
+        if (singleBin.tier !== "All") attrTags.push(singleBin.tier);
+        if (singleBin.category !== "All" && singleBin.category !== "all") attrTags.push(prettyCategory(singleBin.category, cap.sideband_short));
+        if (singleBin.PTISR !== "all") attrTags.push("pT(ISR) " + singleBin.PTISR);
+        if (singleBin.RISR !== "all") attrTags.push("R(ISR) " + singleBin.RISR);
+        if (singleBin.Mperp !== "all") attrTags.push("M\u22a5 " + singleBin.Mperp);
+        if (singleBin.lephad !== "all") attrTags.push("lep/had " + singleBin.lephad);
+        var builtInSkip = { region: 1, tier: 1, category: 1, PTISR: 1, RISR: 1, Mperp: 1, lephad: 1 };
+        for (var ak in singleBin.attrs) {
+          if (Object.prototype.hasOwnProperty.call(singleBin.attrs, ak) && !builtInSkip[ak]) {
+            var av = singleBin.attrs[ak];
+            if (av && av !== "all" && av !== "All") {
+              attrTags.push(dimLabel(ak, data) + " " + av);
+            }
+          }
+        }
+      }
+      var fakePct = cell.total_bkg > 1e-12 ? (100 * cell.total_fakes / cell.total_bkg) : 0;
+      var sOverSqrtB = cell.total_bkg > 1e-12 ? (cell.sig / Math.sqrt(cell.total_bkg)) : 0;
+      var bkgText = fmtYield(cell.total_bkg) + (cap.has_err && cell.bkg_err > 1e-4 ? (" \u00b1 " + fmtYield(cell.bkg_err)) : "");
+      var hasSigRaw = Boolean(decodedSigBlob) && cap.has_raw;
+      var sigSub = hasSigRaw ? (" (raw=" + fmtInt(cell.sig_raw) + ")") : "";
+      var bkgSub = "";
+      if (cap.has_raw) {
+        if (cell.total_raw === 0) {
+          bkgSub = " (raw=0)";
+        } else {
+          var sbBits = ["raw=" + fmtInt(cell.total_raw)];
+          if (cap.has_effective) sbBits.push("eff=" + fmtEff(cell.total_eff));
+          bkgSub = " (" + sbBits.join(", ") + ")";
+        }
+      } else if (cap.has_effective) {
+        bkgSub = " (eff=" + fmtEff(cell.total_eff) + ")";
+      }
+
+      var useFakeP = state.bkgPartition === "fake" && data.hasFakesPartition;
+      var activeComps = activePartitionList(data, state.bkgPartition);
+      var activeMap = state.qtyMode === "raw"
+        ? (useFakeP ? cell.bkg_by_fake_raw : cell.bkg_raw)
+        : (state.qtyMode === "effective"
+          ? (useFakeP ? cell.bkg_by_fake_eff : cell.bkg_eff)
+          : (useFakeP ? cell.bkg_by_fake : cell.bkg));
+
+      var procItems = [];
+      for (var i = 0; i < activeComps.length; i++) {
+        var pr = activeComps[i];
+        if (state.disabledKeys[pr.key]) continue;
+        var pv = activeMap[pr.key] || 0;
+        if (pv <= 1e-9 && (state.qtyMode === "raw" ? cell.total_raw > 0 : cell.total_bkg > 1e-9)) continue;
+        var pvStr = state.qtyMode === "raw" ? fmtInt(pv) : (state.qtyMode === "effective" ? fmtEff(pv) : fmtYield(pv));
+        procItems.push({ label: pr.label, color: pr.color, valStr: pvStr });
+      }
+
+      return {
+        binName: binName,
+        attrTags: attrTags,
+        sigText: fmtYield(cell.sig),
+        sigSub: sigSub,
+        bkgText: bkgText,
+        bkgSub: bkgSub,
+        isZeroRaw: cap.has_raw && cell.total_raw === 0,
+        sbText: fmtRatio(cell.sig, cell.total_bkg),
+        ssbText: cell.total_bkg > 1e-12 ? fmtYield(sOverSqrtB) : (cell.sig > 0 ? "\u221e" : "0"),
+        fakeText: state.grid && state.grid.fakesExact ? (fakePct.toFixed(1) + "%") : "\u2014",
+        procItems: procItems
+      };
+    }
+
+    function renderPlotExportCanvas() {
+      if (!state.grid) return null;
       var theme = THEMES[state.theme] || THEMES.cms_light;
       var scales = getScales();
       var scaleOut = 2;
       var panelW = 680;
       var panelH = 490;
       var pad = 24;
-      var headH = 66;
+      var headH = 58;
+      var activeIdx = state.pinnedCellIdx >= 0 ? state.pinnedCellIdx : state.hoverCellIdx;
+      var activeCell = (activeIdx >= 0 && state.grid.cells[activeIdx]) ? state.grid.cells[activeIdx] : null;
+      var inspInfo = activeCell ? collectCellInspectorInfo(activeCell) : null;
+      var inspBoxH = inspInfo ? 94 : 0;
+      var inspGap = inspInfo ? 14 : 0;
       var cardHeadH = 38;
       var legH = 26;
       var gap = 18;
       var totalW = hasSignals ? (pad * 2 + panelW * 2 + gap) : (pad * 2 + panelW);
-      var totalH = pad * 2 + headH + cardHeadH + legH + panelH;
+      var totalH = pad * 2 + headH + inspBoxH + inspGap + cardHeadH + legH + panelH;
+      var fontSans = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+      var fontMono = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+      var export2d = state.viewMode === "2d";
 
       var off = document.createElement("canvas");
       off.width = totalW * scaleOut;
@@ -7222,20 +7582,178 @@
 
       /* Title & CMS / Lumi header */
       ctx.fillStyle = theme.axisTitle;
-      ctx.font = "700 18px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+      ctx.font = "700 18px " + fontSans;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(data.title, pad, pad);
 
       ctx.fillStyle = theme.tickText;
-      ctx.font = "500 12.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
-      var subLine = [data.cms_label, sliceMetaText.textContent, qtyModeLabel(state.qtyMode), state.logZ ? "Log Z" : "Linear Z"].filter(Boolean).join("  \u00b7  ");
-      ctx.fillText(subLine, pad, pad + 26);
+      ctx.font = "500 12.5px " + fontSans;
+      var subLine = [
+        data.cms_label,
+        stageSummaryEl ? stageSummaryEl.textContent : "",
+        state.logZ ? "Log Z" : "Linear Z",
+        state.matchZ ? "Shared Scale" : ""
+      ].filter(Boolean).join("  \u00b7  ");
+      ctx.fillText(subLine, pad, pad + 25);
 
       if (state.activeLumiLabel) {
         ctx.textAlign = "right";
-        ctx.font = "600 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+        ctx.font = "600 13px " + fontSans;
         ctx.fillText(state.activeLumiLabel, totalW - pad, pad + 4);
+      }
+
+      /* Highlighted-Bin Top Summary Box (renders exact Row 3 Inspector info cleanly above both plots!) */
+      if (inspInfo) {
+        var bx = pad;
+        var by = pad + headH;
+        var bw = totalW - pad * 2;
+        var bh = inspBoxH;
+
+        ctx.save();
+        drawRoundedRectPath(ctx, bx, by, bw, bh, 9);
+        var boxGrad = ctx.createLinearGradient(bx, by, bx + bw * 0.45, by);
+        boxGrad.addColorStop(0, theme.isDark ? "rgba(251, 191, 36, 0.16)" : "#fef3c7");
+        boxGrad.addColorStop(1, theme.isDark ? "#141e30" : "#ffffff");
+        ctx.fillStyle = boxGrad;
+        ctx.fill();
+        ctx.strokeStyle = theme.isDark ? "rgba(251, 191, 36, 0.55)" : "#f59e0b";
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        var curX = bx + 13;
+        var r1Y = by + 19;
+        /* Row 1: Status pill + Full Bin Code */
+        var stTxt = state.pinnedCellIdx >= 0 ? "SELECTED" : "HIGHLIGHTED";
+        ctx.font = "800 10px " + fontSans;
+        var stW = Math.ceil(ctx.measureText(stTxt).width + 16);
+        drawRoundedRectPath(ctx, curX, r1Y - 9, stW, 18, 9);
+        ctx.fillStyle = theme.isDark ? "rgba(251, 191, 36, 0.22)" : "#fef3c7";
+        ctx.fill();
+        ctx.strokeStyle = theme.isDark ? "rgba(251, 191, 36, 0.55)" : "#f59e0b";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = theme.isDark ? "#fbbf24" : "#b45309";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(stTxt, curX + stW * 0.5, r1Y + 0.5);
+        curX += stW + 9;
+
+        ctx.font = "600 12px " + fontMono;
+        var codeMaxW = Math.max(180, bw - (curX - bx) - 16);
+        var codeTxt = inspInfo.binName;
+        if (ctx.measureText(codeTxt).width > codeMaxW - 14) {
+          while (codeTxt.length > 8 && ctx.measureText(codeTxt + "\u2026").width > codeMaxW - 14) {
+            codeTxt = codeTxt.slice(0, -1);
+          }
+          codeTxt += "\u2026";
+        }
+        var codeW = Math.ceil(ctx.measureText(codeTxt).width + 14);
+        drawRoundedRectPath(ctx, curX, r1Y - 10, codeW, 20, 4);
+        ctx.fillStyle = theme.isDark ? "#1b283f" : "#f1f5f9";
+        ctx.fill();
+        ctx.strokeStyle = theme.isDark ? "#263651" : "#d8e1ec";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = theme.axisTitle;
+        ctx.textAlign = "left";
+        ctx.fillText(codeTxt, curX + 7, r1Y + 0.5);
+
+        /* Row 2: Full-width Bin Boundary Chips */
+        var r2Y = by + 46;
+        var tagX = bx + 13;
+        var tagLimit = bx + bw - 14;
+        ctx.font = "600 11px " + fontSans;
+        for (var ti = 0; ti < inspInfo.attrTags.length; ti++) {
+          var tStr = inspInfo.attrTags[ti];
+          var tw = Math.ceil(ctx.measureText(tStr).width + 14);
+          if (tagX + tw > tagLimit) break;
+          drawRoundedRectPath(ctx, tagX, r2Y - 9.5, tw, 19, 4);
+          ctx.fillStyle = theme.isDark ? "#1b283f" : "#f1f5f9";
+          ctx.fill();
+          ctx.strokeStyle = theme.isDark ? "#263651" : "#d8e1ec";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = theme.isDark ? "#cbd5e1" : "#334155";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(tStr, tagX + tw * 0.5, r2Y + 0.5);
+          tagX += tw + 6;
+        }
+
+        /* Row 3: Key Metrics + Colored Process/Fake Breakdown Pills */
+        var r3Y = by + 74;
+        var mx = bx + 13;
+        var mLimit = bx + bw - 14;
+        var mutedTxt = theme.isDark ? "#94a3b8" : "#5b6b82";
+        var sigCol = theme.isDark ? "#fb7145" : "#dc4419";
+        var bkgCol = theme.isDark ? "#60a5fa" : "#2d5f9a";
+
+        function drawMetricPair(lbl, val, valColor, sub) {
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.font = "500 12px " + fontSans;
+          var lw = ctx.measureText(lbl + " ").width;
+          ctx.font = "700 12px " + fontSans;
+          var vw = ctx.measureText(val).width;
+          ctx.font = "500 11px " + fontSans;
+          var sw = sub ? ctx.measureText(sub).width : 0;
+          if (mx + lw + vw + sw > mLimit) return;
+          ctx.font = "500 12px " + fontSans;
+          ctx.fillStyle = mutedTxt;
+          ctx.fillText(lbl + " ", mx, r3Y);
+          mx += lw;
+          ctx.font = "700 12px " + fontSans;
+          ctx.fillStyle = valColor || theme.axisTitle;
+          ctx.fillText(val, mx, r3Y);
+          mx += vw;
+          if (sub) {
+            ctx.font = "500 11px " + fontSans;
+            ctx.fillStyle = inspInfo.isZeroRaw && lbl === "Bkg:" ? (theme.isDark ? "#fca5a5" : "#b91c1c") : mutedTxt;
+            ctx.fillText(sub, mx, r3Y);
+            mx += sw;
+          }
+          mx += 15;
+        }
+
+        if (hasSignals) drawMetricPair("Signal:", inspInfo.sigText, sigCol, inspInfo.sigSub);
+        drawMetricPair("Bkg:", inspInfo.bkgText, bkgCol, inspInfo.bkgSub);
+        if (hasSignals) drawMetricPair("S/B:", inspInfo.sbText, theme.axisTitle, "");
+        if (hasSignals) drawMetricPair("S/\u221aB:", inspInfo.ssbText, theme.axisTitle, "");
+        if (cap.has_fakes) drawMetricPair("Fake:", inspInfo.fakeText, theme.axisTitle, "");
+
+        for (var pi = 0; pi < inspInfo.procItems.length; pi++) {
+          var pItem = inspInfo.procItems[pi];
+          ctx.font = "500 11px " + fontSans;
+          var plw = ctx.measureText(pItem.label + " ").width;
+          ctx.font = "700 11px " + fontSans;
+          var pvw = ctx.measureText(pItem.valStr).width;
+          var pillW = Math.ceil(16 + plw + pvw + 10);
+          if (mx + pillW > mLimit) break;
+          drawRoundedRectPath(ctx, mx, r3Y - 9.5, pillW, 19, 9.5);
+          ctx.fillStyle = theme.isDark ? "#1b283f" : "#f1f5f9";
+          ctx.fill();
+          ctx.strokeStyle = theme.isDark ? "#263651" : "#d8e1ec";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.fillStyle = pItem.color;
+          ctx.fillRect(mx + 7, r3Y - 4, 8, 8);
+          ctx.strokeStyle = "rgba(15,23,42,0.28)";
+          ctx.lineWidth = 0.7;
+          ctx.strokeRect(mx + 7, r3Y - 4, 8, 8);
+
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.font = "500 11px " + fontSans;
+          ctx.fillStyle = theme.isDark ? "#cbd5e1" : "#334155";
+          ctx.fillText(pItem.label + " ", mx + 19, r3Y + 0.5);
+          ctx.font = "700 11px " + fontSans;
+          ctx.fillStyle = theme.axisTitle;
+          ctx.fillText(pItem.valStr, mx + 19 + plw, r3Y + 0.5);
+          mx += pillW + 6;
+        }
+        ctx.restore();
       }
 
       function drawPanelSnapshot(ox, oy, title, badge, panelKind, zScale) {
@@ -7250,13 +7768,13 @@
         ctx.fillRect(ox + 0.5, oy + 0.5, panelW - 1, cardHeadH - 1);
 
         ctx.fillStyle = theme.axisTitle;
-        ctx.font = "700 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+        ctx.font = "700 13px " + fontSans;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(title, ox + 14, oy + cardHeadH * 0.5);
 
         ctx.fillStyle = theme.tickText;
-        ctx.font = "600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+        ctx.font = "600 12px " + fontSans;
         ctx.textAlign = "right";
         ctx.fillText(badge, ox + panelW - 14, oy + cardHeadH * 0.5);
 
@@ -7270,12 +7788,12 @@
         ctx.lineTo(ox + panelW, ly + legH);
         ctx.stroke();
 
-        ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+        ctx.font = "600 10.5px " + fontSans;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         if (panelKind === "sig") {
           var cHex = state.activeSignal ? state.activeSignal.color : "#D94E28";
-          if (state.viewMode === "2d") {
+          if (export2d) {
             ctx.fillStyle = theme.tickText;
             ctx.fillText("Color scale shown on right colorbar", ox + 14, ly + legH * 0.5);
           } else {
@@ -7319,7 +7837,7 @@
         ctx.beginPath();
         ctx.rect(0, 0, panelW, panelH);
         ctx.clip();
-        if (state.viewMode === "2d") {
+        if (export2d) {
           render2DPanel(ctx, panelW, panelH, state.grid, panelKind, zScale, theme, state, data, true);
         } else {
           render3DPanel(ctx, panelW, panelH, state.grid, panelKind, zScale, state.cam, theme, state, data, true);
@@ -7327,7 +7845,7 @@
         ctx.restore();
       }
 
-      var topY = pad + headH;
+      var topY = pad + headH + inspBoxH + inspGap;
       var sigSnapTitle = "Signal" + (state.activeSignal ? (" \u2014 " + state.activeSignal.label) : "");
       var bkgSnapTitle = "Background \u2014 " + ((state.bkgPartition === "fake" && data.hasFakesPartition) ? "By Fake Origin" : "By Process");
       if (hasSignals) {
@@ -7336,14 +7854,666 @@
       } else {
         drawPanelSnapshot(pad, topY, bkgSnapTitle, stageBkgBadge.textContent, "bkg", scales.bkgScale);
       }
+      return off;
+    }
 
-      var link = document.createElement("a");
-      var slug = state.sliceId.replace(/[^a-zA-Z0-9_-]+/g, "_");
-      link.download = "hepfig_yields3d_" + slug + ".png";
-      link.href = off.toDataURL("image/png");
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+    function renderYieldTableExportCanvas() {
+      if (!state.grid) return null;
+      if (state.viewMode !== "table" || ytTbody.rows.length === 0) {
+        renderYieldTable();
+      }
+      var theme = THEMES[state.theme] || THEMES.cms_light;
+      var isDark = theme.isDark;
+      var fontSans = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+
+      /* Resolve live ytThead + ytTbody rows into exact (r, c, rSpan, cSpan) cells */
+      var allTrs = [];
+      for (var hr = 0; hr < ytThead.rows.length; hr++) allTrs.push({ tr: ytThead.rows[hr], isHead: true });
+      for (var br = 0; br < ytTbody.rows.length; br++) allTrs.push({ tr: ytTbody.rows[br], isHead: false });
+      if (allTrs.length === 0) return null;
+
+      var occupied = [];
+      var placed = [];
+      var nCols = 0;
+      var rowH = [];
+
+      for (var r = 0; r < allTrs.length; r++) {
+        if (!occupied[r]) occupied[r] = [];
+        var trInfo = allTrs[r];
+        var trEl = trInfo.tr;
+        var isSubH = trInfo.isHead && trEl.classList.contains("hf3d-yt-h2");
+        rowH.push(isSubH ? 34 : (trInfo.isHead ? 30 : 27));
+        var colCursor = 0;
+        for (var ci = 0; ci < trEl.cells.length; ci++) {
+          while (occupied[r][colCursor]) colCursor++;
+          var tdEl = trEl.cells[ci];
+          var cs = Math.max(1, tdEl.colSpan || 1);
+          var rs = Math.max(1, tdEl.rowSpan || 1);
+          for (var rr = r; rr < r + rs; rr++) {
+            if (!occupied[rr]) occupied[rr] = [];
+            for (var cc = colCursor; cc < colCursor + cs; cc++) occupied[rr][cc] = true;
+          }
+          if (colCursor + cs > nCols) nCols = colCursor + cs;
+
+          var subLineNodes = tdEl.querySelectorAll(".hf3d-yt-subline");
+          var chevEl = tdEl.querySelector(".hf3d-yt-chev");
+          var chevTxt = chevEl ? (chevEl.textContent || "").trim() : "";
+          var swEl = tdEl.querySelector(".hf3d-swatch");
+          var swColor = swEl ? (swEl.style.backgroundColor || swEl.style.background || "") : "";
+          var lines = [];
+          if (subLineNodes.length > 0) {
+            for (var sl = 0; sl < subLineNodes.length; sl++) lines.push(subLineNodes[sl].textContent || "");
+          } else {
+            var rawTxt = (tdEl.textContent || "").trim();
+            if (chevTxt && rawTxt.indexOf(chevTxt) === 0) {
+              rawTxt = rawTxt.slice(chevTxt.length).trim();
+            }
+            var cntEl = tdEl.querySelector(".hf3d-yt-colcnt");
+            if (cntEl) {
+              var cntTxt = (cntEl.textContent || "").trim();
+              if (cntTxt && rawTxt.slice(-cntTxt.length) === cntTxt) {
+                rawTxt = rawTxt.slice(0, -cntTxt.length).trim() + " " + cntTxt;
+              }
+            }
+            lines.push(rawTxt);
+          }
+
+          placed.push({
+            r: r,
+            c: colCursor,
+            rs: rs,
+            cs: cs,
+            isHead: trInfo.isHead,
+            isSubH: isSubH,
+            lines: lines,
+            chevTxt: chevTxt,
+            swColor: swColor,
+            inlineBg: tdEl.style ? tdEl.style.backgroundColor : "",
+            isSt1: tdEl.classList.contains("hf3d-yt-st1"),
+            isSt2: tdEl.classList.contains("hf3d-yt-st2"),
+            isSt3: tdEl.classList.contains("hf3d-yt-st3"),
+            isGrpCell: tdEl.classList.contains("hf3d-yt-grp"),
+            isBlkStart: tdEl.classList.contains("hf3d-yt-blk-start"),
+            isColCollapsed: tdEl.classList.contains("is-col-collapsed") || tdEl.classList.contains("hf3d-yt-col-collapsed"),
+            isZero: tdEl.classList.contains("is-zero"),
+            isZeroRaw: tdEl.classList.contains("is-zero-raw"),
+            isHasZeroInside: tdEl.classList.contains("is-has-zero-inside"),
+            isLowEff: tdEl.classList.contains("is-low-eff"),
+            isPeak: tdEl.classList.contains("is-peak"),
+            isPin: tdEl.classList.contains("is-pin-col"),
+            isSigRow: trEl.classList.contains("is-sig-row"),
+            isBkgRow: trEl.classList.contains("is-bkg-row"),
+            isCompRow: trEl.classList.contains("is-comp-row"),
+            isAltGrp: trEl.classList.contains("is-alt-grp"),
+            isGrpStart: trEl.classList.contains("is-grp-start")
+          });
+          colCursor += cs;
+        }
+      }
+
+      /* Measure natural column widths */
+      var mCanvas = document.createElement("canvas");
+      var mCtx = mCanvas.getContext("2d");
+      var colW = new Array(nCols);
+      for (var cw = 0; cw < nCols; cw++) {
+        colW[cw] = cw === 0 ? 102 : (cw === 1 ? 118 : (cw === 2 ? 70 : 62));
+      }
+
+      for (var p0 = 0; p0 < placed.length; p0++) {
+        var it0 = placed[p0];
+        if (it0.cs !== 1) continue;
+        mCtx.font = (it0.isSubH ? "600 9.5px " : (it0.isHead ? "700 11px " : "600 11.5px ")) + fontSans;
+        var maxLW = 0;
+        for (var l0 = 0; l0 < it0.lines.length; l0++) {
+          var w0 = mCtx.measureText(it0.lines[l0]).width;
+          if (w0 > maxLW) maxLW = w0;
+        }
+        var extra = (it0.chevTxt ? 14 : 0) + (it0.swColor ? 16 : 0) + (it0.isColCollapsed ? 22 : 16);
+        var needW = Math.ceil(maxLW + extra);
+        if (it0.isColCollapsed && needW < 82) needW = 82;
+        if (needW > colW[it0.c]) colW[it0.c] = needW;
+      }
+
+      /* Ensure colSpan > 1 top-level headers fit across their spanned columns */
+      for (var p1 = 0; p1 < placed.length; p1++) {
+        var it1 = placed[p1];
+        if (it1.cs <= 1) continue;
+        mCtx.font = "700 11px " + fontSans;
+        var spanNeed = Math.ceil(mCtx.measureText(it1.lines[0] || "").width + 20);
+        var curSpan = 0;
+        for (var sc = it1.c; sc < it1.c + it1.cs; sc++) curSpan += colW[sc];
+        if (spanNeed > curSpan) {
+          var addEach = Math.ceil((spanNeed - curSpan) / it1.cs);
+          for (var sc2 = it1.c; sc2 < it1.c + it1.cs; sc2++) colW[sc2] += addEach;
+        }
+      }
+
+      var colX = new Array(nCols + 1);
+      colX[0] = 0;
+      for (var cx = 0; cx < nCols; cx++) colX[cx + 1] = colX[cx] + colW[cx];
+      var rowY = new Array(rowH.length + 1);
+      rowY[0] = 0;
+      for (var ry = 0; ry < rowH.length; ry++) rowY[ry + 1] = rowY[ry] + rowH[ry];
+
+      var tblW = colX[nCols];
+      var tblH = rowY[rowH.length];
+      var pad = 22;
+      var headH = 60;
+      var totalW = Math.max(680, tblW + pad * 2);
+      var totalH = pad * 2 + headH + tblH;
+      var scaleOut = 2;
+      if (totalW * scaleOut > 14000 || totalH * scaleOut > 14000) {
+        scaleOut = Math.max(1, Math.min(14000 / totalW, 14000 / totalH));
+      }
+
+      var off = document.createElement("canvas");
+      off.width = Math.round(totalW * scaleOut);
+      off.height = Math.round(totalH * scaleOut);
+      var ctx = off.getContext("2d");
+      ctx.setTransform(scaleOut, 0, 0, scaleOut, 0, 0);
+
+      var bgPage = isDark ? "#0d1421" : "#ffffff";
+      var bgSurf = isDark ? "#141e30" : "#ffffff";
+      var bgAlt = isDark ? "#1b283f" : "#f1f5f9";
+      var bgHover = isDark ? "#243552" : "#e8eef6";
+      var borderCol = isDark ? "#263651" : "#d8e1ec";
+      var borderStrong = isDark ? "#47618a" : "#9fb2c9";
+      var textPrimary = isDark ? "#f1f5f9" : "#0f172a";
+      var textSec = isDark ? "#cbd5e1" : "#334155";
+      var textMuted = isDark ? "#8ea1bd" : "#5b6b82";
+      var accentCol = isDark ? "#38bdf8" : "#0068a8";
+      var sigCol = isDark ? "#fb7145" : "#dc4419";
+      var bkgCol = isDark ? "#60a5fa" : "#2d5f9a";
+      var pinBg = isDark ? "rgba(251, 191, 36, 0.18)" : "#fef3c7";
+      var pinBorder = isDark ? "#fbbf24" : "#f59e0b";
+      var pinFg = isDark ? "#fbbf24" : "#b45309";
+      var zeroBg = isDark ? "rgba(239, 68, 68, 0.24)" : "#fee2e2";
+      var zeroFg = isDark ? "#fca5a5" : "#b91c1c";
+      var zeroBorder = isDark ? "#f87171" : "#ef4444";
+      var lowBg = isDark ? "rgba(245, 158, 11, 0.18)" : "#fef3c7";
+      var lowFg = isDark ? "#fcd34d" : "#92400e";
+
+      ctx.fillStyle = bgPage;
+      ctx.fillRect(0, 0, totalW, totalH);
+
+      /* Top Metadata Banner */
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = textPrimary;
+      ctx.font = "700 17px " + fontSans;
+      ctx.fillText(data.title + " \u2014 Yield Table", pad, pad);
+
+      ctx.fillStyle = textMuted;
+      ctx.font = "500 12px " + fontSans;
+      var tblSub = [
+        data.cms_label,
+        stageSummaryEl ? stageSummaryEl.textContent : "",
+        state.activeSignal ? ("Signal: " + state.activeSignal.label) : ""
+      ].filter(Boolean).join("  \u00b7  ");
+      ctx.fillText(tblSub, pad, pad + 24);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = textSec;
+      ctx.font = "600 12px " + fontSans;
+      var rightTop = [state.activeLumiLabel, stageSigBadge ? stageSigBadge.textContent : "", stageBkgBadge ? stageBkgBadge.textContent : ""].filter(Boolean).join("  \u00b7  ");
+      ctx.fillText(rightTop, totalW - pad, pad + 4);
+
+      /* Table origin */
+      var ox = pad;
+      var oy = pad + headH;
+
+      /* Paint cells */
+      for (var idx = 0; idx < placed.length; idx++) {
+        var cellP = placed[idx];
+        var x = ox + colX[cellP.c];
+        var y = oy + rowY[cellP.r];
+        var w = colX[cellP.c + cellP.cs] - colX[cellP.c];
+        var h = rowY[cellP.r + cellP.rs] - rowY[cellP.r];
+
+        /* Fill background */
+        var fill = bgSurf;
+        if (cellP.isHead) {
+          fill = bgAlt;
+        } else if (cellP.isGrpCell) {
+          fill = cellP.isAltGrp ? bgHover : bgAlt;
+        } else if (cellP.isBkgRow && (cellP.isSt2 || cellP.isSt3)) {
+          fill = bgAlt;
+        } else if (cellP.isColCollapsed) {
+          fill = bgSurf;
+        }
+        ctx.fillStyle = fill;
+        ctx.fillRect(x, y, w, h);
+
+        if (cellP.inlineBg && !cellP.isHead && !cellP.isZeroRaw) {
+          ctx.fillStyle = cellP.inlineBg;
+          ctx.fillRect(x, y, w, h);
+        }
+        if (cellP.isLowEff) {
+          ctx.fillStyle = lowBg;
+          ctx.fillRect(x, y, w, h);
+        }
+        if (cellP.isZeroRaw) {
+          ctx.fillStyle = zeroBg;
+          ctx.fillRect(x, y, w, h);
+        }
+        if (cellP.isPin) {
+          ctx.fillStyle = pinBg;
+          ctx.fillRect(x, y, w, h);
+        }
+
+        /* Grid borders */
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+        if (cellP.isBlkStart) {
+          ctx.strokeStyle = borderStrong;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(x + 0.5, y);
+          ctx.lineTo(x + 0.5, y + h);
+          ctx.stroke();
+        }
+        if (cellP.isSt3) {
+          ctx.strokeStyle = borderStrong;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(x + w - 0.5, y);
+          ctx.lineTo(x + w - 0.5, y + h);
+          ctx.stroke();
+        }
+        if (cellP.isGrpStart && !cellP.isHead) {
+          ctx.strokeStyle = borderStrong;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(x, y + 0.5);
+          ctx.lineTo(x + w, y + 0.5);
+          ctx.stroke();
+        }
+        if (cellP.isZeroRaw || cellP.isHasZeroInside) {
+          ctx.strokeStyle = zeroBorder;
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+        }
+        if (cellP.isPin) {
+          ctx.strokeStyle = pinBorder;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
+        }
+
+        /* Text styling & centered draw */
+        var fg = textPrimary;
+        var fontWt = "500";
+        var fontSz = 11.5;
+        var fontStyle = "";
+        var alpha = 1.0;
+
+        if (cellP.isHead) {
+          fg = cellP.isColCollapsed ? (cellP.isPin ? pinFg : textPrimary) : (cellP.isSubH ? textMuted : textSec);
+          fontWt = cellP.isSubH ? "600" : "700";
+          fontSz = cellP.isSubH ? 9.5 : 11;
+        } else {
+          if (cellP.isGrpCell) { fg = textPrimary; fontWt = "700"; }
+          if (cellP.isSt3) fontWt = "700";
+          if (cellP.isSigRow && (cellP.isSt2 || cellP.isSt3)) { fg = sigCol; fontWt = "700"; }
+          if (cellP.isBkgRow && (cellP.isSt2 || cellP.isSt3)) { fg = bkgCol; fontWt = "700"; }
+          if (cellP.isCompRow && cellP.isSt2) fontSz = 11;
+          if (cellP.isPeak) fontWt = "700";
+          if (cellP.isColCollapsed) {
+            fg = cellP.isPin ? pinFg : textPrimary;
+            fontWt = cellP.isPeak ? "800" : "600";
+            if (cellP.isPin) fontWt = "800";
+          }
+          if (cellP.isZero && !cellP.isPin) { fg = textMuted; fontWt = "500"; alpha = 0.50; }
+          if (cellP.isLowEff) { fg = lowFg; fontWt = "700"; alpha = 1.0; }
+          if (cellP.isHasZeroInside) { fg = zeroFg; fontWt = "700"; alpha = 1.0; }
+          if (cellP.isZeroRaw) { fg = zeroFg; fontWt = "800"; fontStyle = ""; alpha = 1.0; }
+        }
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = fg;
+        ctx.font = fontStyle + fontWt + " " + fontSz + "px " + fontSans;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        if (cellP.lines.length > 1) {
+          var lh = 12;
+          var startY = y + h * 0.5 - ((cellP.lines.length - 1) * lh) * 0.5;
+          for (var li = 0; li < cellP.lines.length; li++) {
+            ctx.fillText(cellP.lines[li], x + w * 0.5, startY + li * lh);
+          }
+        } else {
+          var txt = cellP.lines[0] || "";
+          if (cellP.swColor || cellP.chevTxt) {
+            var tw2 = ctx.measureText(txt).width;
+            var chW = cellP.chevTxt ? 10 : 0;
+            var chGap = (cellP.chevTxt && (cellP.swColor || txt)) ? 4 : 0;
+            var swSize = cellP.swColor ? 8 : 0;
+            var swGap = (cellP.swColor && txt) ? 5 : 0;
+            var groupW = chW + chGap + swSize + swGap + tw2;
+            var gx = x + (w - groupW) * 0.5;
+            if (cellP.chevTxt) {
+              ctx.fillStyle = cellP.isPin ? pinFg : textMuted;
+              ctx.textAlign = "center";
+              ctx.fillText(cellP.chevTxt, gx + chW * 0.5, y + h * 0.5 + 0.5);
+              gx += chW + chGap;
+            }
+            if (cellP.swColor) {
+              ctx.fillStyle = cellP.swColor;
+              ctx.fillRect(gx, y + (h - swSize) * 0.5, swSize, swSize);
+              ctx.strokeStyle = "rgba(15,23,42,0.28)";
+              ctx.lineWidth = 0.7;
+              ctx.strokeRect(gx, y + (h - swSize) * 0.5, swSize, swSize);
+              gx += swSize + swGap;
+            }
+            ctx.fillStyle = fg;
+            ctx.textAlign = "left";
+            ctx.fillText(txt, gx, y + h * 0.5 + 0.5);
+          } else {
+            ctx.fillText(txt, x + w * 0.5, y + h * 0.5 + 0.5);
+          }
+        }
+        ctx.restore();
+      }
+
+      /* Outer crisp frame around full table */
+      ctx.strokeStyle = borderStrong;
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(ox + 0.5, oy + 0.5, tblW - 1, tblH - 1);
+      return off;
+    }
+
+    function render1DHistExportCanvas(varIdx) {
+      if (!decodedBinHists || !state.grid) return null;
+      var activeIdx = state.pinnedCellIdx >= 0 ? state.pinnedCellIdx : state.hoverCellIdx;
+      var cell = (activeIdx >= 0 && state.grid.cells[activeIdx]) ? state.grid.cells[activeIdx] : null;
+      if (!cell) return null;
+      var perVar = extractCellHists(decodedBinHists, cell, data, state, sigBuffers);
+      if (!perVar || !perVar[varIdx] || !perVar[varIdx].curves || perVar[varIdx].curves.length === 0) return null;
+      var vMeta = decodedBinHists.variables[varIdx];
+      var theme = THEMES[state.theme] || THEMES.cms_light;
+      var W = 760;
+      var H = 500;
+      var scaleOut = 2;
+      var off = document.createElement("canvas");
+      off.width = W * scaleOut;
+      off.height = H * scaleOut;
+      var ctx = off.getContext("2d");
+      ctx.setTransform(scaleOut, 0, 0, scaleOut, 0, 0);
+      render1DHistCanvas(ctx, W, H, vMeta, perVar[varIdx], cell, state, data, theme, false, true);
+      return off;
+    }
+
+    /* Dimmed-Backdrop Export Modal DOM */
+    var modalTitleSub = el("div", { className: "hf3d-modal-sub", text: "" });
+    var modalBodyEl = el("div", { className: "hf3d-modal-body" });
+    var modalCountEl = el("span", { text: "" });
+    var modalSaveBtn = el("button", {
+      type: "button",
+      className: "hf3d-btn hf3d-btn-primary",
+      text: "Save",
+      onClick: function () { runSelectedExports(); }
+    });
+    var modalCloseBtn = el("button", {
+      type: "button",
+      className: "hf3d-modal-close",
+      "aria-label": "Close export dialog",
+      text: "\u00d7",
+      onClick: function () { closeExportModal(); }
+    });
+    var modalCancelBtn = el("button", {
+      type: "button",
+      className: "hf3d-btn",
+      text: "Cancel",
+      onClick: function () { closeExportModal(); }
+    });
+    var modalSelAllBtn = el("button", {
+      type: "button",
+      className: "hf3d-exp-link",
+      text: "Select all",
+      onClick: function () { setAllExportChoices(true); }
+    });
+    var modalSelNoneBtn = el("button", {
+      type: "button",
+      className: "hf3d-exp-link",
+      text: "None",
+      onClick: function () { setAllExportChoices(false); }
+    });
+
+    var modalCardEl = el("div", {
+      className: "hf3d-modal",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": "Export Figures"
+    }, [
+      el("div", { className: "hf3d-modal-head" }, [
+        el("div", null, [
+          el("h3", { className: "hf3d-modal-title", text: "Export Figures" }),
+          modalTitleSub
+        ]),
+        modalCloseBtn
+      ]),
+      modalBodyEl,
+      el("div", { className: "hf3d-modal-foot" }, [
+        el("div", { className: "hf3d-modal-foot-left" }, [
+          modalSelAllBtn,
+          el("span", { text: "\u00b7" }),
+          modalSelNoneBtn,
+          el("span", { text: "\u00b7" }),
+          modalCountEl
+        ]),
+        el("div", { className: "hf3d-modal-foot-right" }, [
+          modalCancelBtn,
+          modalSaveBtn
+        ])
+      ])
+    ]);
+    var modalBackdropEl = el("div", { className: "hf3d-modal-backdrop" }, [modalCardEl]);
+    modalBackdropEl.addEventListener("click", function (ev) {
+      if (ev.target === modalBackdropEl) closeExportModal();
+    });
+    modalCardEl.addEventListener("click", function (ev) { ev.stopPropagation(); });
+    root.appendChild(modalBackdropEl);
+
+    var currentExportChoices = [];
+
+    function syncExportModalFooter() {
+      var nSel = 0;
+      var nAvail = 0;
+      for (var i = 0; i < currentExportChoices.length; i++) {
+        var ch = currentExportChoices[i];
+        if (!ch.disabled) nAvail++;
+        if (ch.selected && !ch.disabled) nSel++;
+        ch.cardEl.classList.toggle("is-selected", ch.selected && !ch.disabled);
+        ch.chkEl.checked = ch.selected && !ch.disabled;
+      }
+      modalCountEl.textContent = nSel + " of " + nAvail + " selected";
+      modalSaveBtn.disabled = nSel === 0;
+      modalSaveBtn.textContent = nSel > 0 ? ("Save Selected (" + nSel + ")") : "Save Selected";
+    }
+
+    function setAllExportChoices(val) {
+      for (var i = 0; i < currentExportChoices.length; i++) {
+        if (!currentExportChoices[i].disabled) currentExportChoices[i].selected = Boolean(val);
+      }
+      syncExportModalFooter();
+    }
+
+    function closeExportModal() {
+      state.exportModalOpen = false;
+      modalBackdropEl.classList.remove("is-open");
+    }
+
+    function openExportModal() {
+      if (!state.grid) return;
+      modalBodyEl.innerHTML = "";
+      currentExportChoices = [];
+
+      var activeIdx = state.pinnedCellIdx >= 0 ? state.pinnedCellIdx : state.hoverCellIdx;
+      var activeCell = (activeIdx >= 0 && state.grid.cells[activeIdx]) ? state.grid.cells[activeIdx] : null;
+      var singleBin = (activeCell && activeCell.isSingle && activeCell.bins && activeCell.bins[0]) ? activeCell.bins[0] : null;
+      var activeBinName = singleBin ? singleBin.bin : (activeCell ? activeCell.displayTitle : "");
+      var isEE = /(?:^|_)ee(?:_|$)/i.test(activeBinName);
+      var isMuMu = /(?:^|_)mumu(?:_|$)/i.test(activeBinName);
+      var lepSym = isEE ? "e\u00b1" : (isMuMu ? "\u03bc\u00b1" : null);
+
+      modalTitleSub.textContent = [
+        stageSummaryEl ? stageSummaryEl.textContent : "",
+        state.activeSignal ? state.activeSignal.label : "",
+        state.activeLumiLabel
+      ].filter(Boolean).join(" \u00b7 ");
+
+      function addChoice(id, name, desc, badge, disabled, defaultOn, runFn) {
+        var chk = el("input", { type: "checkbox" });
+        chk.disabled = Boolean(disabled);
+        chk.checked = Boolean(defaultOn && !disabled);
+        var card = el("label", {
+          className: "hf3d-exp-card" + (disabled ? " is-disabled" : (defaultOn ? " is-selected" : "")),
+          "data-export-id": id
+        }, [
+          chk,
+          el("div", { className: "hf3d-exp-text" }, [
+            el("div", { className: "hf3d-exp-name", text: name }),
+            el("div", { className: "hf3d-exp-desc", text: desc, title: desc })
+          ]),
+          el("span", { className: "hf3d-exp-badge", text: badge })
+        ]);
+        var entry = { id: id, selected: Boolean(defaultOn && !disabled), disabled: Boolean(disabled), cardEl: card, chkEl: chk, run: runFn };
+        chk.addEventListener("change", function () {
+          if (entry.disabled) return;
+          entry.selected = Boolean(chk.checked);
+          syncExportModalFooter();
+        });
+        currentExportChoices.push(entry);
+        modalBodyEl.appendChild(card);
+      }
+
+      var sliceSlug = sanitizeFilenamePart(state.sliceId, 36);
+      var binPart = activeBinName ? sanitizeFilenamePart(activeBinName, 88) : "";
+      var binSlug = binPart ? ("_" + binPart) : "";
+      var plotSlug = !binPart
+        ? sliceSlug
+        : (binPart.toLowerCase().indexOf(sliceSlug.toLowerCase()) === 0 ? binPart : (sliceSlug + "_" + binPart));
+
+      /* 1. Current Yield Table */
+      var nActiveBins = 0;
+      for (var bi = 0; bi < state.grid.cells.length; bi++) {
+        if (state.grid.cells[bi]) nActiveBins++;
+      }
+      var nCollapsedBlks = 0;
+      var colPrefix = String(state.colDim) + "::";
+      for (var ck in state.collapsedColGroups) {
+        if (Object.prototype.hasOwnProperty.call(state.collapsedColGroups, ck) && ck.indexOf(colPrefix) === 0) nCollapsedBlks++;
+      }
+      var tblDesc = [
+        qtyModeLabel(state.qtyMode),
+        nActiveBins + " bins",
+        nCollapsedBlks > 0 ? (nCollapsedBlks + " collapsed group" + (nCollapsedBlks > 1 ? "s" : "")) : "all columns expanded",
+        activeCell ? "highlighted bin shown" : ""
+      ].filter(Boolean).join(" \u00b7 ");
+      addChoice(
+        "table",
+        "Yield Table",
+        tblDesc,
+        "PNG",
+        false,
+        true,
+        function () {
+          var c = renderYieldTableExportCanvas();
+          if (c) triggerCanvasDownload(c, "hepfig_yield_table_" + sliceSlug + ".png");
+        }
+      );
+
+      /* 2. 3D (or 2D) Plot View with highlighted bin & top inspector summary box */
+      var is2dNow = state.viewMode === "2d";
+      var plotDesc = [
+        hasSignals ? "Side-by-side Signal & Background" : "Background view",
+        state.logZ ? "Log Z" : "Linear Z",
+        activeCell ? "includes highlighted bin & top summary box" : "no bin selected"
+      ].join(" \u00b7 ");
+      addChoice(
+        "plot3d",
+        is2dNow ? "2D Plot View" : "3D Plot View",
+        plotDesc,
+        "PNG",
+        false,
+        true,
+        function () {
+          var c = renderPlotExportCanvas();
+          if (c) triggerCanvasDownload(c, "hepfig_" + (is2dNow ? "2d_" : "3d_") + plotSlug + ".png");
+        }
+      );
+
+      /* 3+. Individual 1D In-Bin Distributions (e.g. eta and pT) */
+      if (histVarsMeta.length > 0) {
+        var perVarCheck = (decodedBinHists && activeCell)
+          ? extractCellHists(decodedBinHists, activeCell, data, state, sigBuffers)
+          : null;
+        for (var vi = 0; vi < histVarsMeta.length; vi++) {
+          (function (vIdx) {
+            var vm = (decodedBinHists && decodedBinHists.variables[vIdx]) ? decodedBinHists.variables[vIdx] : histVarsMeta[vIdx];
+            var vName = vm.label || vm.key;
+            if (lepSym && vm.key === "eta") vName = lepSym + " \u03b7";
+            else if (lepSym && vm.key === "pt") vName = lepSym + " pT";
+            var hasData = Boolean(perVarCheck && perVarCheck[vIdx] && perVarCheck[vIdx].curves && perVarCheck[vIdx].curves.length > 0);
+            var hDesc;
+            if (!activeCell) {
+              hDesc = "Select a bin first to export this 1D distribution";
+            } else if (binHistsLoading) {
+              hDesc = "Loading distribution data\u2026";
+            } else if (!hasData) {
+              hDesc = "No entries in active slice / eras for this bin";
+            } else {
+              var flowParts = [];
+              if (state.histShowUF) flowParts.push("UF");
+              if (state.histShowOF) flowParts.push("OF");
+              hDesc = [
+                state.histLogY ? "Log Y" : "Linear Y",
+                state.histNorm ? "Normalized" : "Weighted",
+                flowParts.length > 0 ? flowParts.join("+") : null,
+                activeBinName
+              ].filter(Boolean).join(" \u00b7 ");
+            }
+            addChoice(
+              "hist_" + vm.key,
+              vName + " Distribution (1D)",
+              hDesc,
+              "PNG",
+              !hasData,
+              hasData,
+              function () {
+                var c = render1DHistExportCanvas(vIdx);
+                if (c) triggerCanvasDownload(c, "hepfig_" + sanitizeFilenamePart(vm.key, 16) + binSlug + ".png");
+              }
+            );
+          })(vi);
+        }
+      }
+
+      syncExportModalFooter();
+      state.exportModalOpen = true;
+      modalBackdropEl.classList.add("is-open");
+    }
+
+    function runSelectedExports() {
+      var queue = [];
+      for (var i = 0; i < currentExportChoices.length; i++) {
+        var ch = currentExportChoices[i];
+        if (ch.selected && !ch.disabled) queue.push(ch);
+      }
+      if (queue.length === 0) return;
+
+      modalSaveBtn.disabled = true;
+      modalSaveBtn.textContent = "Saving\u2026";
+      for (var q = 0; q < queue.length; q++) {
+        (function (item, delay) {
+          setTimeout(function () { item.run(); }, delay);
+        })(queue[q], q * 180);
+      }
+      setTimeout(function () {
+        closeExportModal();
+      }, queue.length * 180 + 160);
     }
 
     /* ── Wire Controls & Global Listeners ─────────────────────────────────── */
@@ -7521,7 +8691,9 @@
       var inFormField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (ae && ae.isContentEditable);
 
       if (ev.key === "Escape") {
-        if (state.optionsOpen) {
+        if (state.exportModalOpen) {
+          closeExportModal();
+        } else if (state.optionsOpen) {
           setOptionsOpen(false);
         } else if (state.pinnedCellIdx >= 0) {
           state.pinnedCellIdx = -1;
@@ -7533,7 +8705,7 @@
         return;
       }
 
-      if (inFormField || state.optionsOpen || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (inFormField || state.optionsOpen || state.exportModalOpen || ev.ctrlKey || ev.metaKey || ev.altKey) return;
 
       if (ev.key === "ArrowLeft") {
         ev.preventDefault();
@@ -7581,9 +8753,13 @@
       }
     });
 
-    /* Responsive ResizeObserver */
+    /* Responsive ResizeObserver (width-gated so flush table height changes don't retrigger redraws) */
+    var lastObservedStageW = 0;
     if (typeof ResizeObserver !== "undefined") {
       var ro = new ResizeObserver(function () {
+        var curW = Math.round(stageWrap.getBoundingClientRect().width);
+        if (Math.abs(curW - lastObservedStageW) < 1) return;
+        lastObservedStageW = curW;
         syncStageHeight();
         scheduleRender();
         scheduleHistRender();
@@ -7598,6 +8774,7 @@
     }
 
     /* Initial Boot */
+    syncSlicePills();
     syncOptionsDot();
     syncSignalControls();
     syncStageHeight();
