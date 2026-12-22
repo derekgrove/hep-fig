@@ -11,6 +11,7 @@ Analysis-agnostic publication figures for HEP statistical fits, without a ROOT i
 | `hep-fig points` | Multi-fit expected significance comparison (1–4 series) | JSON specification (`points_spec.json`) |
 | `hep-fig cutflow2d` | 2D yield and sensitivity tables (`yield`, `raw`, `effective`, `SoB`, `SoverSqrtB`, `Zbi`) | `yields.json` / `flattened.json` + groups TOML/YAML |
 | `hep-fig tables` | Cropped 2D yield tables with a leading `Sum` column, custom labels, and brackets | `yields.json` + tables TOML/YAML + labels JSON |
+| `hep-fig yields3d` | Self-contained offline interactive Yield Table / 3D / 2D yields explorer (HTML) & static side-by-side 3D PDF/PNG/SVG (multi-era, process/fake partitions, optional `--hists` in-bin 1D distributions) | `yields.json` (or `--era NAME=FILE`) + optional `--hists` |
 | `hep-fig impacts` | Combine-style nuisance pulls and ±1σ POI impacts (pages of 30 parameters) | `impacts.json` (combineTool or combine-fit) |
 | `hep-fig impacts --style custom` | Grouped post-fit nuisance scale factors or pulls | `impacts.json` (+ optional datacard) |
 | `hep-fig limits` | 2D mass-plane 95% CL upper limits with expected ±1σ and observed contours (`can_MC`, `can_dM`), fractional-mass support, 19 reversible palettes, and auto-rasterized dense PDFs | CollectLimits or combine-fit `limits.json` (+ optional `--xsec`) |

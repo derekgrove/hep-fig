@@ -36,4 +36,5 @@ pub mod significance;
 pub mod stack;
 pub mod stats;
 pub mod styles;
+pub mod yields3d;
 pub mod zscore;

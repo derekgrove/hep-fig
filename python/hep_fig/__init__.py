@@ -67,11 +67,12 @@ try:
         run_cli,
         run_command,
         schema_json,
+        yields3d_html,
     )
 
     Figure.register(RenderedFigure)
 except ImportError:
-    __version__ = "1.1.0-dev"
+    __version__ = "1.2.0-dev"
 
     class RenderedFigure:  # type: ignore[no-redef]
         """Placeholder when the native Rust extension ``hep_fig._native`` is not built."""
@@ -95,6 +96,7 @@ except ImportError:
     run_cli = _missing_native  # type: ignore[assignment]
     run_command = _missing_native  # type: ignore[assignment]
     schema_json = _missing_native  # type: ignore[assignment]
+    yields3d_html = _missing_native  # type: ignore[assignment]
 
 __all__ = [
     "DEFAULT_PALETTE",
@@ -145,6 +147,8 @@ __all__ = [
     "syst_breakdown",
     "table2d",
     "tables",
+    "yields3d",
+    "yields3d_html",
     "zscore",
 ]
 
@@ -509,6 +513,103 @@ def hist2d(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 
 def points(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 200.0, **kwargs: Any) -> RenderedFigure:
     """Draw a multi-fit expected significance comparison plot (1 to 4 series)."""
     return render("points", spec, out=out, dpi=dpi, **kwargs)
+
+
+def yields3d(
+    input: PathLike | None = None,
+    *,
+    era: Mapping[str, PathLike] | Sequence[str] | None = None,
+    hists: PathLike | None = None,
+    sideband_label: str | None = None,
+    out: PathLike | None = None,
+    format: str | None = None,
+    dpi: float | None = None,
+    signal: str | Sequence[str] | None = None,
+    signal_select: str | None = None,
+    bkg_mode: str | None = None,
+    view: str | None = None,
+    processes: PathLike | None = None,
+    bins: PathLike | None = None,
+    region: str | None = None,
+    tier: str | None = None,
+    x_axis: str | None = None,
+    y_axis: str | None = None,
+    yaw: float | None = None,
+    pitch: float | None = None,
+    log_z: bool = False,
+    match_z: bool = False,
+    embed: bool = False,
+    theme: str | None = None,
+    lumi: str | float | None = None,
+    title: str | None = None,
+    subtitle: str | None = None,
+    experiment: str | None = None,
+    status: str | None = None,
+    cms_label: str | None = None,
+    return_html: bool = False,
+    return_figure: bool = False,
+) -> Any:
+    """Render an interactive Yield Table / 3D / 2D HTML explorer or static side-by-side 3D figure from ``yields.json``.
+
+    Pass ``return_html=True`` to receive the interactive HTML string in memory, ``return_figure=True``
+    to receive an in-memory static 3D :class:`RenderedFigure`, or ``out=...`` to write to disk.
+    """
+    args: list[str] = []
+    if input is not None:
+        args.append(os.fspath(input))
+    if era is not None:
+        if isinstance(era, Mapping):
+            for era_name, era_path in era.items():
+                args.extend(["--era", f"{era_name}={os.fspath(era_path)}"])
+        else:
+            for item in era:
+                args.extend(["--era", str(item)])
+
+    def _opt(flag: str, val: Any) -> None:
+        if val is not None:
+            args.extend([flag, os.fspath(val) if isinstance(val, os.PathLike) else str(val)])
+
+    _opt("--hists", hists)
+    _opt("--sideband-label", sideband_label)
+    _opt("--out", out)
+    _opt("--format", format)
+    _opt("--dpi", dpi)
+    if signal is not None:
+        if isinstance(signal, str):
+            args.extend(["--signal", signal])
+        else:
+            for pat in signal:
+                args.extend(["--signal", str(pat)])
+    _opt("--signal-select", signal_select)
+    _opt("--bkg-mode", bkg_mode)
+    _opt("--view", view)
+    _opt("--processes", processes)
+    _opt("--bins", bins)
+    _opt("--region", region)
+    _opt("--tier", tier)
+    _opt("--x-axis", x_axis)
+    _opt("--y-axis", y_axis)
+    _opt("--yaw", yaw)
+    _opt("--pitch", pitch)
+    if log_z:
+        args.append("--log-z")
+    if match_z:
+        args.append("--match-z")
+    if embed:
+        args.append("--embed")
+    _opt("--theme", theme)
+    _opt("--lumi", lumi)
+    _opt("--title", title)
+    _opt("--subtitle", subtitle)
+    _opt("--experiment", experiment)
+    _opt("--status", status)
+    _opt("--cms-label", cms_label)
+
+    if return_html:
+        return yields3d_html(args)
+    if return_figure:
+        return render_workflow("yields3d", args)
+    return list(run_command(["yields3d", *args]))
 
 
 def cli(args: Sequence[str]) -> int:

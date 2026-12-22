@@ -122,8 +122,8 @@ fn render_json(py: Python<'_>, kind: &str, json_spec: &str) -> PyResult<PyFigure
 }
 
 /// Render any Combine/ROOT workflow command (`stack`, `limits`, `impacts`, `tables`, `cutflow2d`,
-/// `significance`, `zscore`, or `points`) directly into an in-memory multi-page [`PyFigure`]
-/// without writing temporary files to disk.
+/// `significance`, `zscore`, `points`, or `yields3d`) directly into an in-memory multi-page
+/// [`PyFigure`] without writing temporary files to disk.
 #[pyfunction]
 fn render_workflow(py: Python<'_>, kind: &str, args: Vec<String>) -> PyResult<PyFigure> {
     let k = kind.to_ascii_lowercase();
@@ -131,6 +131,14 @@ fn render_workflow(py: Python<'_>, kind: &str, args: Vec<String>) -> PyResult<Py
         .detach(|| cmd::render_workflow(&k, &args))
         .map_err(PyValueError::new_err)?;
     Ok(PyFigure { pages, kind: k })
+}
+
+/// Render `hep-fig yields3d` arguments directly into a self-contained interactive 3D HTML string
+/// (or an embeddable HTML fragment when `--embed` is included in `args`).
+#[pyfunction]
+fn yields3d_html(py: Python<'_>, args: Vec<String>) -> PyResult<String> {
+    py.detach(|| cmd::yields3d::render_html_from_args(&args))
+        .map_err(PyValueError::new_err)
 }
 
 /// Execute the `hep-fig` CLI in-process (printing errors to stderr and returning the exit code).
@@ -186,6 +194,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyFigure>()?;
     m.add_function(wrap_pyfunction!(render_json, m)?)?;
     m.add_function(wrap_pyfunction!(render_workflow, m)?)?;
+    m.add_function(wrap_pyfunction!(yields3d_html, m)?)?;
     m.add_function(wrap_pyfunction!(run_cli, m)?)?;
     m.add_function(wrap_pyfunction!(run_command, m)?)?;
     m.add_function(wrap_pyfunction!(available_plots, m)?)?;

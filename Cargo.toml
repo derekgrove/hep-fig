@@ -1,6 +1,6 @@
 [package]
 name = "hep-fig"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 rust-version = "1.91"
 authors = ["Derek Grove <derek.william.grove@cern.ch>"]
@@ -36,9 +36,10 @@ python = ["dep:pyo3"]
 uhi = ["dep:hep-hist"]
 
 [dependencies]
-hep-root = "0.7"
-hep-hist = { version = "0.2", default-features = false, features = ["root"], optional = true }
+hep-root = "0.8"
+hep-hist = { version = "0.3", default-features = false, features = ["root"], optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 toml = "0.8"
 yaml-rust2 = "0.10"
 resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }

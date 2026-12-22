@@ -20,6 +20,7 @@ usage:
   hep-fig limits <input> [options]         2D mass-plane exclusion limits with expected ±1σ contours
   hep-fig zscore <input> [options]         post-fit z-score distributions with Gaussian overlay and pulls
   hep-fig tables <yields.json> [options]   styled 2D yield tables with a Sum column, sum rows, and custom labels
+  hep-fig yields3d <yields.json> [options] interactive Yield Table, 3D, 2D, and 1D in-bin kinematic breakdown of yields.json
   hep-fig points <spec.json> [options]     multi-fit significance comparison plot (1-4 series)
   hep-fig brazil <spec.json> [options]     1D Brazil-band 95% CL upper-limit plot (±1σ/±2σ, expected, observed, theory)
   hep-fig nll <spec.json> [options]        1D profile likelihood / NLL scan (-2 Δ ln L vs POI)
@@ -532,6 +533,10 @@ pub fn run_collect(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String>
             print!("{}", cmd::tables::HELP);
             return Ok(Vec::new());
         }
+        ("yields3d", true) => {
+            print!("{}", cmd::yields3d::HELP);
+            return Ok(Vec::new());
+        }
         ("points", true) => {
             print!("{}", cmd::points::HELP);
             return Ok(Vec::new());
@@ -581,6 +586,7 @@ pub fn run_collect(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String>
         "limits" => return cmd::limits::run(rest, quiet),
         "zscore" => return cmd::zscore::run(rest, quiet),
         "tables" => return cmd::tables::run(rest, quiet),
+        "yields3d" => return cmd::yields3d::run(rest, quiet),
         "points" => return cmd::points::run(rest, quiet),
         "schema" => {
             cmd::plots::run_schema(rest)?;
