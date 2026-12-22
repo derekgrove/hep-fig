@@ -17,6 +17,8 @@ input:
   yields.json            single-era {bin: {proc: {\"nominal\": [r, y, e]} | [r, y, e] | [y, e] | y | {...}}}
                          or multi-era {\"eras\": {era: {...}}, \"era_lumi\": {...}, \"energy_tev\": \"13 TeV\"}
   --era NAME=FILE        load per-era yields JSON files (repeatable; alternative to a single input file)
+  --compare SPEC.json    multi-ID comparison spec JSON ({\"variants\": [{\"id\", \"label\", \"yields\", \"hists\", \"limits\"}, ...]})
+  --stitch [LABEL=]HTML  stitch already-rendered yields_3d.html pages into a multi-ID comparison (repeatable)
 
 options:
   --out PATH             output file (default: yields_3d.html) or directory:
@@ -31,6 +33,7 @@ options:
   --processes FILE       custom process labels and colours (TOML; see src/styles/ku/processes.toml)
   --bins FILE            optional explicit per-bin metadata JSON ({bin: {region, tier, category, ...}})
   --hists FILE           optional 1D in-bin kinematic distributions (.json or .json.gz)
+  --limits FILE          optional 95% CL expected limits JSON (.json or .json.gz) for the exclusion contour minimap
   --sideband-label TEXT  sideband toggle label override (e.g. \"b-tagged sidebands\", \"control regions\")
   --region NAME          default / static-slice region filter (e.g. 2L0SJ, all, main)
   --tier NAME            default / static-slice lepton tier filter (e.g. Gold, Silver, Bronze, all)
@@ -50,7 +53,9 @@ options:
   --cms-label TEXT       explicit top-left stamp (alias: --exp-label)
 
 examples:
-  hep-fig yields3d yields.json --out yields_3d.html --lumi \"138 fb^{-1} (13 TeV)\"
+  hep-fig yields3d yields.json --limits limits_95cl.json --out yields_3d.html --lumi \"138 fb^{-1} (13 TeV)\"
+  hep-fig yields3d --compare compare_spec.json --out compare_3d.html
+  hep-fig yields3d --stitch Current=ref.html --stitch WP80=wp80.html --stitch WP90=wp90.html --out compare_3d.html
   hep-fig yields3d --era 2016APV=y16apv.json --era 2018=y18.json --out run2_3d.html
   hep-fig yields3d yields.json --region 2L0SJ --tier Gold --out yields_2L0SJ.png --log-z
   hep-fig yields3d yields.json --x-axis RISR --y-axis Mperp --match-z --out yields_risr_mperp.pdf
@@ -60,6 +65,8 @@ examples:
 struct Yields3dArgs {
     input: Option<PathBuf>,
     era_files: Vec<(String, PathBuf)>,
+    compare: Option<PathBuf>,
+    stitch: Vec<(Option<String>, PathBuf)>,
     out: Option<PathBuf>,
     format: String,
     dpi: f64,
@@ -70,6 +77,7 @@ struct Yields3dArgs {
     processes: Option<PathBuf>,
     bins: Option<PathBuf>,
     hists: Option<PathBuf>,
+    limits: Option<PathBuf>,
     sideband_label: Option<String>,
     region: Option<String>,
     tier: Option<String>,
@@ -93,6 +101,8 @@ fn parse_args(args: &[String]) -> Result<Yields3dArgs, String> {
     let mut a = Yields3dArgs {
         input: None,
         era_files: Vec::new(),
+        compare: None,
+        stitch: Vec::new(),
         out: None,
         format: "html".into(),
         dpi: 200.0,
@@ -103,6 +113,7 @@ fn parse_args(args: &[String]) -> Result<Yields3dArgs, String> {
         processes: None,
         bins: None,
         hists: None,
+        limits: None,
         sideband_label: None,
         region: None,
         tier: None,
@@ -174,6 +185,26 @@ fn parse_args(args: &[String]) -> Result<Yields3dArgs, String> {
             "--processes" => a.processes = Some(PathBuf::from(value("--processes")?)),
             "--bins" => a.bins = Some(PathBuf::from(value("--bins")?)),
             "--hists" => a.hists = Some(PathBuf::from(value("--hists")?)),
+            "--limits" => a.limits = Some(PathBuf::from(value("--limits")?)),
+            "--compare" => a.compare = Some(PathBuf::from(value("--compare")?)),
+            "--stitch" => {
+                let raw = value("--stitch")?;
+                let parsed = if let Some((lbl, path)) = raw.split_once('=') {
+                    let lbl = lbl.trim();
+                    let path = path.trim();
+                    if !lbl.is_empty() && !path.is_empty() && !Path::new(&raw).exists() {
+                        (Some(lbl.to_string()), PathBuf::from(path))
+                    } else {
+                        (None, PathBuf::from(raw.trim()))
+                    }
+                } else {
+                    (None, PathBuf::from(raw.trim()))
+                };
+                if parsed.1.as_os_str().is_empty() {
+                    return Err(format!("--stitch expects [LABEL=]PAGE.html, got '{raw}'"));
+                }
+                a.stitch.push(parsed);
+            }
             "--sideband-label" => a.sideband_label = Some(value("--sideband-label")?),
             "--region" => a.region = Some(value("--region")?),
             "--tier" => a.tier = Some(value("--tier")?),
@@ -241,11 +272,15 @@ fn parse_args(args: &[String]) -> Result<Yields3dArgs, String> {
         }
     }
 
-    if input.is_none() && a.era_files.is_empty() {
-        return Err("missing <yields.json> (or pass repeatable --era NAME=FILE; see hep-fig yields3d --help)".into());
+    let n_modes = usize::from(input.is_some())
+        + usize::from(!a.era_files.is_empty())
+        + usize::from(a.compare.is_some())
+        + usize::from(!a.stitch.is_empty());
+    if n_modes == 0 {
+        return Err("missing <yields.json> (or pass --era, --compare SPEC.json, or --stitch PAGE.html; see hep-fig yields3d --help)".into());
     }
-    if input.is_some() && !a.era_files.is_empty() {
-        return Err("pass either <yields.json> or repeatable --era NAME=FILE, not both".into());
+    if n_modes > 1 {
+        return Err("pass only one input mode: <yields.json>, --era NAME=FILE, --compare SPEC.json, or --stitch [LABEL=]PAGE.html".into());
     }
     a.input = input;
     Ok(a)
@@ -277,9 +312,16 @@ fn load_dataset(a: &Yields3dArgs) -> Result<Yields3dDataset, String> {
         processes_file: a.processes.clone(),
         bins_file: a.bins.clone(),
         hists_file: a.hists.clone(),
+        limits_file: a.limits.clone(),
         era_files: a.era_files.clone(),
     };
-    Yields3dDataset::load_with_options(a.input.as_deref(), &opts)
+    if let Some(ref spec) = a.compare {
+        Yields3dDataset::load_compare_spec(spec, &opts)
+    } else if !a.stitch.is_empty() {
+        Yields3dDataset::load_stitched_html(&a.stitch, &opts)
+    } else {
+        Yields3dDataset::load_with_options(a.input.as_deref(), &opts)
+    }
 }
 
 fn build_payload_options(a: &Yields3dArgs) -> PayloadOptions {
@@ -465,6 +507,8 @@ mod tests {
             "control regions",
             "--hists",
             "bin_hists.json.gz",
+            "--limits",
+            "limits_95cl.json",
         ]))
         .unwrap();
         assert_eq!(a.input, Some(PathBuf::from("yields.json")));
@@ -480,6 +524,7 @@ mod tests {
         assert_eq!(a.experiment, Some(Experiment::Atlas));
         assert_eq!(a.sideband_label.as_deref(), Some("control regions"));
         assert_eq!(a.hists, Some(PathBuf::from("bin_hists.json.gz")));
+        assert_eq!(a.limits, Some(PathBuf::from("limits_95cl.json")));
 
         let (canvas_lumi, html_lumi) = format_lumi(a.lumi.as_deref());
         assert_eq!(canvas_lumi, "138 fb^{-1}");
@@ -509,6 +554,28 @@ mod tests {
             ]
         );
         assert!(parse_args(&s(&["single.json", "--era", "2018=b.json"])).is_err());
+
+        let cmp_args = parse_args(&s(&["--compare", "spec.json", "--out", "cmp.html"])).unwrap();
+        assert_eq!(cmp_args.compare, Some(PathBuf::from("spec.json")));
+        assert!(parse_args(&s(&["single.json", "--compare", "spec.json"])).is_err());
+
+        let stitch_args = parse_args(&s(&[
+            "--stitch",
+            "Current=ref.html",
+            "--stitch",
+            "wp90.html",
+            "--out",
+            "stitched.html",
+        ]))
+        .unwrap();
+        assert_eq!(
+            stitch_args.stitch,
+            vec![
+                (Some("Current".into()), PathBuf::from("ref.html")),
+                (None, PathBuf::from("wp90.html")),
+            ]
+        );
+        assert!(parse_args(&s(&["--compare", "spec.json", "--stitch", "a.html"])).is_err());
     }
 
     #[test]

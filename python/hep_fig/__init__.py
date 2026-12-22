@@ -72,7 +72,7 @@ try:
 
     Figure.register(RenderedFigure)
 except ImportError:
-    __version__ = "1.2.2-dev"
+    __version__ = "1.3.0-dev"
 
     class RenderedFigure:  # type: ignore[no-redef]
         """Placeholder when the native Rust extension ``hep_fig._native`` is not built."""
@@ -520,6 +520,9 @@ def yields3d(
     *,
     era: Mapping[str, PathLike] | Sequence[str] | None = None,
     hists: PathLike | None = None,
+    limits: PathLike | None = None,
+    compare: PathLike | None = None,
+    stitch: Mapping[str, PathLike] | Sequence[str | PathLike] | PathLike | None = None,
     sideband_label: str | None = None,
     out: PathLike | None = None,
     format: str | None = None,
@@ -570,6 +573,17 @@ def yields3d(
             args.extend([flag, os.fspath(val) if isinstance(val, os.PathLike) else str(val)])
 
     _opt("--hists", hists)
+    _opt("--limits", limits)
+    _opt("--compare", compare)
+    if stitch is not None:
+        if isinstance(stitch, Mapping):
+            for label, page_path in stitch.items():
+                args.extend(["--stitch", f"{label}={os.fspath(page_path)}"])
+        elif isinstance(stitch, (str, os.PathLike)):
+            args.extend(["--stitch", os.fspath(stitch)])
+        else:
+            for item in stitch:
+                args.extend(["--stitch", os.fspath(item) if isinstance(item, os.PathLike) else str(item)])
     _opt("--sideband-label", sideband_label)
     _opt("--out", out)
     _opt("--format", format)

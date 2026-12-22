@@ -7,8 +7,21 @@
 //! - a self-contained interactive Yield Table, 3D, and 2D HTML report ([`html`]), or
 //! - a static side-by-side 3D vector/raster figure ([`render_static`]) via [`crate::render::Canvas`].
 
+pub mod compare;
 pub mod html;
+pub mod limits;
 pub mod render_static;
+
+pub use compare::{extract_html_payload_json, VariantData};
+pub use limits::{
+    compute_exclusion_contours, default_model_axis_ranges, LimitCurve, LimitModelData, LimitPoint,
+    LimitsData,
+};
+
+/// Default high-contrast palette for multi-ID comparison variants and merged exclusion curves.
+pub const VARIANT_PALETTE: [&str; 6] = [
+    "#1F2937", "#0072B2", "#D55E00", "#009E73", "#7B2CBF", "#CC79A7",
+];
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -234,6 +247,8 @@ pub struct LoadOptions {
     pub bins_file: Option<PathBuf>,
     /// Optional path to a `.json` or `.json.gz` file providing 1D in-bin kinematic distributions.
     pub hists_file: Option<PathBuf>,
+    /// Optional path to a 95% CL expected limits JSON file (`.json` or `.json.gz`).
+    pub limits_file: Option<PathBuf>,
     /// Optional explicit per-era `(era_name, file_path)` pairs from repeatable `--era NAME=FILE`.
     pub era_files: Vec<(String, PathBuf)>,
 }
@@ -291,6 +306,8 @@ pub struct Yields3dDataset {
     pub file_subtitle: Option<String>,
     /// Optional top-level experiment/CMS label embedded in the input JSON (including `Some("")`).
     pub file_cms_label: Option<String>,
+    /// Optional top-level luminosity label embedded in the input JSON, compare spec, or stitched HTML.
+    pub file_lumi_label: Option<String>,
     /// Optional top-level sideband terminology override embedded in the input JSON.
     pub file_sideband_label: Option<String>,
     /// Whether the input supplied raw counts with at least one `raw > 0`.
@@ -307,6 +324,12 @@ pub struct Yields3dDataset {
     pub signal_records: Vec<Vec<SignalRecord>>,
     /// Optional 1D in-bin kinematic distributions (from `--hists` or inline `"bin_hists"`).
     pub bin_hists: Option<BinHistsData>,
+    /// Optional 95% CL expected exclusion limits and extracted `r_exp = 1.0` contour polylines.
+    pub limits: Option<LimitsData>,
+    /// Default variant ID when loaded in multi-ID comparison mode (`--compare` / `--stitch`).
+    pub default_variant: Option<String>,
+    /// Aligned multi-ID comparison variants (empty for single-ID datasets).
+    pub variants: Vec<VariantData>,
     pub has_data: bool,
 }
 
@@ -420,7 +443,7 @@ impl ProcessStyleTable {
     }
 }
 
-fn normalize_hex(hex: &str) -> String {
+pub(crate) fn normalize_hex(hex: &str) -> String {
     let s = hex.trim().trim_start_matches('#');
     if s.len() == 3 {
         let mut out = String::with_capacity(7);
@@ -482,7 +505,7 @@ pub fn tlatex_to_unicode(s: &str) -> String {
 }
 
 /// Format a number cleanly without trailing `.0` (e.g. `250.0` -> `"250"`, `2.5` -> `"2.5"`).
-fn fmt_compact_num(v: f64) -> String {
+pub(crate) fn fmt_compact_num(v: f64) -> String {
     if !v.is_finite() {
         return "0".into();
     }
@@ -1275,7 +1298,7 @@ fn cmp_interval(a: &str, b: &str) -> Ordering {
         .then_with(|| cmp_natural(a, b))
 }
 
-fn cmp_bins(a: &BinEntry, b: &BinEntry) -> Ordering {
+pub(crate) fn cmp_bins(a: &BinEntry, b: &BinEntry) -> Ordering {
     region_rank(&a.meta.region, a.meta.is_sideband)
         .cmp(&region_rank(&b.meta.region, b.meta.is_sideband))
         .then_with(|| tier_rank(&a.meta.tier).cmp(&tier_rank(&b.meta.tier)))
@@ -1287,7 +1310,7 @@ fn cmp_bins(a: &BinEntry, b: &BinEntry) -> Ordering {
         .then_with(|| cmp_natural(&a.bin, &b.bin))
 }
 
-fn bkg_process_rank(key: &str, is_fake: bool) -> (u8, u8, &str) {
+pub(crate) fn bkg_process_rank(key: &str, is_fake: bool) -> (u8, u8, &str) {
     let lower = key.to_ascii_lowercase();
     if !is_fake {
         let sub = if lower == "prompt" {
@@ -1376,7 +1399,7 @@ fn signal_model_priority(model: &str) -> u8 {
     }
 }
 
-fn cmp_signals(a: &SignalInfo, b: &SignalInfo) -> Ordering {
+pub(crate) fn cmp_signals(a: &SignalInfo, b: &SignalInfo) -> Ordering {
     let opt_cmp = |x: Option<f64>, y: Option<f64>| match (x, y) {
         (Some(vx), Some(vy)) => vx.total_cmp(&vy),
         (Some(_), None) => Ordering::Less,
@@ -1426,7 +1449,7 @@ fn build_process_infos(
         .collect()
 }
 
-fn era_rank(key: &str) -> (u8, &str) {
+pub(crate) fn era_rank(key: &str) -> (u8, &str) {
     let idx = match key {
         "2016APV" | "2016preVFP" => 0,
         "2016" | "2016postVFP" => 1,
@@ -1445,13 +1468,15 @@ fn era_rank(key: &str) -> (u8, &str) {
 }
 
 /// Top-level JSON metadata/wrapper keys skipped when scanning a flat `{ "<bin>": ... }` object.
-const TOP_LEVEL_META_KEYS: [&str; 15] = [
+const TOP_LEVEL_META_KEYS: [&str; 17] = [
     "eras",
     "era_lumi",
     "energy_tev",
     "energy_label",
+    "lumi_label",
     "bin_meta",
     "bin_hists",
+    "limits",
     "sideband_label",
     "experiment_label",
     "cms_label",
@@ -1469,9 +1494,11 @@ struct ParsedMetaFields {
     title: Option<String>,
     subtitle: Option<String>,
     cms_label: Option<String>,
+    lumi_label: Option<String>,
     sideband_label: Option<String>,
     bin_meta: HashMap<String, Value>,
     bin_hists: Option<Value>,
+    limits: Option<Value>,
     saw_raw: bool,
     saw_err: bool,
 }
@@ -1495,14 +1522,17 @@ fn extract_top_level_meta(top: &serde_json::Map<String, Value>) -> ParsedMetaFie
         .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
     let bin_hists = top.get("bin_hists").filter(|v| v.is_object()).cloned();
+    let limits = top.get("limits").filter(|v| v.is_object()).cloned();
     ParsedMetaFields {
         energy_label: opt_nonempty(&["energy_tev", "energy_label"]),
         title: opt_nonempty(&["title"]),
         subtitle: opt_nonempty(&["subtitle"]),
         cms_label,
+        lumi_label: opt_nonempty(&["lumi_label"]).map(|s| tlatex_to_unicode(&s)),
         sideband_label: opt_nonempty(&["sideband_label"]),
         bin_meta,
         bin_hists,
+        limits,
         saw_raw: false,
         saw_err: false,
     }
@@ -1843,7 +1873,7 @@ fn classify_bkg_key(
     }
 }
 
-fn load_json_maybe_gz(path: &Path) -> Result<Value, String> {
+pub(crate) fn load_json_maybe_gz(path: &Path) -> Result<Value, String> {
     let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let is_gz = raw.starts_with(&[0x1f, 0x8b])
         || path
@@ -2582,11 +2612,17 @@ impl Yields3dDataset {
                 if merged_meta.cms_label.is_none() {
                     merged_meta.cms_label = m.cms_label;
                 }
+                if merged_meta.lumi_label.is_none() {
+                    merged_meta.lumi_label = m.lumi_label;
+                }
                 if merged_meta.sideband_label.is_none() {
                     merged_meta.sideband_label = m.sideband_label;
                 }
                 if merged_meta.bin_hists.is_none() {
                     merged_meta.bin_hists = m.bin_hists;
+                }
+                if merged_meta.limits.is_none() {
+                    merged_meta.limits = m.limits;
                 }
                 merged_meta.bin_meta.extend(m.bin_meta);
                 era_inputs.push((era_name.clone(), None, y));
@@ -2596,6 +2632,19 @@ impl Yields3dDataset {
         }
         let path = input.ok_or("missing <yields.json> (or pass repeatable --era NAME=FILE)")?;
         Self::load(path, opts)
+    }
+
+    /// Load a multi-ID comparison dataset from a `--compare SPEC.json` specification file.
+    pub fn load_compare_spec(spec_path: &Path, opts: &LoadOptions) -> Result<Self, String> {
+        compare::load_compare_spec(spec_path, opts)
+    }
+
+    /// Stitch two or more already-rendered `yields_3d.html` files into a multi-ID comparison dataset.
+    pub fn load_stitched_html(
+        inputs: &[(Option<String>, PathBuf)],
+        opts: &LoadOptions,
+    ) -> Result<Self, String> {
+        compare::load_stitched_html(inputs, opts)
     }
 
     /// Parse either a multi-era `{"eras": {...}}` JSON string or classic flat / wrapped `yields.json`.
@@ -2981,6 +3030,14 @@ impl Yields3dDataset {
             None
         };
 
+        let limits = if let Some(path) = &opts.limits_file {
+            limits::load_limits_file(path, &signals)?
+        } else if let Some(ref lim_val) = file_meta.limits {
+            limits::parse_limits_value(lim_val, &signals)?
+        } else {
+            None
+        };
+
         let eras = if explicit_eras {
             era_inputs
                 .into_iter()
@@ -2996,6 +3053,7 @@ impl Yields3dDataset {
             file_title: file_meta.title,
             file_subtitle: file_meta.subtitle,
             file_cms_label: file_meta.cms_label,
+            file_lumi_label: file_meta.lumi_label,
             file_sideband_label: file_meta.sideband_label,
             has_raw: file_meta.saw_raw,
             has_err: file_meta.saw_err,
@@ -3006,6 +3064,9 @@ impl Yields3dDataset {
             bkg_eras,
             signal_records,
             bin_hists,
+            limits,
+            default_variant: None,
+            variants: Vec::new(),
             has_data,
         })
     }
@@ -3420,6 +3481,8 @@ impl Yields3dDataset {
 
         let lumi_label = if !opts.lumi_label.is_empty() {
             opts.lumi_label.clone()
+        } else if let Some(ref fl) = self.file_lumi_label {
+            fl.clone()
         } else if !self.eras.is_empty() && self.eras.iter().all(|e| e.lumi.is_some()) {
             let sum: f64 = self.eras.iter().filter_map(|e| e.lumi).sum();
             let num = fmt_compact_num(sum.round());
@@ -3489,25 +3552,90 @@ impl Yields3dDataset {
             })
             .collect();
 
-        let bkg_eras_json: Vec<Value> = self
-            .bkg_eras
-            .iter()
-            .map(|eb| {
-                json!({
-                    "era": eb.era,
-                    "proc": serialize_era_bkg_slice(&eb.proc),
-                    "fake": serialize_era_bkg_slice(&eb.fake),
-                })
-            })
-            .collect();
+        let serialize_bkg_eras = |eras_data: &[EraBkgData]| -> Value {
+            Value::Array(
+                eras_data
+                    .iter()
+                    .map(|eb| {
+                        json!({
+                            "era": eb.era,
+                            "proc": serialize_era_bkg_slice(&eb.proc),
+                            "fake": serialize_era_bkg_slice(&eb.fake),
+                        })
+                    })
+                    .collect(),
+            )
+        };
 
-        let n_eras = self.bkg_eras.len().max(1);
-        let signal_blob_gz =
-            encode_signal_blob_gz(self.signals.len(), n_eras, &self.signal_records);
-        let bin_hists_gz = self
-            .bin_hists
+        let (
+            bkg_eras_val,
+            signal_blob_gz_val,
+            bin_hists_gz_val,
+            default_variant_val,
+            variants_val,
+            has_bin_hists,
+        ) = if !self.variants.is_empty() {
+            let def_id = self
+                .default_variant
+                .as_deref()
+                .unwrap_or(&self.variants[0].id);
+            let vars_json: Vec<Value> = self
+                .variants
+                .iter()
+                .map(|v| {
+                    let n_eras = v.bkg_eras.len().max(1);
+                    json!({
+                        "id": v.id,
+                        "label": v.label,
+                        "title": v.title,
+                        "color": v.color,
+                        "bkg_eras": serialize_bkg_eras(&v.bkg_eras),
+                        "signal_blob_gz": encode_signal_blob_gz(
+                            self.signals.len(),
+                            n_eras,
+                            &v.signal_records,
+                        ),
+                        "bin_hists_gz": v
+                            .bin_hists
+                            .as_ref()
+                            .map(encode_bin_hists_gz)
+                            .unwrap_or(Value::Null),
+                    })
+                })
+                .collect();
+            let any_bh = self.variants.iter().any(|v| v.bin_hists.is_some());
+            (
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                json!(def_id),
+                Value::Array(vars_json),
+                any_bh,
+            )
+        } else {
+            let n_eras = self.bkg_eras.len().max(1);
+            (
+                serialize_bkg_eras(&self.bkg_eras),
+                encode_signal_blob_gz(self.signals.len(), n_eras, &self.signal_records),
+                self.bin_hists
+                    .as_ref()
+                    .map(encode_bin_hists_gz)
+                    .unwrap_or(Value::Null),
+                Value::Null,
+                Value::Null,
+                self.bin_hists.is_some(),
+            )
+        };
+
+        let active_id_prefix = if self.variants.is_empty() {
+            limits::extract_specific_id_prefix(&title)
+        } else {
+            None
+        };
+        let limits_json = self
+            .limits
             .as_ref()
-            .map(encode_bin_hists_gz)
+            .map(|lim| limits::encode_limits_json(lim, active_id_prefix))
             .unwrap_or(Value::Null);
 
         let (dims, default_row_dim, default_col_dim) = self.discover_dimensions();
@@ -3524,7 +3652,9 @@ impl Yields3dDataset {
             "has_fakes": !self.fakes.is_empty(),
             "has_sidebands": self.bins.iter().any(|b| b.meta.is_sideband),
             "has_multi_eras": self.eras.len() > 1,
-            "has_bin_hists": self.bin_hists.is_some(),
+            "has_bin_hists": has_bin_hists,
+            "has_limits": self.limits.is_some(),
+            "has_variants": self.variants.len() > 1,
             "sideband_label": sideband_label,
         });
 
@@ -3547,13 +3677,16 @@ impl Yields3dDataset {
             "default_theme": opts.theme,
             "default_log_z": opts.log_z,
             "default_match_z": opts.match_z,
+            "default_variant": default_variant_val,
             "processes": processes_json,
             "fakes": fakes_json,
             "signals": signals_json,
             "bins": bins_json,
-            "bkg_eras": bkg_eras_json,
-            "signal_blob_gz": signal_blob_gz,
-            "bin_hists_gz": bin_hists_gz,
+            "bkg_eras": bkg_eras_val,
+            "signal_blob_gz": signal_blob_gz_val,
+            "bin_hists_gz": bin_hists_gz_val,
+            "limits": limits_json,
+            "variants": variants_val,
         })
     }
 
@@ -4832,5 +4965,606 @@ mod tests {
         let p_no_h = ds_no_h.to_json_value(&PayloadOptions::default());
         assert_eq!(p_no_h["capabilities"]["has_bin_hists"], false);
         assert!(p_no_h["bin_hists_gz"].is_null());
+        assert_eq!(p_no_h["capabilities"]["has_limits"], false);
+        assert_eq!(p_no_h["capabilities"]["has_variants"], false);
+        assert!(p_no_h["limits"].is_null());
+        assert!(p_no_h["variants"].is_null());
+        assert!(p_no_h["default_variant"].is_null());
+    }
+
+    fn make_synthetic_limits_grid(scale: f64, with_pinhole: bool) -> serde_json::Map<String, Value> {
+        let mut pts = serde_json::Map::new();
+        // Smooth radial-like exclusion surface on m in [100..300] (step 25), dm in [5..55] (step 5):
+        // r(m, dm) = scale * ( ((m - 100) / 140)^2 + ((dm - 20) / 28)^2 ) + 0.15
+        // Excluded (r < 1.0) inside ellipse centered at (100, 20), reaching m ~ 230, dm ~ 46.
+        for m in (100..=300).step_by(25) {
+            for dm in (5..=55).step_by(5) {
+                let xm = (m as f64 - 100.0) / 140.0;
+                let yd = (dm as f64 - 20.0) / 28.0;
+                let mut r = scale * (xm * xm + yd * yd) + 0.15;
+                // Optional tiny interior pinhole at (150, 20) where r spikes just above 1.0
+                if with_pinhole && m == 150 && dm == 20 {
+                    r = 1.35;
+                }
+                let mc = m - dm;
+                let key = format!("SMS_{}_{}", m * 100, mc * 100);
+                pts.insert(key, json!(r));
+            }
+        }
+        // Invalid values that must be ignored cleanly
+        pts.insert("SMS_99900_99000".into(), json!(-0.5));
+        pts.insert("SMS_99800_99000".into(), json!(0.0));
+        pts
+    }
+
+    #[test]
+    fn limits_ku_and_generic_formats_extract_contours_and_filter_pinholes() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hep_fig_test_limits_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+
+        let yields_str = r#"{
+          "2L0SJ_Gold_OS_ee_PTISR350toinf_RISR0p95to1_Mperp0to7": {
+            "top__prompt": [30, 8.0, 0.9],
+            "TSlepSlep:SMS_20000_18000": [10, 3.0, 0.3],
+            "TSlepSlep:SMS_25000_24500": [8, 2.0, 0.2]
+          }
+        }"#;
+
+        // 1. KU `limits_95cl.json` with both `reference` and `candidate` + pinhole ring check
+        let ref_grid = make_synthetic_limits_grid(1.15, false);
+        let cand_grid = make_synthetic_limits_grid(0.95, true);
+        let ku_limits = json!({
+            "candidate": {
+                "label": "WP90 Candidate",
+                "models": {
+                    "TSlepSlep": Value::Object(cand_grid.clone())
+                }
+            },
+            "reference": {
+                "label": "Current Reference",
+                "models": {
+                    "TSlepSlep": Value::Object(ref_grid)
+                }
+            }
+        });
+        let lim_path = tmp_dir.join("limits_95cl.json");
+        std::fs::write(&lim_path, serde_json::to_string(&ku_limits).unwrap()).unwrap();
+
+        let opts = LoadOptions {
+            limits_file: Some(lim_path.clone()),
+            ..LoadOptions::default()
+        };
+        let ds = Yields3dDataset::parse_json_str(yields_str, &opts).unwrap();
+        let payload = ds.to_json_value(&PayloadOptions::default());
+
+        assert_eq!(payload["capabilities"]["has_limits"], true);
+        assert_eq!(payload["capabilities"]["has_variants"], false);
+        let lim = &payload["limits"];
+        assert_eq!(lim["active_id"], "candidate");
+        let curves = lim["curves"].as_array().unwrap();
+        assert_eq!(curves.len(), 2);
+        // Reference emitted first (#1F2937), Candidate second (#D55E00)
+        assert_eq!(curves[0]["id"], "reference");
+        assert_eq!(curves[0]["label"], "Current Reference");
+        assert_eq!(curves[0]["color"], "#1F2937");
+        assert_eq!(curves[1]["id"], "candidate");
+        assert_eq!(curves[1]["label"], "WP90 Candidate");
+        assert_eq!(curves[1]["color"], "#D55E00");
+
+        let cand_slep = &curves[1]["models"]["TSlepSlep"];
+        assert_eq!(cand_slep["x_label"], "m_parent [GeV]");
+        assert_eq!(cand_slep["y_label"], "\u{0394}m [GeV]");
+        assert_eq!(cand_slep["x_range"], json!([100.0, 325.0]));
+        assert_eq!(cand_slep["y_range"], json!([0.0, 60.0]));
+
+        // Expected valid points: 9 * 11 = 99 (the <= 0 invalid entries were dropped)
+        let pts = cand_slep["points"].as_array().unwrap();
+        assert_eq!(pts.len(), 99);
+        assert!(pts.iter().all(|p| p["r"].as_f64().unwrap() > 0.0));
+        // Confirm signal key linkage to `TSlepSlep:SMS_25000_24500`
+        let p250_5 = pts
+            .iter()
+            .find(|p| p["m"] == json!(250.0) && p["dm"] == json!(5.0))
+            .unwrap();
+        assert_eq!(p250_5["k"], "TSlepSlep:SMS_25000_24500");
+
+        // Exact n_excluded count matches raw r < 1.0 points
+        let expected_n_ex = cand_grid
+            .values()
+            .filter_map(Value::as_f64)
+            .filter(|&r| r > 0.0 && r < 1.0)
+            .count();
+        assert_eq!(cand_slep["n_excluded"].as_u64().unwrap() as usize, expected_n_ex);
+        assert!(expected_n_ex > 20);
+        // Candidate (smaller scale) excludes more points than Reference (higher scale)
+        let ref_n_ex = curves[0]["models"]["TSlepSlep"]["n_excluded"].as_u64().unwrap() as usize;
+        assert!(expected_n_ex > ref_n_ex);
+
+        // Contour extraction: single main open contour kept, tiny closed interior pinhole at (150, 20) dropped!
+        let contours = cand_slep["contours"].as_array().unwrap();
+        assert_eq!(
+            contours.len(),
+            1,
+            "tiny closed pinhole around (150, 20) should be filtered leaving only main contour, got {contours:?}"
+        );
+        assert!(contours[0].as_array().unwrap().len() >= 10);
+
+        // Single-ID generic "Candidate ID" curve label adopts specific title prefix before " — "
+        let ku_generic_lbl = json!({
+            "candidate": {
+                "label": "Candidate ID",
+                "models": { "TSlepSlep": Value::Object(cand_grid) }
+            },
+            "reference": {
+                "label": "Baseline Reference",
+                "models": { "TSlepSlep": Value::Object(make_synthetic_limits_grid(1.15, false)) }
+            }
+        });
+        let lim_gen_path = tmp_dir.join("limits_generic_lbl.json");
+        std::fs::write(&lim_gen_path, serde_json::to_string(&ku_generic_lbl).unwrap()).unwrap();
+        let ds_gen = Yields3dDataset::parse_json_str(
+            yields_str,
+            &LoadOptions {
+                limits_file: Some(lim_gen_path),
+                ..LoadOptions::default()
+            },
+        )
+        .unwrap();
+        let p_named = ds_gen.to_json_value(&PayloadOptions {
+            title: "run2_noiso_wp90_u24_30 \u{2014} Bin Yield Explorer".into(),
+            ..PayloadOptions::default()
+        });
+        assert_eq!(p_named["limits"]["curves"][0]["label"], "Baseline Reference");
+        assert_eq!(p_named["limits"]["curves"][1]["label"], "run2_noiso_wp90_u24_30");
+        // Generic title prefix keeps "Candidate ID" unchanged
+        let p_still_generic = ds_gen.to_json_value(&PayloadOptions {
+            title: "Candidate ID \u{2014} Bin Yield Explorer".into(),
+            ..PayloadOptions::default()
+        });
+        assert_eq!(p_still_generic["limits"]["curves"][1]["label"], "Candidate ID");
+        // Non-generic curve label ("WP90 Candidate") is NOT overwritten by title prefix
+        let p_custom_lbl = ds.to_json_value(&PayloadOptions {
+            title: "run2_noiso_wp90_u24_30 \u{2014} Bin Yield Explorer".into(),
+            ..PayloadOptions::default()
+        });
+        assert_eq!(p_custom_lbl["limits"]["curves"][1]["label"], "WP90 Candidate");
+
+        // 2. Generic flat `{ "MyModel": { "200_180": 0.7, ... } }` + auto-padded range
+        let mut generic_model = serde_json::Map::new();
+        for m in (200..=400).step_by(50) {
+            for dm in (10..=50).step_by(10) {
+                let r = ((m - 200) as f64 / 120.0).powi(2) + ((dm - 20) as f64 / 20.0).powi(2) + 0.2;
+                generic_model.insert(format!("{m}_{}", m - dm), json!(r));
+            }
+        }
+        let flat_limits = json!({ "CustomDarkMatter": Value::Object(generic_model) });
+        let flat_path = tmp_dir.join("flat_limits.json");
+        std::fs::write(&flat_path, serde_json::to_string(&flat_limits).unwrap()).unwrap();
+        let ds_flat = Yields3dDataset::parse_json_str(
+            yields_str,
+            &LoadOptions {
+                limits_file: Some(flat_path),
+                ..LoadOptions::default()
+            },
+        )
+        .unwrap();
+        let p_flat = ds_flat.to_json_value(&PayloadOptions::default());
+        assert_eq!(p_flat["capabilities"]["has_limits"], true);
+        let dm_mod = &p_flat["limits"]["curves"][0]["models"]["CustomDarkMatter"];
+        assert!(dm_mod["n_excluded"].as_u64().unwrap() > 0);
+        assert!(!dm_mod["contours"].as_array().unwrap().is_empty());
+        // Auto-padded range covers [200, 400] x [10, 50] with padding (not CMS defaults)
+        assert!(dm_mod["x_range"][0].as_f64().unwrap() < 200.0);
+        assert!(dm_mod["x_range"][1].as_f64().unwrap() > 400.0);
+        assert!(dm_mod["y_range"][0].as_f64().unwrap() < 10.0);
+        assert!(dm_mod["y_range"][1].as_f64().unwrap() > 50.0);
+
+        // 3. Inline `"limits"` with `"points": [...]` array
+        let inline_json = json!({
+            "SR1": { "ttbar": [10, 5.0, 0.5], "TChiWW:SMS_15000_13000": [6, 2.0, 0.2] },
+            "limits": {
+                "label": "Inline Points",
+                "points": [
+                    { "model": "TChiWW", "m_parent": 100.0, "delta_m": 20.0, "r": 0.4 },
+                    { "model": "TChiWW", "m_parent": 150.0, "delta_m": 20.0, "r": 0.7 },
+                    { "model": "TChiWW", "m_parent": 200.0, "delta_m": 20.0, "r": 1.6 },
+                    { "model": "TChiWW", "m_parent": 100.0, "delta_m": 40.0, "r": 0.6 },
+                    { "model": "TChiWW", "m_parent": 150.0, "delta_m": 40.0, "r": 1.3 },
+                    { "model": "TChiWW", "m_parent": 200.0, "delta_m": 40.0, "r": 2.2 }
+                ]
+            }
+        });
+        let ds_inline = Yields3dDataset::parse_json_str(
+            &serde_json::to_string(&inline_json).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        let p_inline = ds_inline.to_json_value(&PayloadOptions::default());
+        assert_eq!(p_inline["capabilities"]["has_limits"], true);
+        let ww_mod = &p_inline["limits"]["curves"][0]["models"]["TChiWW"];
+        assert_eq!(ww_mod["x_range"], json!([100.0, 275.0]));
+        assert_eq!(ww_mod["y_range"], json!([0.0, 65.0]));
+        assert_eq!(ww_mod["n_excluded"], 3);
+        assert!(!ww_mod["contours"].as_array().unwrap().is_empty());
+        // Verify point at (150, 20) auto-matched `TChiWW:SMS_15000_13000`
+        let p_ww = ww_mod["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["m"] == json!(150.0) && p["dm"] == json!(20.0))
+            .unwrap();
+        assert_eq!(p_ww["k"], "TChiWW:SMS_15000_13000");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn compare_spec_canonical_union_and_index_alignment_across_three_variants() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hep_fig_test_compare_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(tmp_dir.join("v0")).unwrap();
+        std::fs::create_dir_all(tmp_dir.join("v1")).unwrap();
+        std::fs::create_dir_all(tmp_dir.join("v2")).unwrap();
+
+        // Bin names chosen so canonical order is:
+        //   0: 2L0SJ_Gold_OS_ee_PTISR250to350_RISR0p95to1_Mperp0to7
+        //   1: 2L0SJ_Gold_OS_ee_PTISR350toinf_RISR0p95to1_Mperp0to7
+        //   2: 3L0SJ_Gold_minMll_OSSF_PTISR300toinf_RISR0p9to1_Mperp0to30
+        let b0_name = "2L0SJ_Gold_OS_ee_PTISR250to350_RISR0p95to1_Mperp0to7";
+        let b1_name = "2L0SJ_Gold_OS_ee_PTISR350toinf_RISR0p95to1_Mperp0to7";
+        let b2_name = "3L0SJ_Gold_minMll_OSSF_PTISR300toinf_RISR0p9to1_Mperp0to30";
+
+        // Variant 0 (Current): eras 2016APV + 2018, bins b0 + b1, procs top + boson, fakes prompt + LF_electron, sig TSlepSlep
+        let y0 = json!({
+            "energy_tev": "13 TeV",
+            "era_lumi": { "2016APV": 19.52, "2018": 59.83 },
+            "eras": {
+                "2016APV": {
+                    b0_name: {
+                        "top__prompt": [20, 4.0, 0.5],
+                        "top__LF_electron": [4, 1.0, 0.2],
+                        "TSlepSlep:SMS_25000_24500": [6, 1.5, 0.2]
+                    }
+                },
+                "2018": {
+                    b1_name: {
+                        "boson__prompt": [30, 7.0, 0.8],
+                        "TSlepSlep:SMS_25000_24500": [12, 3.0, 0.4]
+                    }
+                }
+            }
+        });
+        let h0 = json!({
+            "variables": [{ "key": "eta", "label": "Lepton \u{03B7}", "edges": [-2.5, 0.0, 2.5] }],
+            "bkg": {
+                "2016APV": { b0_name: { "top__prompt": { "eta": [3.0, 5.0] } } },
+                "2018": { b1_name: { "boson__prompt": { "eta": [6.0, 8.0] } } }
+            },
+            "signals": {
+                "TSlepSlep:SMS_25000_24500": { b1_name: { "eta": [2.0, 4.0] } }
+            }
+        });
+        let l0 = json!({
+            "candidate": { "label": "Ref raw", "models": { "TSlepSlep": Value::Object(make_synthetic_limits_grid(1.1, false)) } },
+            "reference": { "label": "Unused older", "models": { "TSlepSlep": Value::Object(make_synthetic_limits_grid(1.3, false)) } }
+        });
+
+        // Variant 1 (WP80): eras 2017 + 2018, bins b1 + b2, procs boson + diboson, fakes prompt + HF_muon, sigs TSlepSlep + TChiWZ
+        let y1 = json!({
+            "energy_tev": "13 TeV",
+            "era_lumi": { "2017": 41.48, "2018": 59.83 },
+            "eras": {
+                "2017": {
+                    b2_name: {
+                        "diboson__HF_muon": [5, 1.25, 0.3],
+                        "TChiWZ_genHT50:SMS_27500_27000": [10, 2.5, 0.3]
+                    }
+                },
+                "2018": {
+                    b1_name: {
+                        "boson__prompt": [25, 6.25, 0.7],
+                        "TSlepSlep:SMS_25000_24500": [14, 3.5, 0.4]
+                    }
+                }
+            }
+        });
+        let h1 = json!({
+            "variables": [{ "key": "eta", "label": "Lepton \u{03B7}", "edges": [-2.5, 0.0, 2.5] }],
+            "bkg": {
+                "2017": { b2_name: { "diboson__HF_muon": { "eta": [1.5, 2.5] } } }
+            },
+            "signals": {
+                "TChiWZ_genHT50:SMS_27500_27000": { b2_name: { "eta": [4.0, 1.0] } }
+            }
+        });
+        let l1 = json!({
+            "TSlepSlep": Value::Object(make_synthetic_limits_grid(1.0, false))
+        });
+
+        // Variant 2 (WP90): era 2018 only, bins b0 + b2, NO bin_hists, WITH limits
+        let y2 = json!({
+            "energy_tev": "13 TeV",
+            "era_lumi": { "2018": 59.83 },
+            "eras": {
+                "2018": {
+                    b0_name: {
+                        "top__prompt": [40, 9.5, 1.0],
+                        "TSlepSlep:SMS_25000_24500": [18, 4.5, 0.5]
+                    },
+                    b2_name: {
+                        "boson__prompt": [8, 2.0, 0.4]
+                    }
+                }
+            }
+        });
+        let l2 = json!({
+            "candidate": { "label": "WP90 raw", "models": { "TSlepSlep": Value::Object(make_synthetic_limits_grid(0.88, false)) } }
+        });
+
+        std::fs::write(tmp_dir.join("v0/yields.json"), serde_json::to_string(&y0).unwrap()).unwrap();
+        std::fs::write(tmp_dir.join("v0/hists.json.gz"), gzip_bytes(serde_json::to_string(&h0).unwrap().as_bytes())).unwrap();
+        std::fs::write(tmp_dir.join("v0/limits.json"), serde_json::to_string(&l0).unwrap()).unwrap();
+
+        std::fs::write(tmp_dir.join("v1/yields.json"), serde_json::to_string(&y1).unwrap()).unwrap();
+        std::fs::write(tmp_dir.join("v1/hists.json"), serde_json::to_string(&h1).unwrap()).unwrap();
+        std::fs::write(tmp_dir.join("v1/limits.json"), serde_json::to_string(&l1).unwrap()).unwrap();
+
+        std::fs::write(tmp_dir.join("v2/yields.json"), serde_json::to_string(&y2).unwrap()).unwrap();
+        std::fs::write(tmp_dir.join("v2/limits.json"), serde_json::to_string(&l2).unwrap()).unwrap();
+
+        let spec = json!({
+            "title": "Run 2 3-ID Comparison",
+            "subtitle": "C05 MVA WP Study",
+            "lumi_label": "138 fb^{-1} (13 TeV)",
+            "sideband_label": "b-tagged CRs",
+            "variants": [
+                { "id": "current", "label": "Current (Ref V0)", "title": "Current", "color": "#1F2937", "yields": "v0/yields.json", "hists": "v0/hists.json.gz", "limits": "v0/limits.json" },
+                { "id": "wp80", "label": "Best WP80", "yields": "v1/yields.json", "hists": "v1/hists.json", "limits": "v1/limits.json" },
+                { "id": "wp90", "label": "Best WP90", "yields": "v2/yields.json", "limits": "v2/limits.json" }
+            ]
+        });
+        let spec_path = tmp_dir.join("compare_spec.json");
+        std::fs::write(&spec_path, serde_json::to_string_pretty(&spec).unwrap()).unwrap();
+
+        let ds = Yields3dDataset::load_compare_spec(&spec_path, &LoadOptions::default()).unwrap();
+        let payload = ds.to_json_value(&PayloadOptions::default());
+
+        // Top-level metadata & capabilities
+        assert_eq!(payload["title"], "Run 2 3-ID Comparison");
+        assert_eq!(payload["subtitle"], "C05 MVA WP Study");
+        assert_eq!(payload["lumi_label"], "138 fb\u{207B}\u{00B9} (13 TeV)");
+        assert_eq!(payload["capabilities"]["sideband_label"], "b-tagged CRs");
+        assert_eq!(payload["capabilities"]["has_variants"], true);
+        assert_eq!(payload["capabilities"]["has_limits"], true);
+        assert_eq!(payload["capabilities"]["has_bin_hists"], true);
+        assert_eq!(payload["capabilities"]["has_multi_eras"], true);
+
+        // Zero duplication of variant 0 at top level
+        assert!(payload["bkg_eras"].is_null());
+        assert!(payload["signal_blob_gz"].is_null());
+        assert!(payload["bin_hists_gz"].is_null());
+        assert_eq!(payload["default_variant"], "current");
+
+        // Canonical unions:
+        //   eras: 2016APV (0), 2017 (1), 2018 (2)
+        //   bins: b0 (0), b1 (1), b2 (2)
+        //   procs: top (0), boson (1), diboson (2)
+        //   fakes: prompt (0), LF_electron (1), HF_muon (2)
+        //   signals: TSlepSlep (0), TChiWZ (1)
+        let era_keys: Vec<&str> = payload["eras"].as_array().unwrap().iter().map(|e| e["key"].as_str().unwrap()).collect();
+        assert_eq!(era_keys, vec!["2016APV", "2017", "2018"]);
+        let bin_names: Vec<&str> = payload["bins"].as_array().unwrap().iter().map(|b| b["bin"].as_str().unwrap()).collect();
+        assert_eq!(bin_names, vec![b0_name, b1_name, b2_name]);
+        let proc_keys: Vec<&str> = payload["processes"].as_array().unwrap().iter().map(|p| p["key"].as_str().unwrap()).collect();
+        assert_eq!(proc_keys, vec!["top", "boson", "diboson"]);
+        let fake_keys: Vec<&str> = payload["fakes"].as_array().unwrap().iter().map(|f| f["key"].as_str().unwrap()).collect();
+        assert_eq!(fake_keys, vec!["prompt", "LF_electron", "HF_muon"]);
+        let sig_keys: Vec<&str> = payload["signals"].as_array().unwrap().iter().map(|s| s["key"].as_str().unwrap()).collect();
+        assert_eq!(sig_keys, vec!["TSlepSlep:SMS_25000_24500", "TChiWZ_genHT50:SMS_27500_27000"]);
+
+        let vars = payload["variants"].as_array().unwrap();
+        assert_eq!(vars.len(), 3);
+        assert_eq!(vars[0]["id"], "current");
+        assert_eq!(vars[0]["color"], "#1F2937");
+        assert_eq!(vars[1]["id"], "wp80");
+        assert_eq!(vars[1]["color"], "#0072B2"); // auto palette idx 1
+        assert_eq!(vars[2]["id"], "wp90");
+        assert_eq!(vars[2]["color"], "#D55E00"); // auto palette idx 2
+
+        // Check Variant 1 (WP80) aligned indices:
+        //   era 1 = 2017 -> proc 2 (diboson) has bin 2 (b2) with value 1.25; fake 2 (HF_muon) has bin 2 with 1.25
+        //   era 2 = 2018 -> proc 1 (boson) has bin 1 (b1) with value 6.25
+        let v1_bkg = vars[1]["bkg_eras"].as_array().unwrap();
+        assert_eq!(v1_bkg.len(), 3);
+        assert_eq!(v1_bkg[1]["era"], "2017");
+        assert_eq!(v1_bkg[1]["proc"][2].as_array().unwrap()[0..2], [json!(2), json!(1.25)]);
+        assert_eq!(v1_bkg[1]["fake"][2].as_array().unwrap()[0..2], [json!(2), json!(1.25)]);
+        assert_eq!(v1_bkg[2]["era"], "2018");
+        assert_eq!(v1_bkg[2]["proc"][1].as_array().unwrap()[0..2], [json!(1), json!(6.25)]);
+
+        // Check Variant 1 signal_blob_gz alignment:
+        //   n_eras=3, n_signals=2 -> slot (sig=1 TChiWZ, era=1 2017) = index 4 -> bin_idx=2, val≈2.5
+        //   slot (sig=0 TSlepSlep, era=2 2018) = index 2 -> bin_idx=1, val≈3.5
+        let v1_sig = decode_signal_blob_test(&vars[1]["signal_blob_gz"]);
+        assert_eq!(v1_sig.n_eras, 3);
+        assert_eq!(v1_sig.n_signals, 2);
+        let s0_e2 = &v1_sig.records[v1_sig.offsets[2] as usize..v1_sig.offsets[3] as usize];
+        assert_eq!(s0_e2.len(), 1);
+        assert_eq!(s0_e2[0].0, 1);
+        assert!((s0_e2[0].2 - 3.5).abs() < 1e-2);
+        let s1_e1 = &v1_sig.records[v1_sig.offsets[4] as usize..v1_sig.offsets[5] as usize];
+        assert_eq!(s1_e1.len(), 1);
+        assert_eq!(s1_e1[0].0, 2);
+        assert!((s1_e1[0].2 - 2.5).abs() < 1e-2);
+
+        // Check Variant 1 bin_hists_gz alignment:
+        //   n_bins=3, n_signals=2; bin 2 has era=1 (2017), proc=2 (diboson) & fake=0x82 (HF_muon)
+        //   sig 1 (TChiWZ) has pair at bin_idx=2
+        let v1_bh = decode_bin_hists_gz_test(&vars[1]["bin_hists_gz"]);
+        assert_eq!(v1_bh.n_bins, 3);
+        assert_eq!(v1_bh.n_signals, 2);
+        let v1_b2 = &v1_bh.bkg_records[v1_bh.bkg_offsets[2] as usize..v1_bh.bkg_offsets[3] as usize];
+        assert!(v1_b2.iter().any(|&(e, pc, fh, v)| e == 1 && pc == 2 && fh == 1 && (v - 1.5).abs() < 1e-2));
+        assert!(v1_b2.iter().any(|&(e, pc, fh, v)| e == 1 && pc == (0x80 | 2) && fh == 2 && (v - 2.5).abs() < 1e-2));
+        assert_eq!(v1_bh.sig_offsets, vec![0, 0, 1]);
+        assert_eq!(v1_bh.sig_pair_bins, vec![2]);
+
+        // Variant 2 has null bin_hists_gz (optional per variant)
+        assert!(vars[2]["bin_hists_gz"].is_null());
+
+        // Merged limits curves: 3 curves matching variant ids, labels, colors; active_id = "current"
+        let lim = &payload["limits"];
+        assert_eq!(lim["active_id"], "current");
+        let lcurves = lim["curves"].as_array().unwrap();
+        assert_eq!(lcurves.len(), 3);
+        assert_eq!(lcurves[0]["id"], "current");
+        assert_eq!(lcurves[0]["label"], "Current (Ref V0)");
+        assert_eq!(lcurves[0]["color"], "#1F2937");
+        assert_eq!(lcurves[1]["id"], "wp80");
+        assert_eq!(lcurves[1]["label"], "Best WP80");
+        assert_eq!(lcurves[1]["color"], "#0072B2");
+        assert_eq!(lcurves[2]["id"], "wp90");
+        assert_eq!(lcurves[2]["label"], "Best WP90");
+        assert_eq!(lcurves[2]["color"], "#D55E00");
+        // Strictly monotonic exclusion count (lower scale -> more excluded points)
+        let n0 = lcurves[0]["models"]["TSlepSlep"]["n_excluded"].as_u64().unwrap();
+        let n1 = lcurves[1]["models"]["TSlepSlep"]["n_excluded"].as_u64().unwrap();
+        let n2 = lcurves[2]["models"]["TSlepSlep"]["n_excluded"].as_u64().unwrap();
+        assert!(n0 < n1 && n1 < n2);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn stitch_rendered_html_roundtrip_aligns_indices_and_merges_limits() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hep_fig_test_stitch_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let b0 = "2L0SJ_Gold_OS_ee_PTISR250to350_RISR0p95to1_Mperp0to7";
+        let b1 = "2L0SJ_Gold_OS_ee_PTISR350toinf_RISR0p95to1_Mperp0to7";
+
+        // Build two single-ID rendered HTML pages (including tricky `</script>` & `<!--` in title
+        // to verify exact HTML script-escape / unescape round-trip!)
+        let j_a = json!({
+            "title": "ID A </script><!--safe-->",
+            "energy_tev": "13 TeV",
+            "era_lumi": { "2018": 59.83 },
+            "eras": {
+                "2018": {
+                    b0: { "top__prompt": [20, 5.0, 0.5], "TSlepSlep:SMS_25000_24500": [8, 2.0, 0.2] }
+                }
+            },
+            "bin_hists": {
+                "variables": [{ "key": "eta", "label": "\u{03B7}", "edges": [-2.5, 0.0, 2.5] }],
+                "bkg": { "2018": { b0: { "top__prompt": { "eta": [4.0, 6.0] } } } },
+                "signals": { "TSlepSlep:SMS_25000_24500": { b0: { "eta": [1.0, 3.0] } } }
+            },
+            "limits": {
+                "candidate": { "label": "ID A", "models": { "TSlepSlep": Value::Object(make_synthetic_limits_grid(1.1, false)) } },
+                "reference": { "label": "Old Ref", "models": { "TSlepSlep": Value::Object(make_synthetic_limits_grid(1.3, false)) } }
+            }
+        });
+        let j_b = json!({
+            "title": "ID B — Bin Yield Explorer",
+            "energy_tev": "13 TeV",
+            "era_lumi": { "2018": 59.83 },
+            "eras": {
+                "2018": {
+                    b1: { "boson__LF_electron": [10, 3.0, 0.4], "TChiWW:SMS_17500_15500": [6, 1.5, 0.2] }
+                }
+            },
+            "limits": {
+                "candidate": { "label": "ID B", "models": { "TSlepSlep": Value::Object(make_synthetic_limits_grid(0.9, false)) } }
+            }
+        });
+
+        let ds_a = Yields3dDataset::parse_json_str(&serde_json::to_string(&j_a).unwrap(), &LoadOptions::default()).unwrap();
+        let ds_b = Yields3dDataset::parse_json_str(&serde_json::to_string(&j_b).unwrap(), &LoadOptions::default()).unwrap();
+
+        let html_a_path = tmp_dir.join("id_a.html");
+        let html_b_path = tmp_dir.join("id_b.html");
+        std::fs::write(&html_a_path, ds_a.render_html(&PayloadOptions::default(), false).unwrap()).unwrap();
+        std::fs::write(&html_b_path, ds_b.render_html(&PayloadOptions::default(), false).unwrap()).unwrap();
+
+        // Stitch with explicit label on first page and auto-title label on second page!
+        let stitched_ds = Yields3dDataset::load_stitched_html(
+            &[
+                (Some("Current".into()), html_a_path),
+                (None, html_b_path),
+            ],
+            &LoadOptions::default(),
+        )
+        .unwrap();
+
+        let stitched_html = stitched_ds.render_html(&PayloadOptions::default(), false).unwrap();
+        assert!(stitched_html.starts_with("<!DOCTYPE html>"));
+
+        // Re-extract the stitched HTML payload to prove end-to-end validity!
+        let payload = extract_html_payload_json(&stitched_html).unwrap();
+        assert_eq!(payload["capabilities"]["has_variants"], true);
+        assert_eq!(payload["capabilities"]["has_limits"], true);
+        assert_eq!(payload["capabilities"]["has_bin_hists"], true);
+        assert!(payload["bkg_eras"].is_null());
+        assert!(payload["signal_blob_gz"].is_null());
+        assert!(payload["bin_hists_gz"].is_null());
+        assert_eq!(payload["default_variant"], "current");
+
+        // Verify union of bins [b0, b1], procs [top, boson], fakes [prompt, LF_electron], signals [TSlepSlep, TChiWW]
+        assert_eq!(payload["bins"].as_array().unwrap().len(), 2);
+        assert_eq!(payload["processes"].as_array().unwrap().len(), 2);
+        assert_eq!(payload["fakes"].as_array().unwrap().len(), 2);
+        assert_eq!(payload["signals"].as_array().unwrap().len(), 2);
+
+        let vars = payload["variants"].as_array().unwrap();
+        assert_eq!(vars.len(), 2);
+        assert_eq!(vars[0]["id"], "current");
+        assert_eq!(vars[0]["label"], "Current");
+        assert_eq!(vars[0]["title"], "ID A </script><!--safe-->");
+        assert_eq!(vars[0]["color"], "#1F2937");
+        assert_eq!(vars[1]["label"], "ID B — Bin Yield Explorer");
+        assert_eq!(vars[1]["color"], "#0072B2");
+
+        // Variant 0 bin_hists preserved and aligned to union (n_bins=2, n_signals=2)
+        let v0_bh = decode_bin_hists_gz_test(&vars[0]["bin_hists_gz"]);
+        assert_eq!(v0_bh.n_bins, 2);
+        assert_eq!(v0_bh.n_signals, 2);
+        let v0_b0 = &v0_bh.bkg_records[v0_bh.bkg_offsets[0] as usize..v0_bh.bkg_offsets[1] as usize];
+        assert!(v0_b0.iter().any(|&(e, pc, fh, v)| e == 0 && pc == 0 && fh == 1 && (v - 4.0).abs() < 1e-2));
+        assert!(vars[1]["bin_hists_gz"].is_null());
+
+        // Variant 1 signal TChiWW aligned to canonical sig_idx=1, bin_idx=1
+        let v1_sig = decode_signal_blob_test(&vars[1]["signal_blob_gz"]);
+        assert_eq!(v1_sig.n_signals, 2);
+        assert_eq!(v1_sig.n_eras, 1);
+        let s1 = &v1_sig.records[v1_sig.offsets[1] as usize..v1_sig.offsets[2] as usize];
+        assert_eq!(s1.len(), 1);
+        assert_eq!(s1[0].0, 1);
+        assert!((s1[0].2 - 1.5).abs() < 1e-2);
+
+        // Merged limits contain each stitched page's ACTIVE curve only (not ID A's old reference)
+        let lcurves = payload["limits"]["curves"].as_array().unwrap();
+        assert_eq!(lcurves.len(), 2);
+        assert_eq!(payload["limits"]["active_id"], "current");
+        assert_eq!(lcurves[0]["id"], "current");
+        assert_eq!(lcurves[0]["color"], "#1F2937");
+        assert_eq!(lcurves[1]["color"], "#0072B2");
+        assert!(
+            lcurves[1]["models"]["TSlepSlep"]["n_excluded"].as_u64().unwrap()
+                > lcurves[0]["models"]["TSlepSlep"]["n_excluded"].as_u64().unwrap()
+        );
+        assert!(!lcurves[0]["models"]["TSlepSlep"]["contours"].as_array().unwrap().is_empty());
+        assert!(!lcurves[1]["models"]["TSlepSlep"]["contours"].as_array().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

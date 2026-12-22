@@ -899,6 +899,172 @@
       };
     });
 
+    /* Normalize optional 95% CL exclusion contour limits payload */
+    function normalizeLimits(rawLimits) {
+      if (!rawLimits || typeof rawLimits !== "object" || !Array.isArray(rawLimits.curves) || rawLimits.curves.length === 0) {
+        return null;
+      }
+      var curvesOut = [];
+      var seenModels = {};
+      var modelOrder = [];
+      var curveIdSet = {};
+      for (var ci = 0; ci < rawLimits.curves.length; ci++) {
+        var cRaw = rawLimits.curves[ci];
+        if (!cRaw || typeof cRaw !== "object") continue;
+        var cid = String(cRaw.id || ("curve_" + ci));
+        var clbl = cleanLatexText(String(cRaw.label || cid));
+        var ccol = String(cRaw.color || FALLBACK_COLORS[ci % FALLBACK_COLORS.length]);
+        var modelsOut = {};
+        var rawModels = cRaw.models && typeof cRaw.models === "object" ? cRaw.models : {};
+        for (var mk in rawModels) {
+          if (!Object.prototype.hasOwnProperty.call(rawModels, mk)) continue;
+          var mRaw = rawModels[mk];
+          if (!mRaw || typeof mRaw !== "object") continue;
+          var ptsRaw = Array.isArray(mRaw.points) ? mRaw.points : [];
+          var pts = [];
+          var byKey = {};
+          var byCoord = {};
+          var minM = Infinity, maxM = -Infinity, minDm = Infinity, maxDm = -Infinity;
+          var calcExcl = 0;
+          for (var pi = 0; pi < ptsRaw.length; pi++) {
+            var pr = ptsRaw[pi];
+            if (!pr || typeof pr !== "object") continue;
+            var pm = Number(pr.m);
+            var pdm = Number(pr.dm);
+            var prVal = Number(pr.r);
+            if (!isFinite(pm) || !isFinite(pdm) || !isFinite(prVal) || prVal <= 0) continue;
+            var pk = pr.k ? String(pr.k) : "";
+            var ptObj = { m: pm, dm: pdm, r: prVal, k: pk };
+            pts.push(ptObj);
+            if (pk) byKey[pk] = ptObj;
+            byCoord[Math.round(pm * 10) + "|" + Math.round(pdm * 10)] = ptObj;
+            if (pm < minM) minM = pm;
+            if (pm > maxM) maxM = pm;
+            if (pdm < minDm) minDm = pdm;
+            if (pdm > maxDm) maxDm = pdm;
+            if (prVal < 1.0) calcExcl++;
+          }
+          var contRaw = Array.isArray(mRaw.contours) ? mRaw.contours : [];
+          var conts = [];
+          for (var cti = 0; cti < contRaw.length; cti++) {
+            var poly = contRaw[cti];
+            if (!Array.isArray(poly) || poly.length < 2) continue;
+            var cleanPoly = [];
+            for (var pti = 0; pti < poly.length; pti++) {
+              var pair = poly[pti];
+              if (Array.isArray(pair) && pair.length >= 2) {
+                var cx = Number(pair[0]);
+                var cy = Number(pair[1]);
+                if (isFinite(cx) && isFinite(cy)) cleanPoly.push([cx, cy]);
+              }
+            }
+            if (cleanPoly.length >= 2) conts.push(cleanPoly);
+          }
+          if (pts.length === 0 && conts.length === 0) continue;
+          var xr = (Array.isArray(mRaw.x_range) && mRaw.x_range.length >= 2 &&
+            isFinite(Number(mRaw.x_range[0])) && isFinite(Number(mRaw.x_range[1])) &&
+            Number(mRaw.x_range[1]) > Number(mRaw.x_range[0]))
+            ? [Number(mRaw.x_range[0]), Number(mRaw.x_range[1])]
+            : (isFinite(minM) ? [minM - Math.max(10, (maxM - minM) * 0.06), maxM + Math.max(10, (maxM - minM) * 0.06)] : [100, 350]);
+          var yr = (Array.isArray(mRaw.y_range) && mRaw.y_range.length >= 2 &&
+            isFinite(Number(mRaw.y_range[0])) && isFinite(Number(mRaw.y_range[1])) &&
+            Number(mRaw.y_range[1]) > Number(mRaw.y_range[0]))
+            ? [Number(mRaw.y_range[0]), Number(mRaw.y_range[1])]
+            : (isFinite(minDm) ? [Math.max(0, minDm - Math.max(2, (maxDm - minDm) * 0.08)), maxDm + Math.max(5, (maxDm - minDm) * 0.12)] : [0, 60]);
+          var nExcl = (typeof mRaw.n_excluded === "number" && isFinite(mRaw.n_excluded))
+            ? Math.max(0, Math.round(mRaw.n_excluded))
+            : calcExcl;
+          modelsOut[mk] = {
+            x_label: cleanLatexText(String(mRaw.x_label || "m_parent [GeV]")),
+            y_label: cleanLatexText(String(mRaw.y_label || "\u0394m [GeV]")),
+            x_range: xr,
+            y_range: yr,
+            n_excluded: nExcl,
+            points: pts,
+            contours: conts,
+            byKey: byKey,
+            byCoord: byCoord
+          };
+          if (!seenModels[mk]) {
+            seenModels[mk] = true;
+            modelOrder.push(mk);
+          }
+        }
+        curveIdSet[cid] = true;
+        curvesOut.push({
+          id: cid,
+          label: clbl,
+          color: ccol,
+          models: modelsOut
+        });
+      }
+      if (curvesOut.length === 0) return null;
+      var activeId = (rawLimits.active_id && curveIdSet[String(rawLimits.active_id)])
+        ? String(rawLimits.active_id)
+        : curvesOut[0].id;
+      return {
+        active_id: activeId,
+        curves: curvesOut,
+        modelOrder: modelOrder
+      };
+    }
+
+    var limits = normalizeLimits(payload.limits);
+
+    /* Normalize optional Multi-ID Comparison variants (when present, top-level blobs may be null) */
+    var rawVariants = Array.isArray(payload.variants) && payload.variants.length > 0 ? payload.variants : null;
+    var variants = [];
+    var defaultVariantId = "";
+    var activeVariantInit = null;
+    var anyVariantHasBkgEras = false;
+    var anyBinHistsGz = null;
+    var topBinHistsGz = (payload.bin_hists_gz && typeof payload.bin_hists_gz === "object" &&
+      Array.isArray(payload.bin_hists_gz.variables) && payload.bin_hists_gz.variables.length > 0)
+      ? payload.bin_hists_gz
+      : null;
+
+    if (rawVariants) {
+      var seenVarId = {};
+      for (var vi0 = 0; vi0 < rawVariants.length; vi0++) {
+        var vr = rawVariants[vi0];
+        if (!vr || typeof vr !== "object") continue;
+        var vid = String(vr.id || ("variant_" + vi0));
+        if (seenVarId[vid]) vid = vid + "_" + vi0;
+        seenVarId[vid] = true;
+        var vBkgEras = Array.isArray(vr.bkg_eras) && vr.bkg_eras.length > 0 ? vr.bkg_eras : null;
+        if (vBkgEras) anyVariantHasBkgEras = true;
+        var vSigBlob = (vr.signal_blob_gz && typeof vr.signal_blob_gz === "object" && vr.signal_blob_gz.data_b64)
+          ? vr.signal_blob_gz
+          : null;
+        var vSigSparse = Array.isArray(vr.signal_sparse) ? vr.signal_sparse : null;
+        var vBinHists = (vr.bin_hists_gz && typeof vr.bin_hists_gz === "object" &&
+          Array.isArray(vr.bin_hists_gz.variables) && vr.bin_hists_gz.variables.length > 0)
+          ? vr.bin_hists_gz
+          : null;
+        if (vBinHists && !anyBinHistsGz) anyBinHistsGz = vBinHists;
+        variants.push({
+          idx: variants.length,
+          id: vid,
+          label: cleanLatexText(String(vr.label || vid)),
+          title: cleanLatexText(String(vr.title || vr.label || vid)),
+          color: String(vr.color || FALLBACK_COLORS[variants.length % FALLBACK_COLORS.length]),
+          bkgEras: vBkgEras,
+          signalBlobGz: vSigBlob,
+          signalSparse: vSigSparse,
+          binHistsGz: vBinHists
+        });
+      }
+      if (variants.length > 0) {
+        var reqVarId = payload.default_variant ? String(payload.default_variant) : "";
+        for (var vi1 = 0; vi1 < variants.length; vi1++) {
+          if (variants[vi1].id === reqVarId) { activeVariantInit = variants[vi1]; break; }
+        }
+        if (!activeVariantInit) activeVariantInit = variants[0];
+        defaultVariantId = activeVariantInit.id;
+      }
+    }
+    if (!anyBinHistsGz) anyBinHistsGz = topBinHistsGz;
+
     /* Normalize eras list ([{ key, lumi }] or plain strings) */
     var rawEras = Array.isArray(payload.eras) ? payload.eras : [];
     var eras = rawEras.map(function (e, idx) {
@@ -914,7 +1080,8 @@
       return { idx: idx, key: key, label: lbl, lumi: lumiVal };
     });
 
-    var bkgEras = Array.isArray(payload.bkg_eras) && payload.bkg_eras.length > 0 ? payload.bkg_eras : null;
+    var topBkgEras = Array.isArray(payload.bkg_eras) && payload.bkg_eras.length > 0 ? payload.bkg_eras : null;
+    var bkgEras = activeVariantInit ? (activeVariantInit.bkgEras || topBkgEras) : topBkgEras;
     if (eras.length === 0 && bkgEras && bkgEras.length > 0) {
       eras = bkgEras.map(function (eb, idx) {
         var k = String((eb && eb.era) || ("Era" + idx));
@@ -946,10 +1113,13 @@
         })
       : [];
 
-    var signalSparse = Array.isArray(payload.signal_sparse) ? payload.signal_sparse : null;
-    var signalBlobGz = (payload.signal_blob_gz && typeof payload.signal_blob_gz === "object" && payload.signal_blob_gz.data_b64)
+    var topSignalSparse = Array.isArray(payload.signal_sparse) ? payload.signal_sparse : null;
+    var topSignalBlobGz = (payload.signal_blob_gz && typeof payload.signal_blob_gz === "object" && payload.signal_blob_gz.data_b64)
       ? payload.signal_blob_gz
       : null;
+    var signalSparse = activeVariantInit ? (activeVariantInit.signalSparse || topSignalSparse) : topSignalSparse;
+    var signalBlobGz = activeVariantInit ? (activeVariantInit.signalBlobGz || topSignalBlobGz) : topSignalBlobGz;
+    var binHistsGz = activeVariantInit ? (activeVariantInit.binHistsGz || topBinHistsGz) : topBinHistsGz;
 
     var title = (o.title && o.title !== "hep-fig yields3d")
       ? o.title
@@ -974,10 +1144,10 @@
       : bins.some(function (b) { return b.is_sideband; });
     var capHasRaw = rawCap && typeof rawCap.has_raw === "boolean"
       ? rawCap.has_raw
-      : (Boolean(bkgEras) || bins.some(function (b) { return b.legacy_total_raw > 0; }));
+      : (Boolean(bkgEras) || anyVariantHasBkgEras || bins.some(function (b) { return b.legacy_total_raw > 0; }));
     var capHasErr = rawCap && typeof rawCap.has_err === "boolean"
       ? rawCap.has_err
-      : (Boolean(bkgEras) || bins.some(function (b) { return b.legacy_bkg_err > 0; }));
+      : (Boolean(bkgEras) || anyVariantHasBkgEras || bins.some(function (b) { return b.legacy_bkg_err > 0; }));
     var capHasEffective = rawCap && typeof rawCap.has_effective === "boolean"
       ? rawCap.has_effective
       : capHasErr;
@@ -995,6 +1165,8 @@
       has_fakes: capHasFakes && fakes.length > 0,
       has_sidebands: capHasSidebands,
       has_multi_eras: capHasMultiEras && eras.length >= 2,
+      has_limits: Boolean(limits),
+      has_variants: variants.length > 1,
       sideband_label: sidebandLabel,
       sideband_short: sidebandShort
     };
@@ -1118,10 +1290,12 @@
       signals: signals,
       signalSparse: signalSparse,
       signalBlobGz: signalBlobGz,
-      binHistsGz: (payload.bin_hists_gz && typeof payload.bin_hists_gz === "object" &&
-        Array.isArray(payload.bin_hists_gz.variables) && payload.bin_hists_gz.variables.length > 0)
-        ? payload.bin_hists_gz
-        : null,
+      binHistsGz: binHistsGz,
+      anyBinHistsGz: anyBinHistsGz,
+      limits: limits,
+      variants: variants,
+      default_variant: defaultVariantId,
+      hasVariants: variants.length > 1,
       bins: bins
     };
   }
@@ -2284,8 +2458,8 @@
 
     var padL = 54;
     var padR = 54;
-    var padT = 28;
-    var padB = 48;
+    var padT = 26;
+    var padB = (!forExport && W < 500) ? 58 : 52;
     var availW = Math.max(120, W - padL - padR);
     var availH = Math.max(120, H - padT - padB);
 
@@ -2513,7 +2687,7 @@
     ctx.restore();
 
     /* 6. Front-Edge X & Y Axis Ticks & Labels */
-    drawFloorAxisLabels(ctx, W, H, projX, projY, hx, hy, frontX, frontY, xAxis, yAxis, grid, theme, scale);
+    drawFloorAxisLabels(ctx, W, H, projX, projY, hx, hy, frontX, frontY, xAxis, yAxis, grid, theme, scale, forExport);
 
     /* 7. Exact Back-to-Front Painter's Traversal */
     var ixStart = dirX >= 0 ? 0 : grid.nx - 1;
@@ -2808,7 +2982,7 @@
     return hitItems;
   }
 
-  function drawFloorAxisLabels(ctx, W, H, projX, projY, hx, hy, frontX, frontY, xAxis, yAxis, grid, theme, scale) {
+  function drawFloorAxisLabels(ctx, W, H, projX, projY, hx, hy, frontX, frontY, xAxis, yAxis, grid, theme, scale, forExport) {
     ctx.save();
     ctx.font = "500 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
 
@@ -2911,21 +3085,27 @@
         ctx.fillText(lbl, px + nx1 * 8, py + ny1 * 8);
       }
 
-      /* Axis Title aligned cleanly parallel to the floor edge with exact tick clearance */
+      /* Axis Title aligned cleanly parallel to the floor edge with exact tick & bottom-footnote clearance */
       if (title) {
         var ang = Math.atan2(sy1 - sy0, sx1 - sx0);
         if (ang > Math.PI * 0.5) ang -= Math.PI;
         else if (ang < -Math.PI * 0.5) ang += Math.PI;
-        var horizProj = Math.abs(nx1) > 0.25 ? maxLblW * Math.abs(nx1) * 0.90 : 0;
-        var vertProj = 12 * Math.abs(ny1);
-        var titleDist = clamp(10 + horizProj + vertProj + 11, 30, 62);
-        var tx = clamp(midX + nx1 * titleDist, 12, W - 12);
-        var ty = clamp(midY + ny1 * titleDist, 38, H - 25);
         ctx.save();
+        ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+        var titleW = ctx.measureText(title).width;
+        var halfTitleW = Math.abs(Math.cos(ang)) * (titleW * 0.5) + 6;
+        var halfTitleH = Math.abs(Math.sin(ang)) * (titleW * 0.5) + 6;
+        var horizProj = Math.abs(nx1) > 0.25 ? maxLblW * Math.abs(nx1) * 0.88 : 0;
+        var vertProj = 12 * Math.abs(ny1);
+        var maxDist = W < 480 ? 48 : 60;
+        var titleDist = clamp(10 + horizProj + vertProj + 10, 26, maxDist);
+        var minTy = 36 + halfTitleH;
+        var maxTy = Math.max(minTy, H - (forExport ? 10 : 23) - halfTitleH);
+        var tx = clamp(midX + nx1 * titleDist, 8 + halfTitleW, Math.max(8 + halfTitleW, W - 8 - halfTitleW));
+        var ty = clamp(midY + ny1 * titleDist, minTy, maxTy);
         ctx.translate(tx, ty);
         ctx.rotate(ang);
         ctx.fillStyle = theme.axisTitle;
-        ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(title, 0, 0);
@@ -3869,7 +4049,11 @@
       ctx.textBaseline = "middle";
       var emptyMsg = isLoading
         ? "Loading distributions\u2026"
-        : (!cell ? "Hover or click any bin to inspect distributions" : "No entries in active slice / eras");
+        : (!cell
+          ? "Hover or click any bin to inspect distributions"
+          : (state.noHistsForVariant
+            ? ("No 1D distributions for " + state.noHistsForVariant)
+            : "No entries in active slice / eras"));
       ctx.fillText(emptyMsg, plotL + plotW * 0.5, plotT + plotH * 0.5);
     }
 
@@ -4148,6 +4332,858 @@
     ctx.restore();
   }
 
+  /* ── 95% CL Exclusion Contour Plane Renderer (Live Minimap + 2x Export) ─── */
+  function contourCurveColor(hexColor, isDark) {
+    var rgb = parseHex(hexColor, [31, 41, 55]);
+    if (isDark) {
+      var lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+      if (lum < 96) rgb = mixRgb(rgb, [226, 232, 240], 0.72);
+      else if (lum < 136) rgb = mixRgb(rgb, [241, 245, 249], 0.34);
+    }
+    return rgbCss(rgb);
+  }
+
+  function fmtRVal(r) {
+    if (r === null || r === undefined || !isFinite(r) || r <= 0) return "\u2014";
+    if (r < 0.01) return "<0.01";
+    if (r < 10) return r.toFixed(2);
+    if (r < 100) return r.toFixed(1);
+    return Math.round(r).toString();
+  }
+
+  function niceLinearTicks(minV, maxV, plotPx, minStepPx) {
+    var span = maxV - minV;
+    if (!(span > 0)) return { majors: [minV], minors: [] };
+    var target = Math.max(3, Math.min(8, Math.floor(plotPx / (minStepPx || 56))));
+    var raw = span / target;
+    var exp = Math.floor(Math.log10(raw));
+    var mag = Math.pow(10, exp);
+    var r = raw / mag;
+    var step = (r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 ? 2.5 : r <= 5 ? 5 : 10) * mag;
+    var eps = step * 1e-5;
+    var startK = Math.ceil((minV - eps) / step);
+    var endK = Math.floor((maxV + eps) / step);
+    var majors = [];
+    for (var k = startK; k <= endK; k++) {
+      var v = Number((k * step).toPrecision(10));
+      if (v >= minV - eps && v <= maxV + eps) majors.push(v);
+    }
+    var minorStep = step / 4;
+    var mStart = Math.ceil((minV - eps) / minorStep);
+    var mEnd = Math.floor((maxV + eps) / minorStep);
+    var minors = [];
+    for (var m = mStart; m <= mEnd; m++) {
+      var mv = Number((m * minorStep).toPrecision(10));
+      if (mv <= minV + eps || mv >= maxV - eps) continue;
+      if (Math.abs(mv / step - Math.round(mv / step)) < 1e-4) continue;
+      minors.push(mv);
+    }
+    return { majors: majors, minors: minors };
+  }
+
+  function lookupLimitPoint(mData, sigKey, mParent, deltaM) {
+    if (!mData) return null;
+    if (sigKey && mData.byKey && Object.prototype.hasOwnProperty.call(mData.byKey, sigKey)) {
+      return mData.byKey[sigKey];
+    }
+    if (mParent !== null && mParent !== undefined && deltaM !== null && deltaM !== undefined &&
+      isFinite(mParent) && isFinite(deltaM)) {
+      var ck = Math.round(mParent * 10) + "|" + Math.round(deltaM * 10);
+      if (mData.byCoord && Object.prototype.hasOwnProperty.call(mData.byCoord, ck)) {
+        return mData.byCoord[ck];
+      }
+      var pts = mData.points || [];
+      for (var i = 0; i < pts.length; i++) {
+        if (Math.abs(pts[i].m - mParent) < 0.06 && Math.abs(pts[i].dm - deltaM) < 0.06) {
+          return pts[i];
+        }
+      }
+    }
+    return null;
+  }
+
+  function resolveModelLimits(limits, modelName, activeLimitsId) {
+    if (!limits || !Array.isArray(limits.curves) || limits.curves.length === 0 || !modelName) {
+      return null;
+    }
+    var curvesForModel = [];
+    var activeEntry = null;
+    var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (var i = 0; i < limits.curves.length; i++) {
+      var c = limits.curves[i];
+      var md = c.models && Object.prototype.hasOwnProperty.call(c.models, modelName) ? c.models[modelName] : null;
+      if (!md) continue;
+      var isAct = c.id === activeLimitsId;
+      var entry = { curve: c, mData: md, isActive: isAct };
+      curvesForModel.push(entry);
+      if (isAct) activeEntry = entry;
+      if (md.x_range && md.x_range.length >= 2) {
+        if (md.x_range[0] < x0) x0 = md.x_range[0];
+        if (md.x_range[1] > x1) x1 = md.x_range[1];
+      }
+      if (md.y_range && md.y_range.length >= 2) {
+        if (md.y_range[0] < y0) y0 = md.y_range[0];
+        if (md.y_range[1] > y1) y1 = md.y_range[1];
+      }
+    }
+    if (curvesForModel.length === 0) return null;
+    if (!activeEntry) {
+      for (var j = 0; j < curvesForModel.length; j++) {
+        if (curvesForModel[j].curve.id === limits.active_id) {
+          activeEntry = curvesForModel[j];
+          activeEntry.isActive = true;
+          break;
+        }
+      }
+      if (!activeEntry) {
+        activeEntry = curvesForModel[0];
+        activeEntry.isActive = true;
+      }
+    }
+    var baseX = (activeEntry.mData.x_range && activeEntry.mData.x_range.length >= 2)
+      ? [activeEntry.mData.x_range[0], activeEntry.mData.x_range[1]]
+      : [isFinite(x0) ? x0 : 100, isFinite(x1) ? x1 : 350];
+    var baseY = (activeEntry.mData.y_range && activeEntry.mData.y_range.length >= 2)
+      ? [activeEntry.mData.y_range[0], activeEntry.mData.y_range[1]]
+      : [isFinite(y0) ? y0 : 0, isFinite(y1) ? y1 : 60];
+    return {
+      curvesForModel: curvesForModel,
+      activeEntry: activeEntry,
+      baseXRange: baseX,
+      baseYRange: baseY,
+      xLabel: activeEntry.mData.x_label || "m_parent [GeV]",
+      yLabel: activeEntry.mData.y_label || "\u0394m [GeV]"
+    };
+  }
+
+  function boxesOverlap(a, b) {
+    return !(a.x1 <= b.x0 || a.x0 >= b.x1 || a.y1 <= b.y0 || a.y0 >= b.y1);
+  }
+
+  /* Render centered axis text with clean lowered subscripts for tokens like m_parent [GeV] */
+  function drawTextWithSubscriptsCentered(ctx, text, cx, baselineY, weight, fontSize, fontFamily) {
+    var s = String(text || "");
+    var re = /([A-Za-z\u0391-\u03c9])_(?:\{([^}]+)\}|([A-Za-z0-9]+))/g;
+    var parts = [];
+    var last = 0;
+    var m;
+    while ((m = re.exec(s)) !== null) {
+      if (m.index > last) parts.push({ txt: s.slice(last, m.index), sub: false });
+      parts.push({ txt: m[1], sub: false });
+      parts.push({ txt: m[2] || m[3], sub: true });
+      last = m.index + m[0].length;
+    }
+    if (last < s.length) parts.push({ txt: s.slice(last), sub: false });
+    if (parts.length === 0) return;
+
+    var baseFont = weight + " " + fontSize + "px " + fontFamily;
+    var subSize = Math.max(7.2, Number((fontSize * 0.76).toFixed(2)));
+    var subFont = weight + " " + subSize + "px " + fontFamily;
+    var subDrop = fontSize * 0.25;
+
+    var totalW = 0;
+    var widths = new Array(parts.length);
+    for (var i = 0; i < parts.length; i++) {
+      ctx.font = parts[i].sub ? subFont : baseFont;
+      var w = ctx.measureText(parts[i].txt).width;
+      widths[i] = w;
+      totalW += w;
+    }
+    var curX = cx - totalW * 0.5;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    for (var j = 0; j < parts.length; j++) {
+      ctx.font = parts[j].sub ? subFont : baseFont;
+      ctx.fillText(parts[j].txt, curX, parts[j].sub ? (baselineY + subDrop) : baselineY);
+      curX += widths[j];
+    }
+  }
+
+  function renderContourCanvas(ctx, W, H, limits, modelName, activeLimitsId, viewBounds, activeSig, hoverPt, data, state, theme, forExport) {
+    var isDark = theme.isDark;
+    var outerBg = isDark ? "#141e30" : "#ffffff";
+    var plotBg = isDark ? "#0f172a" : "#ffffff";
+    var frameCol = isDark ? "#cbd5e1" : "#111111";
+    var textCol = isDark ? "#f1f5f9" : "#111111";
+    var mutedCol = isDark ? "#94a3b8" : "#475569";
+    var gridCol = isDark ? "rgba(148, 163, 184, 0.16)" : "rgba(0, 0, 0, 0.13)";
+    var boxBg = isDark ? "rgba(15, 23, 42, 0.93)" : "rgba(255, 255, 255, 0.94)";
+    var boxBorder = isDark ? "#3b5175" : "#bbbbbb";
+    var exclCol = isDark ? "#4ade80" : "#15803d";
+    var exclTxtCol = isDark ? "#4ade80" : "#166534";
+    var nonExclDotCol = isDark ? "#94a3b8" : "#64748b";
+    var nonExclTxtCol = isDark ? "#94a3b8" : "#475569";
+    var fontFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = outerBg;
+    ctx.fillRect(0, 0, W, H);
+
+    var padL = forExport ? 64 : 40;
+    var padR = forExport ? 24 : 10;
+    var padT = forExport ? 56 : 10;
+    var padB = forExport ? 54 : 31;
+    var plotL = padL;
+    var plotT = padT;
+    var plotW = Math.max(90, W - padL - padR);
+    var plotH = Math.max(90, H - padT - padB);
+    var plotR = plotL + plotW;
+    var plotB = plotT + plotH;
+
+    var resolved = resolveModelLimits(limits, modelName, activeLimitsId);
+
+    /* Export top CMS header + model/ID subtitle */
+    if (forExport) {
+      ctx.save();
+      var titleY = 12;
+      var activeCurveLbl = resolved ? resolved.activeEntry.curve.label : "";
+      var subTxt = [
+        modelName || "Signal",
+        "95% CL Expected Exclusion",
+        activeCurveLbl ? ("Active: " + activeCurveLbl) : ""
+      ].filter(Boolean).join("  \u00b7  ");
+      ctx.font = "600 12.5px " + fontFamily;
+      ctx.fillStyle = mutedCol;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(subTxt, plotL + plotW * 0.5, titleY);
+
+      var cmsY = plotT - 7;
+      if (data && data.cms_label) {
+        var cmsParts = data.cms_label.trim().split(/\s+/);
+        var firstW = cmsParts[0] || "";
+        var restW = cmsParts.slice(1).join(" ");
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        ctx.fillStyle = textCol;
+        ctx.font = "700 16px " + fontFamily;
+        ctx.fillText(firstW, plotL, cmsY);
+        if (restW) {
+          var fw = ctx.measureText(firstW + " ").width;
+          ctx.font = "italic 500 13px " + fontFamily;
+          ctx.fillStyle = mutedCol;
+          ctx.fillText(restW, plotL + fw, cmsY);
+        }
+      }
+      var lumiStr = (state && state.activeLumiLabel) ? state.activeLumiLabel : (data ? data.lumi_label : "");
+      if (lumiStr) {
+        ctx.textAlign = "right";
+        ctx.textBaseline = "alphabetic";
+        ctx.font = "500 12.5px " + fontFamily;
+        ctx.fillStyle = textCol;
+        ctx.fillText(lumiStr, plotR, cmsY);
+      }
+      ctx.restore();
+    }
+
+    /* Plot interior background */
+    ctx.fillStyle = plotBg;
+    ctx.fillRect(plotL, plotT, plotW, plotH);
+
+    if (!resolved) {
+      ctx.strokeStyle = frameCol;
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(Math.round(plotL) + 0.5, Math.round(plotT) + 0.5, Math.round(plotW), Math.round(plotH));
+      ctx.fillStyle = mutedCol;
+      ctx.font = "500 11.5px " + fontFamily;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("No 95% CL limit data for " + (modelName || "active model"), plotL + plotW * 0.5, plotT + plotH * 0.5);
+      return null;
+    }
+
+    var xMin = (viewBounds && isFinite(viewBounds.xMin)) ? viewBounds.xMin : resolved.baseXRange[0];
+    var xMax = (viewBounds && isFinite(viewBounds.xMax)) ? viewBounds.xMax : resolved.baseXRange[1];
+    var yMin = (viewBounds && isFinite(viewBounds.yMin)) ? viewBounds.yMin : resolved.baseYRange[0];
+    var yMax = (viewBounds && isFinite(viewBounds.yMax)) ? viewBounds.yMax : resolved.baseYRange[1];
+    if (!(xMax > xMin)) { xMin = 100; xMax = 350; }
+    if (!(yMax > yMin)) { yMin = 0; yMax = 60; }
+    var xSpan = xMax - xMin;
+    var ySpan = yMax - yMin;
+
+    function xPx(m) { return plotL + ((m - xMin) / xSpan) * plotW; }
+    function yPx(dm) { return plotB - ((dm - yMin) / ySpan) * plotH; }
+
+    var xTicks = niceLinearTicks(xMin, xMax, plotW, forExport ? 84 : 58);
+    var yTicks = niceLinearTicks(yMin, yMax, plotH, forExport ? 64 : 38);
+
+    var actEntry = resolved.activeEntry;
+    var actCurve = actEntry.curve;
+    var actMData = actEntry.mData;
+    var actPoints = actMData.points || [];
+    var actMp = (activeSig && activeSig.m_parent !== null && isFinite(activeSig.m_parent)) ? activeSig.m_parent : null;
+    var actDm = (activeSig && activeSig.delta_m !== null && isFinite(activeSig.delta_m)) ? activeSig.delta_m : null;
+    var actKey = activeSig ? activeSig.key : "";
+    var activeLimitPt = lookupLimitPoint(actMData, actKey, actMp, actDm);
+
+    /* Build unique union of points across curves for hover/click hit-testing */
+    var seenPt = {};
+    var allPoints = [];
+    for (var pi0 = 0; pi0 < actPoints.length; pi0++) {
+      var pA = actPoints[pi0];
+      var ckA = Math.round(pA.m * 10) + "|" + Math.round(pA.dm * 10);
+      seenPt[ckA] = true;
+      allPoints.push(pA);
+    }
+    for (var ciU = 0; ciU < resolved.curvesForModel.length; ciU++) {
+      var cPts = resolved.curvesForModel[ciU].mData.points || [];
+      for (var piU = 0; piU < cPts.length; piU++) {
+        var pU = cPts[piU];
+        var ckU = Math.round(pU.m * 10) + "|" + Math.round(pU.dm * 10);
+        if (!seenPt[ckU]) {
+          seenPt[ckU] = true;
+          allPoints.push(pU);
+        }
+      }
+    }
+
+    /* Pre-measure Legend Box (top-right corner) so numeric r labels avoid it cleanly */
+    var legFontSz = forExport ? 11.5 : 9.3;
+    var legLineH = forExport ? 17 : 13.5;
+    var legPadX = forExport ? 9 : 6.5;
+    var legPadY = forExport ? 7 : 4.5;
+    var swatchW = forExport ? 22 : 16;
+    var legRows = [];
+    for (var lrI = 0; lrI < resolved.curvesForModel.length; lrI++) {
+      var ce = resolved.curvesForModel[lrI];
+      legRows.push({
+        color: contourCurveColor(ce.curve.color, isDark),
+        isActive: ce.isActive,
+        text: ce.curve.label + " (" + ce.mData.n_excluded + ")",
+        kind: "curve"
+      });
+    }
+    if (forExport && actMp !== null && actDm !== null) {
+      var actRStr = activeLimitPt ? (", r=" + fmtRVal(activeLimitPt.r)) : "";
+      legRows.push({
+        color: rgbCss(signalColorSpec(activeSig ? activeSig.color : "#D94E28", isDark).accent),
+        isActive: true,
+        text: "Selected (" + fmtEdgeNum(actMp) + ", \u0394m=" + fmtEdgeNum(actDm) + actRStr + ")",
+        kind: "marker"
+      });
+    }
+    var maxLegTextW = 0;
+    for (var lmI = 0; lmI < legRows.length; lmI++) {
+      ctx.font = (legRows[lmI].isActive ? "700 " : "500 ") + legFontSz + "px " + fontFamily;
+      var twL = ctx.measureText(legRows[lmI].text).width;
+      if (twL > maxLegTextW) maxLegTextW = twL;
+    }
+    var maxLegBoxW = Math.floor(plotW * (forExport ? 0.46 : 0.62));
+    var legBoxW = Math.min(Math.ceil(legPadX * 2 + swatchW + 6 + maxLegTextW + 2), maxLegBoxW);
+    var legBoxH = Math.round(legPadY * 2 + legRows.length * legLineH);
+    var legX = plotR - (forExport ? 10 : 6) - legBoxW;
+    var legY = plotT + (forExport ? 10 : 6);
+
+    /* Pre-measure Hover Readout Box (bottom-right, flipping to bottom-left if hover point is near bottom-right) */
+    var hovBox = null;
+    if (!forExport && hoverPt) {
+      var hHeadTxt = "m = " + fmtEdgeNum(hoverPt.m) + ", \u0394m = " + fmtEdgeNum(hoverPt.dm) + " GeV";
+      var hRows = [];
+      for (var hcI = 0; hcI < resolved.curvesForModel.length; hcI++) {
+        var hce = resolved.curvesForModel[hcI];
+        var hPtMatch = lookupLimitPoint(hce.mData, hoverPt.k, hoverPt.m, hoverPt.dm);
+        var hrVal = hPtMatch ? hPtMatch.r : null;
+        hRows.push({
+          color: contourCurveColor(hce.curve.color, isDark),
+          isActive: hce.isActive,
+          label: hce.curve.label,
+          rVal: hrVal,
+          rTxt: fmtRVal(hrVal),
+          excl: hrVal !== null && hrVal < 1.0
+        });
+      }
+      var hPadX = 7;
+      var hPadY = 5;
+      var hLineH = 13;
+      ctx.font = "700 9.4px " + fontFamily;
+      var hMaxW = ctx.measureText(hHeadTxt).width;
+      for (var hrI = 0; hrI < hRows.length; hrI++) {
+        ctx.font = (hRows[hrI].isActive ? "700 " : "500 ") + "9.2px " + fontFamily;
+        var rowW = 11 + ctx.measureText(hRows[hrI].label + ": " + hRows[hrI].rTxt).width;
+        if (rowW > hMaxW) hMaxW = rowW;
+      }
+      var hBoxW = Math.min(Math.ceil(hMaxW + hPadX * 2 + 4), Math.floor(plotW * 0.72));
+      var hBoxH = Math.round(hPadY * 2 + (hRows.length + 1) * hLineH);
+      var hPxX = xPx(hoverPt.m);
+      var hPxY = yPx(hoverPt.dm);
+      var putLeft = (hPxX > plotL + plotW * 0.52 && hPxY > plotT + plotH * 0.48);
+      var hBoxX = putLeft ? (plotL + 6) : (plotR - 6 - hBoxW);
+      var hBoxY = plotB - 6 - hBoxH;
+      hovBox = {
+        x: hBoxX, y: hBoxY, w: hBoxW, h: hBoxH,
+        padX: hPadX, padY: hPadY, lineH: hLineH,
+        headTxt: hHeadTxt, rows: hRows
+      };
+    }
+
+    /* Clipped interior rendering */
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plotL, plotT, plotW, plotH);
+    ctx.clip();
+
+    /* 1. Subtle dashed grid */
+    ctx.strokeStyle = gridCol;
+    ctx.lineWidth = 0.8;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    for (var gx = 0; gx < xTicks.majors.length; gx++) {
+      var xv = xTicks.majors[gx];
+      if (xv <= xMin + 1e-6 || xv >= xMax - 1e-6) continue;
+      var xx = Math.round(xPx(xv)) + 0.5;
+      ctx.moveTo(xx, plotT);
+      ctx.lineTo(xx, plotB);
+    }
+    for (var gy = 0; gy < yTicks.majors.length; gy++) {
+      var yv = yTicks.majors[gy];
+      if (yv <= yMin + 1e-6 || yv >= yMax - 1e-6) continue;
+      var yy = Math.round(yPx(yv)) + 0.5;
+      ctx.moveTo(plotL, yy);
+      ctx.lineTo(plotR, yy);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    /* 2. Active curve's grid mass point dots (green r<1 excluded, slate r>=1) */
+    var dotR_excl = forExport ? 3.2 : 2.5;
+    var dotR_non = forExport ? 2.6 : 2.0;
+    for (var pdI = 0; pdI < actPoints.length; pdI++) {
+      var ptD = actPoints[pdI];
+      var dpx = xPx(ptD.m);
+      var dpy = yPx(ptD.dm);
+      if (dpx < plotL - 4 || dpx > plotR + 4 || dpy < plotT - 4 || dpy > plotB + 4) continue;
+      var isExclPt = ptD.r < 1.0;
+      ctx.beginPath();
+      ctx.arc(dpx, dpy, isExclPt ? dotR_excl : dotR_non, 0, Math.PI * 2);
+      ctx.fillStyle = isExclPt ? exclCol : nonExclDotCol;
+      ctx.globalAlpha = isExclPt ? 0.82 : 0.54;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1.0;
+
+    /* 3. Inactive curves' r_exp = 1.0 exclusion contours (dimmed dashed) */
+    function strokePolylines(contours, strokeCol, lw, dash, alpha) {
+      if (!contours || contours.length === 0) return;
+      ctx.save();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = lw;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.globalAlpha = alpha;
+      ctx.setLineDash(dash || []);
+      for (var piC = 0; piC < contours.length; piC++) {
+        var poly = contours[piC];
+        if (!poly || poly.length < 2) continue;
+        ctx.beginPath();
+        ctx.moveTo(xPx(poly[0][0]), yPx(poly[0][1]));
+        for (var kC = 1; kC < poly.length; kC++) {
+          ctx.lineTo(xPx(poly[kC][0]), yPx(poly[kC][1]));
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    for (var ciIn = 0; ciIn < resolved.curvesForModel.length; ciIn++) {
+      var ceIn = resolved.curvesForModel[ciIn];
+      if (ceIn.isActive) continue;
+      strokePolylines(
+        ceIn.mData.contours,
+        contourCurveColor(ceIn.curve.color, isDark),
+        forExport ? 2.0 : 1.5,
+        [5, 4],
+        0.42
+      );
+    }
+
+    /* 4. Active curve's r_exp = 1.0 exclusion contour (crisp halo + bold solid) */
+    var actColCss = contourCurveColor(actCurve.color, isDark);
+    strokePolylines(actMData.contours, plotBg, forExport ? 5.2 : 4.2, [], 0.74);
+    strokePolylines(actMData.contours, actColCss, forExport ? 3.0 : 2.5, [], 1.0);
+
+    /* 5. Live active (m_parent, Δm) thin dashed crosshair lines */
+    var sigAccentCss = rgbCss(signalColorSpec(activeSig ? activeSig.color : "#D94E28", isDark).accent);
+    var actPxX = actMp !== null ? xPx(actMp) : null;
+    var actPxY = actDm !== null ? yPx(actDm) : null;
+    var actInPlot = actPxX !== null && actPxY !== null &&
+      actPxX >= plotL && actPxX <= plotR && actPxY >= plotT && actPxY <= plotB;
+
+    if (actPxX !== null && actPxY !== null) {
+      ctx.save();
+      ctx.strokeStyle = sigAccentCss;
+      ctx.globalAlpha = 0.42;
+      ctx.lineWidth = 1.0;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      if (actPxX >= plotL && actPxX <= plotR) {
+        var cxLine = Math.round(actPxX) + 0.5;
+        ctx.moveTo(cxLine, plotT);
+        ctx.lineTo(cxLine, plotB);
+      }
+      if (actPxY >= plotT && actPxY <= plotB) {
+        var cyLine = Math.round(actPxY) + 0.5;
+        ctx.moveTo(plotL, cyLine);
+        ctx.lineTo(plotR, cyLine);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    /* 6. Greedy screen-space collision-avoidant numeric r_exp grid labels */
+    var occupied = [
+      { x0: legX - 4, y0: legY - 4, x1: legX + legBoxW + 4, y1: legY + legBoxH + 4 }
+    ];
+    if (hovBox) {
+      occupied.push({
+        x0: hovBox.x - 4, y0: hovBox.y - 4,
+        x1: hovBox.x + hovBox.w + 4, y1: hovBox.y + hovBox.h + 4
+      });
+    }
+    if (actInPlot) {
+      var bPad = forExport ? 8 : 6.5;
+      occupied.push({
+        x0: actPxX - bPad, y0: actPxY - bPad,
+        x1: actPxX + bPad, y1: actPxY + bPad
+      });
+    }
+
+    var candidates = [];
+    for (var clI = 0; clI < actPoints.length; clI++) {
+      var cpt = actPoints[clI];
+      var cpx = xPx(cpt.m);
+      var cpy = yPx(cpt.dm);
+      if (cpx < plotL + 3 || cpx > plotR - 3 || cpy < plotT + 3 || cpy > plotB - 3) continue;
+      var isActP = activeLimitPt === cpt || (actMp !== null && actDm !== null &&
+        Math.abs(cpt.m - actMp) < 0.06 && Math.abs(cpt.dm - actDm) < 0.06);
+      var isHovP = Boolean(!forExport && hoverPt &&
+        Math.abs(cpt.m - hoverPt.m) < 0.06 && Math.abs(cpt.dm - hoverPt.dm) < 0.06);
+      var dist1 = Math.abs(cpt.r - 1.0);
+      var tier = isActP ? 0 : (isHovP ? 1 : (dist1 <= 0.65 ? 2 : 3));
+      candidates.push({
+        pt: cpt,
+        px: cpx,
+        py: cpy,
+        isAct: isActP,
+        isHov: isHovP,
+        tier: tier,
+        dist1: dist1
+      });
+    }
+    candidates.sort(function (a, b) {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.dist1 !== b.dist1) return a.dist1 - b.dist1;
+      if (a.pt.m !== b.pt.m) return a.pt.m - b.pt.m;
+      return a.pt.dm - b.pt.dm;
+    });
+
+    var numFontSz = forExport ? 10.2 : 8.8;
+    var padXBox = forExport ? 3.0 : 2.4;
+    var padYBox = forExport ? 2.0 : 1.5;
+
+    for (var ciL = 0; ciL < candidates.length; ciL++) {
+      var cand = candidates[ciL];
+      var txtR = fmtRVal(cand.pt.r);
+      var isExclL = cand.pt.r < 1.0;
+      var isBoldL = cand.isAct || cand.isHov || isExclL;
+      ctx.font = (isBoldL ? "700 " : "500 ") + numFontSz + "px " + fontFamily;
+      var twN = ctx.measureText(txtR).width;
+      var thN = numFontSz + 1.5;
+
+      var offY = (cand.isAct || cand.isHov) ? (forExport ? 11.5 : 9.0) : (forExport ? 6 : 4.5);
+      var tries = [
+        { cx: cand.px, cy: cand.py - offY - thN * 0.5 },
+        { cx: cand.px, cy: cand.py + offY + thN * 0.5 }
+      ];
+      if (cand.isAct || cand.isHov) {
+        tries.push({ cx: cand.px + offY + twN * 0.5, cy: cand.py });
+        tries.push({ cx: cand.px - offY - twN * 0.5, cy: cand.py });
+      }
+
+      var placedPos = null;
+      for (var tI = 0; tI < tries.length; tI++) {
+        var tr = tries[tI];
+        var bx0 = tr.cx - twN * 0.5;
+        var by0 = tr.cy - thN * 0.5;
+        var bx1 = tr.cx + twN * 0.5;
+        var by1 = tr.cy + thN * 0.5;
+        if (bx0 < plotL + 2 || bx1 > plotR - 2 || by0 < plotT + 2 || by1 > plotB - 2) continue;
+        var boxTry = { x0: bx0 - padXBox, y0: by0 - padYBox, x1: bx1 + padXBox, y1: by1 + padYBox };
+        var hit = false;
+        for (var oI = 0; oI < occupied.length; oI++) {
+          if (boxesOverlap(boxTry, occupied[oI])) { hit = true; break; }
+        }
+        if (!hit) {
+          occupied.push(boxTry);
+          placedPos = tr;
+          break;
+        }
+      }
+
+      if (placedPos) {
+        ctx.save();
+        ctx.font = (isBoldL ? "700 " : "500 ") + numFontSz + "px " + fontFamily;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.lineWidth = forExport ? 3.2 : 2.6;
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = plotBg;
+        ctx.strokeText(txtR, placedPos.cx, placedPos.cy);
+        ctx.fillStyle = cand.isAct ? sigAccentCss : (isExclL ? exclTxtCol : nonExclTxtCol);
+        ctx.fillText(txtR, placedPos.cx, placedPos.cy);
+        ctx.restore();
+      }
+    }
+
+    /* 7. Hovered point ring */
+    if (!forExport && hoverPt) {
+      var hpx = xPx(hoverPt.m);
+      var hpy = yPx(hoverPt.dm);
+      if (hpx >= plotL - 6 && hpx <= plotR + 6 && hpy >= plotT - 6 && hpy <= plotB + 6) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(hpx, hpy, 5.2, 0, Math.PI * 2);
+        ctx.strokeStyle = theme.hoverRim;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    /* 8. Glowing active (m_parent, Δm) beacon (or frame edge indicator if panned out of view) */
+    if (actPxX !== null && actPxY !== null) {
+      ctx.save();
+      if (actInPlot) {
+        ctx.beginPath();
+        ctx.arc(actPxX, actPxY, forExport ? 11.5 : 9.0, 0, Math.PI * 2);
+        ctx.fillStyle = sigAccentCss;
+        ctx.globalAlpha = 0.22;
+        ctx.fill();
+
+        ctx.globalAlpha = 1.0;
+        ctx.beginPath();
+        ctx.arc(actPxX, actPxY, forExport ? 6.5 : 5.2, 0, Math.PI * 2);
+        ctx.fillStyle = plotBg;
+        ctx.fill();
+        ctx.strokeStyle = sigAccentCss;
+        ctx.lineWidth = forExport ? 2.4 : 2.0;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(actPxX, actPxY, forExport ? 2.8 : 2.3, 0, Math.PI * 2);
+        ctx.fillStyle = sigAccentCss;
+        ctx.fill();
+      } else {
+        /* Directional edge marker pointing toward active mass point when zoomed elsewhere */
+        var clX = clamp(actPxX, plotL + 7, plotR - 7);
+        var clY = clamp(actPxY, plotT + 7, plotB - 7);
+        var ang = Math.atan2(actPxY - clY, actPxX - clX);
+        ctx.translate(clX, clY);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(5.5, 0);
+        ctx.lineTo(-4, -4);
+        ctx.lineTo(-4, 4);
+        ctx.closePath();
+        ctx.fillStyle = sigAccentCss;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    /* 9. Corner Legend Box (top-right inside plot) */
+    ctx.save();
+    drawRoundedRectPath(ctx, legX, legY, legBoxW, legBoxH, 4);
+    ctx.fillStyle = boxBg;
+    ctx.fill();
+    ctx.strokeStyle = boxBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    var availLegW = Math.max(40, legBoxW - legPadX * 2 - swatchW - 6);
+    for (var lDraw = 0; lDraw < legRows.length; lDraw++) {
+      var lRow = legRows[lDraw];
+      var lry = legY + legPadY + (lDraw + 0.5) * legLineH;
+      ctx.save();
+      ctx.globalAlpha = lRow.isActive ? 1.0 : 0.62;
+      if (lRow.kind === "marker") {
+        var mx0 = legX + legPadX + swatchW * 0.5;
+        ctx.beginPath();
+        ctx.arc(mx0, lry, 4.2, 0, Math.PI * 2);
+        ctx.strokeStyle = lRow.color;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(mx0, lry, 1.8, 0, Math.PI * 2);
+        ctx.fillStyle = lRow.color;
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = lRow.color;
+        ctx.lineWidth = lRow.isActive ? (forExport ? 2.8 : 2.3) : (forExport ? 1.8 : 1.4);
+        ctx.setLineDash(lRow.isActive ? [] : [4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(legX + legPadX, lry);
+        ctx.lineTo(legX + legPadX + swatchW, lry);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.fillStyle = textCol;
+      ctx.font = (lRow.isActive ? "700 " : "500 ") + legFontSz + "px " + fontFamily;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      var lt = lRow.text;
+      if (ctx.measureText(lt).width > availLegW) {
+        while (lt.length > 5 && ctx.measureText(lt + "\u2026").width > availLegW) lt = lt.slice(0, -1);
+        lt += "\u2026";
+      }
+      ctx.fillText(lt, legX + legPadX + swatchW + 6, lry + 0.5);
+      ctx.restore();
+    }
+    ctx.restore();
+
+    /* 10. Floating Hover Readout Box inside canvas corner (0.0px DOM shift!) */
+    if (hovBox) {
+      ctx.save();
+      drawRoundedRectPath(ctx, hovBox.x, hovBox.y, hovBox.w, hovBox.h, 4);
+      ctx.fillStyle = boxBg;
+      ctx.fill();
+      ctx.strokeStyle = boxBorder;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = textCol;
+      ctx.font = "700 9.4px " + fontFamily;
+      ctx.fillText(hovBox.headTxt, hovBox.x + hovBox.padX, hovBox.y + hovBox.padY + hovBox.lineH * 0.5);
+
+      var availHW = Math.max(40, hovBox.w - hovBox.padX * 2 - 11);
+      for (var hdI = 0; hdI < hovBox.rows.length; hdI++) {
+        var hrD = hovBox.rows[hdI];
+        var hry = hovBox.y + hovBox.padY + (hdI + 1.5) * hovBox.lineH;
+        ctx.save();
+        ctx.globalAlpha = hrD.isActive ? 1.0 : 0.78;
+        ctx.beginPath();
+        ctx.arc(hovBox.x + hovBox.padX + 3.5, hry, 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = hrD.color;
+        ctx.fill();
+
+        ctx.font = (hrD.isActive ? "700 " : "500 ") + "9.2px " + fontFamily;
+        var valStr = " " + hrD.rTxt;
+        var valW = ctx.measureText(valStr).width;
+        var lblTxt = hrD.label + ":";
+        var maxLblW = Math.max(24, availHW - valW);
+        if (ctx.measureText(lblTxt).width > maxLblW) {
+          while (lblTxt.length > 4 && ctx.measureText(lblTxt + "\u2026:").width > maxLblW) lblTxt = lblTxt.slice(0, -1);
+          lblTxt += "\u2026:";
+        }
+        var lblW = ctx.measureText(lblTxt).width;
+        ctx.fillStyle = textCol;
+        ctx.fillText(lblTxt, hovBox.x + hovBox.padX + 10, hry + 0.5);
+        ctx.fillStyle = hrD.excl ? exclTxtCol : mutedCol;
+        ctx.fillText(valStr, hovBox.x + hovBox.padX + 10 + lblW, hry + 0.5);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore(); /* End plot interior clip */
+
+    /* 11. Solid 4-sided CMS frame + inward major/minor ticks on all 4 sides */
+    ctx.save();
+    ctx.strokeStyle = frameCol;
+    ctx.lineWidth = forExport ? 1.3 : 1.1;
+    ctx.strokeRect(Math.round(plotL) + 0.5, Math.round(plotT) + 0.5, Math.round(plotW), Math.round(plotH));
+
+    var majLen = forExport ? 6 : 4.5;
+    var minLen = forExport ? 3 : 2.5;
+    ctx.lineWidth = 0.95;
+    ctx.beginPath();
+    for (var tx = 0; tx < xTicks.majors.length; tx++) {
+      var xtx = Math.round(xPx(xTicks.majors[tx])) + 0.5;
+      if (xtx >= plotL - 0.5 && xtx <= plotR + 0.5) {
+        ctx.moveTo(xtx, plotB); ctx.lineTo(xtx, plotB - majLen);
+        ctx.moveTo(xtx, plotT); ctx.lineTo(xtx, plotT + majLen);
+      }
+    }
+    for (var tmx = 0; tmx < xTicks.minors.length; tmx++) {
+      var xmx = Math.round(xPx(xTicks.minors[tmx])) + 0.5;
+      if (xmx > plotL + 1 && xmx < plotR - 1) {
+        ctx.moveTo(xmx, plotB); ctx.lineTo(xmx, plotB - minLen);
+        ctx.moveTo(xmx, plotT); ctx.lineTo(xmx, plotT + minLen);
+      }
+    }
+    for (var ty = 0; ty < yTicks.majors.length; ty++) {
+      var yty = Math.round(yPx(yTicks.majors[ty])) + 0.5;
+      if (yty >= plotT - 0.5 && yty <= plotB + 0.5) {
+        ctx.moveTo(plotL, yty); ctx.lineTo(plotL + majLen, yty);
+        ctx.moveTo(plotR, yty); ctx.lineTo(plotR - majLen, yty);
+      }
+    }
+    for (var tmy = 0; tmy < yTicks.minors.length; tmy++) {
+      var ymy = Math.round(yPx(yTicks.minors[tmy])) + 0.5;
+      if (ymy > plotT + 1 && ymy < plotB - 1) {
+        ctx.moveTo(plotL, ymy); ctx.lineTo(plotL + minLen, ymy);
+        ctx.moveTo(plotR, ymy); ctx.lineTo(plotR - minLen, ymy);
+      }
+    }
+    ctx.stroke();
+
+    /* X-axis tick numbers & centered title */
+    var tickFontSz = forExport ? 11.5 : 9.5;
+    var titleFontSz = forExport ? 13 : 10.2;
+    ctx.fillStyle = textCol;
+    ctx.font = "500 " + tickFontSz + "px " + fontFamily;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (var lbx = 0; lbx < xTicks.majors.length; lbx++) {
+      var lxVal = xTicks.majors[lbx];
+      var lxx = xPx(lxVal);
+      if (lxx >= plotL - 2 && lxx <= plotR + 2) {
+        ctx.fillText(fmtEdgeNum(lxVal), lxx, plotB + (forExport ? 6 : 3.5));
+      }
+    }
+    drawTextWithSubscriptsCentered(ctx, resolved.xLabel, plotL + plotW * 0.5, H - (forExport ? 11 : 5), "600", titleFontSz, fontFamily);
+
+    /* Y-axis tick numbers & rotated title */
+    ctx.font = "500 " + tickFontSz + "px " + fontFamily;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (var lby = 0; lby < yTicks.majors.length; lby++) {
+      var lyVal = yTicks.majors[lby];
+      var lyy = yPx(lyVal);
+      if (lyy >= plotT - 2 && lyy <= plotB + 2) {
+        ctx.fillText(fmtEdgeNum(lyVal), plotL - (forExport ? 7 : 4.5), lyy);
+      }
+    }
+
+    ctx.save();
+    ctx.translate(forExport ? 17 : 11, plotT + plotH * 0.5);
+    ctx.rotate(-Math.PI * 0.5);
+    ctx.font = "600 " + titleFontSz + "px " + fontFamily;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = textCol;
+    ctx.fillText(resolved.yLabel, 0, 0);
+    ctx.restore();
+    ctx.restore();
+
+    return {
+      plotL: plotL,
+      plotT: plotT,
+      plotR: plotR,
+      plotB: plotB,
+      plotW: plotW,
+      plotH: plotH,
+      xMin: xMin,
+      xMax: xMax,
+      yMin: yMin,
+      yMax: yMax,
+      baseXRange: resolved.baseXRange,
+      baseYRange: resolved.baseYRange,
+      activePoints: actPoints,
+      allPoints: allPoints
+    };
+  }
+
   /* ── Viewer Instance Mounting ───────────────────────────────────────────── */
   function mountViewer(root) {
     if (!root || root.getAttribute("data-hf3d-ready") === "1") return;
@@ -4177,6 +5213,8 @@
     var hasSignals = cap.has_signals;
     var hasSidebands = cap.has_sidebands;
     var hasMultiEras = cap.has_multi_eras;
+    var hasLimits = Boolean(data.limits && Array.isArray(data.limits.curves) && data.limits.curves.length > 0);
+    var hasVariants = Boolean(data.hasVariants);
 
     /* Compact reusable typed arrays for instant <0.2ms signal & multi-era switching */
     var nBinsTotal = data.bins.length;
@@ -4190,6 +5228,22 @@
     var sigBlobLoading = Boolean(data.signalBlobGz);
     var decodedBinHists = null;
     var binHistsLoading = Boolean(data.binHistsGz);
+
+    /* Per-variant lazy decode cache for <5ms multi-ID comparison switching */
+    var variantCache = {};
+    var variantById = {};
+    for (var vci = 0; vci < data.variants.length; vci++) {
+      var vItem0 = data.variants[vci];
+      variantById[vItem0.id] = vItem0;
+      variantCache[vItem0.id] = {
+        decodedSigBlob: null,
+        sigPromise: null,
+        sigFailed: false,
+        decodedBinHists: null,
+        histsPromise: null,
+        histsFailed: false
+      };
+    }
 
     function energySuffix() {
       if (data.energy_label) return " (" + data.energy_label + ")";
@@ -4353,6 +5407,13 @@
     var initEnabledEras = data.eras.map(function () { return true; });
     var state = {
       theme: data.default_theme,
+      activeVariantId: data.default_variant || "",
+      noHistsForVariant: (hasVariants && !data.binHistsGz && variantById[data.default_variant]) ? variantById[data.default_variant].label : "",
+      minimapOpen: hasLimits,
+      mmFallbackModel: (hasLimits && data.limits.modelOrder && data.limits.modelOrder.length > 0) ? data.limits.modelOrder[0] : "",
+      mmView: null,
+      mmHoverPt: null,
+      mmGeom: null,
       sliceId: sliceInfo.defaultId,
       includeSidebands: false,
       enabledEras: initEnabledEras,
@@ -4368,6 +5429,7 @@
       rowDim: data.default_row_dim,
       colDim: data.default_col_dim,
       qtyMode: "weighted",
+      showSSqrtB: false,
       minYield: 0,
       optionsOpen: false,
       exportModalOpen: false,
@@ -4570,10 +5632,11 @@
 
     var chkMatchZBot = el("input", { type: "checkbox" });
     var shareLockBot = el("span", { className: "hf3d-lock-ico", text: "\ud83d\udd13" });
+    var shareLabelBot = el("span", { text: "Share Yield Scale" });
     var lblMatchZBot = el("label", {
       className: "hf3d-check hf3d-check-share",
       title: "Lock Signal and Background to the exact same vertical scale"
-    }, [chkMatchZBot, shareLockBot, "Share Yield Scale"]);
+    }, [chkMatchZBot, shareLockBot, shareLabelBot]);
 
     function setLogZ(val) {
       state.logZ = Boolean(val);
@@ -4644,6 +5707,33 @@
       }
     });
 
+    var chkShowSSqrtB = el("input", { type: "checkbox" });
+    var lblShowSSqrtB = el("label", {
+      className: "hf3d-check",
+      title: "Show S / \u221aB metric in the bin metrics bar, Peak jump chip, and display mode switcher"
+    }, [chkShowSSqrtB, "Show S/\u221aB"]);
+    chkShowSSqrtB.checked = state.showSSqrtB;
+    chkShowSSqrtB.addEventListener("change", function () {
+      state.showSSqrtB = Boolean(chkShowSSqrtB.checked);
+      lblShowSSqrtB.classList.toggle("is-checked", state.showSSqrtB);
+      syncSSqrtBVisibility();
+      syncOptionsDot();
+      if (!state.showSSqrtB && state.qtyMode === "ssqrtb") {
+        setQtyMode("sb");
+      } else {
+        renderInspector();
+      }
+    });
+
+    function syncSSqrtBVisibility() {
+      var hide = !state.showSSqrtB;
+      if (qtyBtns["ssqrtb"]) qtyBtns["ssqrtb"].classList.toggle("hf3d-is-none", hide);
+      if (inspBtnPeakSSqrtB) inspBtnPeakSSqrtB.classList.toggle("hf3d-is-none", hide);
+      if (typeof inspectorEl !== "undefined" && inspectorEl) {
+        inspectorEl.classList.toggle("has-ssb", !hide);
+      }
+    }
+
     var popoverEl = el("div", { className: "hf3d-popover", role: "dialog", "aria-label": "Viewer Options" }, [
       el("div", { className: "hf3d-pop-sec" }, [
         el("div", { className: "hf3d-pop-title", text: "Bin Organization" }),
@@ -4666,7 +5756,8 @@
         el("div", { className: "hf3d-pop-row" }, [
           hasSidebands ? sbChkLabel : null,
           lblLogZPop,
-          hasSignals ? lblMatchZPop : null
+          hasSignals ? lblMatchZPop : null,
+          hasSignals ? lblShowSSqrtB : null
         ])
       ]),
       el("div", { className: "hf3d-pop-sec" }, [
@@ -4696,7 +5787,7 @@
     }
 
     function syncOptionsDot() {
-      var hasMod = state.minYield > 0 || state.includeSidebands || state.logZ || state.matchZ || state.rowDim !== defaultAxisRowDim || state.colDim !== defaultAxisColDim;
+      var hasMod = state.minYield > 0 || state.includeSidebands || state.logZ || state.matchZ || state.showSSqrtB || state.rowDim !== defaultAxisRowDim || state.colDim !== defaultAxisColDim;
       btnOptions.classList.toggle("has-mods", hasMod);
     }
 
@@ -4743,14 +5834,55 @@
       }, [zeroBannerMsg, zeroBannerJumpBtn]);
     }
 
-    /* Row 1: Compact Main Bar (Title + Inline 0-Raw Warning | Quantity Mode | Export | Options ▾) */
+    /* Row 1: Compact Main Bar (Title + [Multi-ID Switcher] + Inline 0-Raw Warning | Quantity Mode | Export | Options ▾) */
+    var variantBtns = {};
+    var variantDots = {};
+    var variantSegEl = null;
+    if (hasVariants) {
+      var initIsDark = (THEMES[state.theme] || THEMES.cms_light).isDark;
+      variantSegEl = el("div", {
+        className: "hf3d-seg hf3d-variant-seg",
+        role: "group",
+        "aria-label": "Compare Lepton IDs"
+      }, data.variants.map(function (vObj, vIdx) {
+        var dotEl = el("span", {
+          className: "hf3d-variant-dot",
+          style: { background: contourCurveColor(vObj.color, initIsDark) }
+        });
+        variantDots[vObj.id] = dotEl;
+        var isActV = vObj.id === state.activeVariantId;
+        var shortcutHint = vIdx < 9 ? (" (Key " + (vIdx + 1) + ")") : "";
+        var vBtn = el("button", {
+          type: "button",
+          className: "hf3d-seg-btn hf3d-variant-btn" + (isActV ? " is-active" : ""),
+          "aria-pressed": isActV ? "true" : "false",
+          title: (vObj.title || vObj.label) + shortcutHint,
+          onClick: function () { setActiveVariant(vObj.id); }
+        }, [dotEl, vObj.label]);
+        variantBtns[vObj.id] = vBtn;
+        return vBtn;
+      }));
+    }
+
+    function syncVariantDotColors() {
+      if (!hasVariants) return;
+      var isDarkNow = (THEMES[state.theme] || THEMES.cms_light).isDark;
+      for (var i = 0; i < data.variants.length; i++) {
+        var vo = data.variants[i];
+        if (variantDots[vo.id]) {
+          variantDots[vo.id].style.background = contourCurveColor(vo.color, isDarkNow);
+        }
+      }
+    }
+
     var topBarEl = el("div", { className: "hf3d-topbar" }, [
-      el("div", { className: "hf3d-title-wrap" }, [
+      el("div", { className: "hf3d-title-wrap" + (hasVariants ? " has-variants" : "") }, [
         el("h2", {
           className: "hf3d-title",
           text: data.title,
           title: data.subtitle ? (data.title + " \u2014 " + data.subtitle) : data.title
         }),
+        variantSegEl,
         zeroBannerEl
       ]),
       el("div", { className: "hf3d-topbar-controls" }, [
@@ -4810,12 +5942,12 @@
 
     var txtSlice = el("span", { className: "hf3d-sel-chip-txt", text: "" });
     var chipSlice = el("span", { className: "hf3d-sel-chip is-slice", title: "Click to choose any Region / Tier slice" }, [txtSlice, selSlice]);
-    var btnSlicePrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", text: "\u2039", title: "Previous slice", onClick: function () { stepSlice(-1); } });
-    var btnSliceNext = el("button", { type: "button", className: "hf3d-step-btn is-next", text: "\u203a", title: "Next slice", onClick: function () { stepSlice(1); } });
+    var btnSlicePrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", title: "Previous slice", onClick: function () { stepSlice(-1); } }, [el("span", { className: "hf3d-step-glyph", text: "\u2039" })]);
+    var btnSliceNext = el("button", { type: "button", className: "hf3d-step-btn is-next", title: "Next slice", onClick: function () { stepSlice(1); } }, [el("span", { className: "hf3d-step-glyph", text: "\u203a" })]);
     var sliceStepperEl = !sliceInfo.hidePills
       ? el("div", { className: "hf3d-sig-inline" }, [
           el("span", { className: "hf3d-era-lbl", text: "Slice" }),
-          el("span", { className: "hf3d-stepper" }, [btnSlicePrev, chipSlice, btnSliceNext])
+          el("span", { className: "hf3d-stepper is-slice-stepper" }, [btnSlicePrev, chipSlice, btnSliceNext])
         ])
       : null;
 
@@ -4959,47 +6091,43 @@
     ]);
     root.appendChild(sliceBar);
 
-    /* Selected-Bin Metrics Box (built here; mounted cleanly BETWEEN Stage/Camera Bar and 1D Plots!) */
-    var inspStatusChip = el("span", { className: "hf3d-status-chip is-idle", text: "Ready" });
-    var inspMainContent = el("span", { style: { display: "inline-flex", alignItems: "center", gap: "8px", minWidth: "0", flex: "1 1 auto" } });
-    var inspBtnCopy = el("button", {
-      type: "button",
-      className: "hf3d-jump-link hf3d-act-copy",
-      text: "Copy",
-      title: "Copy active bin name",
-      onClick: function () {
-        var activeIdx = state.pinnedCellIdx >= 0 ? state.pinnedCellIdx : state.hoverCellIdx;
-        if (!state.grid || activeIdx < 0 || !state.grid.cells[activeIdx]) return;
-        var cell = state.grid.cells[activeIdx];
-        var txt = (cell.isSingle && cell.bins[0]) ? cell.bins[0].bin : cell.displayTitle;
-        copyToClipboard(txt, inspBtnCopy);
-      }
-    });
-    var inspBtnUnpin = el("button", {
-      type: "button",
-      className: "hf3d-jump-link hf3d-act-unpin",
-      text: "Unselect",
-      title: "Unselect active bin",
-      onClick: function () {
-        if (state.pinnedCellIdx < 0) return;
-        state.pinnedCellIdx = -1;
-        renderInspector();
-        renderTopBinsTable();
-        updateYieldTableHighlights();
-        scheduleRender();
-      }
-    });
+    /* Selected-Bin Metrics Box: Dead-centered Hero KPIs | Left-aligned bin + cuts | Right-aligned 2-row breakdown */
+    var inspLeftCol = el("div", { className: "hf3d-insp-left" });
+    var inspCenterCol = el("div", { className: "hf3d-insp-center" });
+    var inspRightCol = el("div", { className: "hf3d-insp-right" });
+    var inspectorEl = el("div", { className: "hf3d-inspector" }, [inspLeftCol, inspCenterCol, inspRightCol]);
+    var kpiTipHeadEl = el("div", { className: "hf3d-kpi-tip-head" });
+    var kpiTipBodyEl = el("div", { className: "hf3d-kpi-tip-body" });
+    var kpiTipEl = el("div", { className: "hf3d-kpi-tip", role: "tooltip" }, [kpiTipHeadEl, kpiTipBodyEl]);
+    root.appendChild(kpiTipEl);
 
-    var inspTopRow = el("div", { className: "hf3d-insp-top" }, [
-      el("div", { className: "hf3d-insp-main" }, [inspStatusChip, inspMainContent]),
-      el("div", { className: "hf3d-insp-actions" }, [
-        inspBtnCopy,
-        inspBtnUnpin
-      ])
-    ]);
-    var inspBottomRow = el("div", { className: "hf3d-insp-bottom" });
-    var inspRow2 = el("div", { className: "hf3d-insp-row2" }, [inspBottomRow]);
-    var inspectorEl = el("div", { className: "hf3d-inspector" }, [inspTopRow, inspRow2]);
+    function hideKpiTip() {
+      kpiTipEl.classList.remove("is-open");
+    }
+
+    function showKpiTip(targetEl, headTxt, bodyTxt) {
+      if (!targetEl || (!headTxt && !bodyTxt)) {
+        hideKpiTip();
+        return;
+      }
+      kpiTipHeadEl.textContent = headTxt || "";
+      kpiTipBodyEl.textContent = bodyTxt || "";
+      kpiTipEl.classList.add("is-open");
+      var r = targetEl.getBoundingClientRect();
+      var tr = kpiTipEl.getBoundingClientRect();
+      var pad = 8;
+      var left = r.left + (r.width - tr.width) * 0.5;
+      var maxL = window.innerWidth - tr.width - pad;
+      if (left > maxL) left = maxL;
+      if (left < pad) left = pad;
+      var top = r.top - tr.height - 8;
+      if (top < pad) top = r.bottom + 8;
+      kpiTipEl.style.left = Math.round(left) + "px";
+      kpiTipEl.style.top = Math.round(top) + "px";
+    }
+    window.addEventListener("scroll", hideKpiTip, true);
+    window.addEventListener("resize", hideKpiTip);
+    syncSSqrtBVisibility();
 
     /* Reusable Compact By Process | By Fake Partition Toggle (synced across Table & Background Card) */
     var partToggleGroups = [];
@@ -5042,11 +6170,16 @@
 
     function applyActiveSignal(sigObj, snappedField) {
       if (!sigObj) return;
+      var modelChanged = state.signalModel !== sigObj.model;
       state.activeSignal = sigObj;
       state.signalModel = sigObj.model;
       state.signalKey = sigObj.key;
       state.mParent = sigObj.m_parent;
       state.deltaM = sigObj.delta_m;
+      if (modelChanged) {
+        state.mmView = null;
+        state.mmHoverPt = null;
+      }
       loadActiveSignalArray(sigObj);
       syncSignalControls();
       if (snappedField) {
@@ -5163,7 +6296,7 @@
       if (next !== idx) applyActiveSignal(info.points[next], null);
     }
 
-    function createSignalControlGroup(showDot) {
+    function createSignalControlGroup(showDot, compact) {
       var selM = el("select", { className: "hf3d-sig-sel", title: "Signal model" });
       var txtM = el("span", { className: "hf3d-sel-chip-txt", text: "" });
       var chipM = el("span", { className: "hf3d-sel-chip is-model", title: "Signal model" }, [txtM, selM]);
@@ -5180,16 +6313,16 @@
       var txtFb = el("span", { className: "hf3d-sel-chip-txt", text: "" });
       var chipFb = el("span", { className: "hf3d-sel-chip is-fallback", title: "Signal point" }, [txtFb, selFb]);
 
-      var btnMpPrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", text: "\u2039", title: "Previous parent mass", onClick: function () { stepMParent(-1); } });
-      var btnMpNext = el("button", { type: "button", className: "hf3d-step-btn is-next", text: "\u203a", title: "Next parent mass", onClick: function () { stepMParent(1); } });
+      var btnMpPrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", title: "Previous parent mass", onClick: function () { stepMParent(-1); } }, [el("span", { className: "hf3d-step-glyph", text: "\u2039" })]);
+      var btnMpNext = el("button", { type: "button", className: "hf3d-step-btn is-next", title: "Next parent mass", onClick: function () { stepMParent(1); } }, [el("span", { className: "hf3d-step-glyph", text: "\u203a" })]);
       var mpStepper = el("span", { className: "hf3d-stepper" }, [btnMpPrev, chipMp, btnMpNext]);
 
-      var btnDmPrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", text: "\u2039", title: "Previous \u0394m", onClick: function () { stepDeltaM(-1); } });
-      var btnDmNext = el("button", { type: "button", className: "hf3d-step-btn is-next", text: "\u203a", title: "Next \u0394m", onClick: function () { stepDeltaM(1); } });
+      var btnDmPrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", title: "Previous \u0394m", onClick: function () { stepDeltaM(-1); } }, [el("span", { className: "hf3d-step-glyph", text: "\u2039" })]);
+      var btnDmNext = el("button", { type: "button", className: "hf3d-step-btn is-next", title: "Next \u0394m", onClick: function () { stepDeltaM(1); } }, [el("span", { className: "hf3d-step-glyph", text: "\u203a" })]);
       var dmStepper = el("span", { className: "hf3d-stepper" }, [btnDmPrev, chipDm, btnDmNext]);
 
-      var btnFbPrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", text: "\u2039", title: "Previous signal point", onClick: function () { stepFallbackSignal(-1); } });
-      var btnFbNext = el("button", { type: "button", className: "hf3d-step-btn is-next", text: "\u203a", title: "Next signal point", onClick: function () { stepFallbackSignal(1); } });
+      var btnFbPrev = el("button", { type: "button", className: "hf3d-step-btn is-prev", title: "Previous signal point", onClick: function () { stepFallbackSignal(-1); } }, [el("span", { className: "hf3d-step-glyph", text: "\u2039" })]);
+      var btnFbNext = el("button", { type: "button", className: "hf3d-step-btn is-next", title: "Next signal point", onClick: function () { stepFallbackSignal(1); } }, [el("span", { className: "hf3d-step-glyph", text: "\u203a" })]);
       var fbStepper = el("span", { className: "hf3d-stepper", style: { display: "none" } }, [btnFbPrev, chipFb, btnFbNext]);
 
       var lblMp = el("span", { className: "hf3d-sig-lbl", text: "m" });
@@ -5211,7 +6344,7 @@
 
       var wrap = el("div", { className: "hf3d-sig-inline" }, [
         showDot ? el("span", { className: "hf3d-dot hf3d-dot-sig" }) : null,
-        el("span", { className: "hf3d-sig-lbl", text: "Model" }),
+        compact ? null : el("span", { className: "hf3d-sig-lbl", text: "Model" }),
         chipM,
         lblMp,
         mpStepper,
@@ -5357,6 +6490,15 @@
       className: "hf3d-sum-badge hf3d-sum-bkg" + (cap.has_fakes ? "" : " is-no-fake"),
       text: "\u03a3B = 0"
     });
+    var btnMinimapReopen = hasLimits
+      ? el("button", {
+          type: "button",
+          className: "hf3d-mm-reopen-btn hf3d-is-none",
+          text: "\u00ab Contour \u00b7 \u2014",
+          title: "Show 95% CL Exclusion Contour minimap",
+          onClick: function () { setMinimapOpen(true); }
+        })
+      : null;
     var stageHeadEl = el("div", { className: "hf3d-stage-head" }, [
       viewModeSeg,
       el("div", { className: "hf3d-stage-center" }, [
@@ -5365,7 +6507,7 @@
         camScaleSepEl,
         plotScaleGroupEl
       ]),
-      el("div", { className: "hf3d-stage-badges" }, [stageSigBadge, stageBkgBadge])
+      el("div", { className: "hf3d-stage-badges" }, [stageSigBadge, stageBkgBadge, btnMinimapReopen])
     ]);
 
     /* 4A. Interactive Yield Table Pane (Default Collapsed: Signal + clickable ▸ Total Bkg) */
@@ -5418,9 +6560,10 @@
     }
 
     var ytLegendPillsWrap = el("div", { style: { display: "inline-flex", alignItems: "center", gap: "5px", flex: "0 0 auto" } });
+    var ytSigSep = ytSigCtrl ? el("span", { className: "hf3d-pill-sep", "aria-hidden": "true" }) : null;
     var ytSubBar = el("div", { className: "hf3d-card-legend" }, [
       ytSigCtrl ? ytSigCtrl.wrap : null,
-      ytSigCtrl ? el("span", { className: "hf3d-pill-sep", "aria-hidden": "true" }) : null,
+      ytSigSep,
       ytPartSeg,
       ytPartSeg ? el("span", { className: "hf3d-pill-sep", "aria-hidden": "true" }) : null,
       btnExpandAll,
@@ -5464,12 +6607,13 @@
       sigWrap
     ]);
 
+    var bkgPanelTagLbl = el("span", { text: "Background" });
     var bkgPanelTag = el("span", { className: "hf3d-panel-tag" }, [
       el("span", { className: "hf3d-dot hf3d-dot-bkg" }),
-      el("span", { text: "Background" })
+      bkgPanelTagLbl
     ]);
     var bkgPartSegCard = createBkgPartitionToggle();
-    var bkgLegendPillsWrap = el("div", { style: { display: "inline-flex", alignItems: "center", gap: "5px", flex: "0 0 auto" } });
+    var bkgLegendPillsWrap = el("div", { className: "hf3d-leg-pills-wrap" });
     var bkgLegendEl = el("div", { className: "hf3d-card-legend" }, [
       bkgPanelTag,
       bkgPartSegCard,
@@ -5488,10 +6632,400 @@
     );
 
     var stageWrap = el("div", { className: "hf3d-stage-wrap" }, [yieldTableCard, stageGrid]);
+
+    /* 4C. Optional Collapsible Right-Hand 95% CL Exclusion Contour Minimap (completely omitted when !hasLimits!) */
+    var minimapColEl = null;
+    var mmRBadgeEl = null;
+    var mmZoomResetBtn = null;
+    var mmCanvasWrap = null;
+    var mmCanvas = null;
+    var mmRafPending = false;
+
+    function getActiveVariantObj() {
+      if (!state.activeVariantId) return null;
+      return variantById[state.activeVariantId] || null;
+    }
+
+    function getActiveLimitsId() {
+      if (!hasLimits) return "";
+      if (hasVariants && state.activeVariantId) {
+        for (var ci = 0; ci < data.limits.curves.length; ci++) {
+          if (data.limits.curves[ci].id === state.activeVariantId) return state.activeVariantId;
+        }
+      }
+      return data.limits.active_id;
+    }
+
+    function getActiveLimitsModel() {
+      if (state.signalModel) return state.signalModel;
+      if (hasLimits && state.mmFallbackModel) return state.mmFallbackModel;
+      if (hasLimits && data.limits.modelOrder && data.limits.modelOrder.length > 0) return data.limits.modelOrder[0];
+      return "";
+    }
+
+    function updateMinimapHeaderBadge() {
+      if (!hasLimits) return;
+      var mdl = getActiveLimitsModel();
+      var resolved = resolveModelLimits(data.limits, mdl, getActiveLimitsId());
+      var pt = (resolved && resolved.activeEntry)
+        ? lookupLimitPoint(resolved.activeEntry.mData, state.signalKey, state.mParent, state.deltaM)
+        : null;
+      var hasVal = Boolean(pt && isFinite(pt.r) && pt.r > 0);
+      var isExcl = hasVal && pt.r < 1.0;
+      var rStr = hasVal ? fmtRVal(pt.r) : "\u2014";
+      if (mmRBadgeEl) {
+        mmRBadgeEl.textContent = "r = " + rStr;
+        mmRBadgeEl.classList.toggle("is-excl", isExcl);
+        mmRBadgeEl.classList.toggle("is-not-excl", hasVal && !isExcl);
+        mmRBadgeEl.title = hasVal
+          ? ("Active point expected 95% CL r = " + pt.r.toFixed(3) + (isExcl ? " (excluded)" : " (not excluded)"))
+          : "No 95% CL limit value at active signal point";
+      }
+      if (btnMinimapReopen) {
+        btnMinimapReopen.textContent = "\u00ab Contour \u00b7 " + rStr;
+        btnMinimapReopen.classList.toggle("is-excl", isExcl);
+      }
+      if (mmZoomResetBtn) {
+        mmZoomResetBtn.classList.toggle("is-visible", Boolean(state.mmView && state.mmView.isZoomed));
+      }
+    }
+
+    function resetMinimapZoom() {
+      if (!hasLimits) return;
+      state.mmView = null;
+      updateMinimapHeaderBadge();
+      scheduleMinimapRender();
+    }
+
+    function selectSignalFromLimitPoint(pt) {
+      if (!pt || !hasSignals) return;
+      var mdl = getActiveLimitsModel();
+      var info = modelIndex[mdl];
+      if (!info || info.points.length === 0) return;
+      if (pt.k) {
+        for (var i = 0; i < info.points.length; i++) {
+          if (info.points[i].key === pt.k) {
+            applyActiveSignal(info.points[i], null);
+            return;
+          }
+        }
+      }
+      if (info.hasMassGrid) {
+        var exact = info.byPair[pt.m + "|" + pt.dm];
+        if (exact) {
+          applyActiveSignal(exact, null);
+          return;
+        }
+        var best = null;
+        var bestDist = Infinity;
+        for (var j = 0; j < info.points.length; j++) {
+          var spt = info.points[j];
+          if (spt.m_parent === null || spt.delta_m === null) continue;
+          var d = Math.abs(spt.m_parent - pt.m) / 50 + Math.abs(spt.delta_m - pt.dm) / 5;
+          if (d < bestDist) { bestDist = d; best = spt; }
+        }
+        if (best) applyActiveSignal(best, null);
+      }
+    }
+
+    function renderMinimapNow() {
+      if (!hasLimits || !state.minimapOpen || !mmCanvas || !mmCanvasWrap) return;
+      var rect = mmCanvasWrap.getBoundingClientRect();
+      var cssW = Math.round(rect.width);
+      var cssH = Math.round(rect.height);
+      if (cssW < 40 || cssH < 40) return;
+      var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      var targetW = Math.round(cssW * dpr);
+      var targetH = Math.round(cssH * dpr);
+      if (mmCanvas.width !== targetW || mmCanvas.height !== targetH) {
+        mmCanvas.width = targetW;
+        mmCanvas.height = targetH;
+      }
+      var ctx = mmCanvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      var mdl = getActiveLimitsModel();
+      if (state.mmView && state.mmView.model !== mdl) {
+        state.mmView = null;
+      }
+      var theme = THEMES[state.theme] || THEMES.cms_light;
+      state.mmGeom = renderContourCanvas(
+        ctx, cssW, cssH,
+        data.limits, mdl, getActiveLimitsId(),
+        state.mmView, state.activeSignal, state.mmHoverPt,
+        data, state, theme, false
+      );
+      updateMinimapHeaderBadge();
+    }
+
+    function scheduleMinimapRender() {
+      if (!hasLimits || !state.minimapOpen) return;
+      if (mmRafPending) return;
+      mmRafPending = true;
+      window.requestAnimationFrame(function () {
+        mmRafPending = false;
+        renderMinimapNow();
+      });
+    }
+
+    function syncMinimapVisibility() {
+      if (!hasLimits) return;
+      var open = Boolean(state.minimapOpen);
+      stageShell.classList.toggle("is-minimap-open", open);
+      if (minimapColEl) minimapColEl.classList.toggle("is-collapsed", !open);
+      if (btnMinimapReopen) btnMinimapReopen.classList.toggle("hf3d-is-none", open);
+      if (ytSigCtrl) ytSigCtrl.wrap.classList.toggle("hf3d-is-none", open);
+      if (ytSigSep) ytSigSep.classList.toggle("hf3d-is-none", open);
+      if (sigCardCtrl) sigCardCtrl.wrap.classList.toggle("hf3d-is-none", open);
+      if (bkgPanelTagLbl) bkgPanelTagLbl.textContent = open ? "Bkg" : "Background";
+      if (shareLabelBot) shareLabelBot.textContent = open ? "Share Scale" : "Share Yield Scale";
+    }
+
+    function setMinimapOpen(open) {
+      if (!hasLimits) return;
+      var next = Boolean(open);
+      if (state.minimapOpen === next) return;
+      state.minimapOpen = next;
+      state.mmHoverPt = null;
+      syncMinimapVisibility();
+      syncStageHeight();
+      updateMinimapHeaderBadge();
+      if (state.viewMode === "table") {
+        renderYieldTable();
+      } else {
+        renderBothCanvases();
+      }
+      scheduleHistRender();
+      if (next) scheduleMinimapRender();
+    }
+
+    var stageShellChildren;
+    if (hasLimits) {
+      mmRBadgeEl = el("span", { className: "hf3d-mm-r-badge", text: "r = \u2014" });
+      mmZoomResetBtn = el("button", {
+        type: "button",
+        className: "hf3d-mm-zoom-btn",
+        text: "1\u00d7",
+        title: "Reset exclusion contour zoom",
+        onClick: function () { resetMinimapZoom(); }
+      });
+      var mmCollapseBtn = el("button", {
+        type: "button",
+        className: "hf3d-mm-collapse-btn",
+        text: "\u00bb",
+        title: "Collapse 95% CL Exclusion minimap",
+        onClick: function () { setMinimapOpen(false); }
+      });
+      var mmHeadEl = el("div", { className: "hf3d-mm-head" }, [
+        el("span", { className: "hf3d-mm-title", text: "95% CL Exclusion" }),
+        el("div", { className: "hf3d-mm-head-right" }, [mmRBadgeEl, mmZoomResetBtn, mmCollapseBtn])
+      ]);
+
+      var mmSigBarContent = null;
+      if (hasSignals) {
+        var mmSigCtrl = createSignalControlGroup(true, true);
+        mmSigBarContent = mmSigCtrl.wrap;
+      } else if (data.limits.modelOrder && data.limits.modelOrder.length > 0) {
+        var selLimMdl = el("select", { className: "hf3d-sig-sel", title: "Limit signal model" },
+          data.limits.modelOrder.map(function (mk) { return el("option", { value: mk, text: mk }); })
+        );
+        selLimMdl.value = state.mmFallbackModel;
+        var txtLimMdl = el("span", { className: "hf3d-sel-chip-txt", text: state.mmFallbackModel });
+        selLimMdl.addEventListener("change", function () {
+          state.mmFallbackModel = selLimMdl.value;
+          txtLimMdl.textContent = state.mmFallbackModel;
+          state.mmView = null;
+          state.mmHoverPt = null;
+          updateMinimapHeaderBadge();
+          scheduleMinimapRender();
+        });
+        mmSigBarContent = el("div", { className: "hf3d-sig-inline" }, [
+          el("span", { className: "hf3d-sig-lbl", text: "Model" }),
+          el("span", { className: "hf3d-sel-chip is-model" }, [txtLimMdl, selLimMdl])
+        ]);
+      }
+      var mmSigBarEl = el("div", { className: "hf3d-mm-sigbar" }, [mmSigBarContent]);
+
+      mmCanvas = el("canvas", {
+        className: "hf3d-mm-canvas",
+        title: "Click any mass point to inspect \u00b7 Scroll to zoom \u00b7 Drag to pan \u00b7 Double-click to reset"
+      });
+      mmCanvasWrap = el("div", { className: "hf3d-mm-canvas-wrap" }, [mmCanvas]);
+      minimapColEl = el("div", { className: "hf3d-minimap-col" }, [mmHeadEl, mmSigBarEl, mmCanvasWrap]);
+
+      var stageLeftEl = el("div", { className: "hf3d-stage-left" }, [stageHeadEl, stageWrap]);
+      var topBandEl = el("div", { className: "hf3d-top-band" }, [stageLeftEl, minimapColEl]);
+      stageShellChildren = [topBandEl, inspectorEl];
+    } else {
+      stageShellChildren = [stageHeadEl, stageWrap, inspectorEl];
+    }
+
+    var initHistsMetaSrc = data.anyBinHistsGz || data.binHistsGz;
     var stageShell = el("div", {
-      className: "hf3d-stage-shell" + (data.binHistsGz ? " has-hists" : "")
-    }, [stageHeadEl, stageWrap, inspectorEl]);
+      className: "hf3d-stage-shell" + (initHistsMetaSrc ? " has-hists" : "") + (hasLimits ? " is-minimap-open" : "")
+    }, stageShellChildren);
     root.appendChild(stageShell);
+
+    /* Attach Minimap Pointer / Wheel / Pan / Click-to-Snap Interactions */
+    if (hasLimits && mmCanvas) {
+      var mmDrag = { active: false, moved: false, startX: 0, startY: 0, startView: null };
+
+      function findNearestLimitPoint(mx, my, maxRadiusPx) {
+        var g = state.mmGeom;
+        if (!g || !g.allPoints || g.allPoints.length === 0) return null;
+        if (mx < g.plotL - 8 || mx > g.plotR + 8 || my < g.plotT - 8 || my > g.plotB + 8) return null;
+        var xSpan = g.xMax - g.xMin;
+        var ySpan = g.yMax - g.yMin;
+        if (!(xSpan > 0 && ySpan > 0)) return null;
+        var best = null;
+        var bestD2 = maxRadiusPx * maxRadiusPx;
+        for (var i = 0; i < g.allPoints.length; i++) {
+          var p = g.allPoints[i];
+          var px = g.plotL + ((p.m - g.xMin) / xSpan) * g.plotW;
+          var py = g.plotB - ((p.dm - g.yMin) / ySpan) * g.plotH;
+          if (px < g.plotL - 4 || px > g.plotR + 4 || py < g.plotT - 4 || py > g.plotB + 4) continue;
+          var dx = px - mx;
+          var dy = py - my;
+          var d2 = dx * dx + dy * dy;
+          if (d2 < bestD2) { bestD2 = d2; best = p; }
+        }
+        return best;
+      }
+
+      mmCanvas.addEventListener("wheel", function (ev) {
+        var g = state.mmGeom;
+        if (!g || !g.baseXRange || !g.baseYRange) return;
+        ev.preventDefault();
+        var rect = mmCanvas.getBoundingClientRect();
+        var mx = ev.clientX - rect.left;
+        var my = ev.clientY - rect.top;
+        var fx = clamp((mx - g.plotL) / g.plotW, 0, 1);
+        var fy = clamp((g.plotB - my) / g.plotH, 0, 1);
+        var curXMin = g.xMin, curXMax = g.xMax;
+        var curYMin = g.yMin, curYMax = g.yMax;
+        var baseXMin = g.baseXRange[0], baseXMax = g.baseXRange[1];
+        var baseYMin = g.baseYRange[0], baseYMax = g.baseYRange[1];
+        var baseSpanX = baseXMax - baseXMin;
+        var baseSpanY = baseYMax - baseYMin;
+        var factor = ev.deltaY < 0 ? 0.80 : 1.25;
+        var newSpanX = clamp((curXMax - curXMin) * factor, baseSpanX * 0.08, baseSpanX);
+        var newSpanY = clamp((curYMax - curYMin) * factor, baseSpanY * 0.08, baseSpanY);
+        var pivotX = curXMin + fx * (curXMax - curXMin);
+        var pivotY = curYMin + fy * (curYMax - curYMin);
+        var nxMin = pivotX - fx * newSpanX;
+        var nxMax = nxMin + newSpanX;
+        var nyMin = pivotY - fy * newSpanY;
+        var nyMax = nyMin + newSpanY;
+        if (nxMin < baseXMin) { nxMax += (baseXMin - nxMin); nxMin = baseXMin; }
+        if (nxMax > baseXMax) { nxMin -= (nxMax - baseXMax); nxMax = baseXMax; }
+        if (nyMin < baseYMin) { nyMax += (baseYMin - nyMin); nyMin = baseYMin; }
+        if (nyMax > baseYMax) { nyMin -= (nyMax - baseYMax); nyMax = baseYMax; }
+        nxMin = Math.max(baseXMin, nxMin);
+        nxMax = Math.min(baseXMax, nxMax);
+        nyMin = Math.max(baseYMin, nyMin);
+        nyMax = Math.min(baseYMax, nyMax);
+        var zoomed = (nxMax - nxMin) < baseSpanX * 0.992 || (nyMax - nyMin) < baseSpanY * 0.992;
+        if (!zoomed) {
+          state.mmView = null;
+        } else {
+          state.mmView = {
+            model: getActiveLimitsModel(),
+            xMin: nxMin, xMax: nxMax, yMin: nyMin, yMax: nyMax,
+            isZoomed: true
+          };
+        }
+        updateMinimapHeaderBadge();
+        scheduleMinimapRender();
+      }, { passive: false });
+
+      mmCanvas.addEventListener("pointerdown", function (ev) {
+        if (ev.button !== 0 || !state.mmGeom) return;
+        mmDrag.active = true;
+        mmDrag.moved = false;
+        mmDrag.startX = ev.clientX;
+        mmDrag.startY = ev.clientY;
+        mmDrag.startView = state.mmView ? {
+          xMin: state.mmView.xMin, xMax: state.mmView.xMax,
+          yMin: state.mmView.yMin, yMax: state.mmView.yMax
+        } : null;
+        if (mmCanvas.setPointerCapture) {
+          try { mmCanvas.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+        }
+      });
+
+      mmCanvas.addEventListener("pointermove", function (ev) {
+        var g = state.mmGeom;
+        if (!g) return;
+        var rect = mmCanvas.getBoundingClientRect();
+        var mx = ev.clientX - rect.left;
+        var my = ev.clientY - rect.top;
+
+        if (mmDrag.active && mmDrag.startView && state.mmView && state.mmView.isZoomed) {
+          var dxPx = ev.clientX - mmDrag.startX;
+          var dyPx = ev.clientY - mmDrag.startY;
+          if (Math.hypot(dxPx, dyPx) > 4) mmDrag.moved = true;
+          if (mmDrag.moved) {
+            mmCanvas.classList.add("is-dragging");
+            var spanX = mmDrag.startView.xMax - mmDrag.startView.xMin;
+            var spanY = mmDrag.startView.yMax - mmDrag.startView.yMin;
+            var dX = -(dxPx / g.plotW) * spanX;
+            var dY = (dyPx / g.plotH) * spanY;
+            var bX0 = g.baseXRange[0], bX1 = g.baseXRange[1];
+            var bY0 = g.baseYRange[0], bY1 = g.baseYRange[1];
+            var nx0 = clamp(mmDrag.startView.xMin + dX, bX0, bX1 - spanX);
+            var ny0 = clamp(mmDrag.startView.yMin + dY, bY0, bY1 - spanY);
+            state.mmView.xMin = nx0;
+            state.mmView.xMax = nx0 + spanX;
+            state.mmView.yMin = ny0;
+            state.mmView.yMax = ny0 + spanY;
+            state.mmHoverPt = null;
+            scheduleMinimapRender();
+            return;
+          }
+        }
+
+        var hitPt = findNearestLimitPoint(mx, my, 18);
+        var isZoomedNow = Boolean(state.mmView && state.mmView.isZoomed);
+        mmCanvas.classList.toggle("is-hovering", Boolean(hitPt));
+        mmCanvas.classList.toggle("is-pannable", !hitPt && isZoomedNow);
+        if (hitPt !== state.mmHoverPt) {
+          state.mmHoverPt = hitPt;
+          scheduleMinimapRender();
+        }
+      });
+
+      mmCanvas.addEventListener("pointerup", function (ev) {
+        var wasActive = mmDrag.active;
+        var wasMoved = mmDrag.moved;
+        mmDrag.active = false;
+        mmDrag.moved = false;
+        mmCanvas.classList.remove("is-dragging");
+        if (mmCanvas.releasePointerCapture) {
+          try { mmCanvas.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+        }
+        if (wasActive && !wasMoved) {
+          var rect = mmCanvas.getBoundingClientRect();
+          var mx = ev.clientX - rect.left;
+          var my = ev.clientY - rect.top;
+          var clickedPt = findNearestLimitPoint(mx, my, 22);
+          if (clickedPt) selectSignalFromLimitPoint(clickedPt);
+        }
+      });
+
+      mmCanvas.addEventListener("pointerleave", function () {
+        if (mmDrag.active) return;
+        mmCanvas.classList.remove("is-hovering");
+        mmCanvas.classList.remove("is-pannable");
+        if (state.mmHoverPt !== null) {
+          state.mmHoverPt = null;
+          scheduleMinimapRender();
+        }
+      });
+
+      mmCanvas.addEventListener("dblclick", function (ev) {
+        ev.preventDefault();
+        resetMinimapZoom();
+      });
+    }
 
     function syncBottomBarControls() {
       var is3d = state.viewMode === "3d";
@@ -5518,9 +7052,10 @@
     var histShellEl = null;
     var histCanvasItems = [];
     var histRafPending = false;
+    var histVarsMeta = [];
 
-    if (data.binHistsGz) {
-      var histVarsMeta = data.binHistsGz.variables.map(function (v, vi) {
+    if (initHistsMetaSrc) {
+      histVarsMeta = initHistsMetaSrc.variables.map(function (v, vi) {
         var edges = Array.isArray(v.edges) ? v.edges.map(Number) : [];
         return {
           idx: vi,
@@ -5605,13 +7140,13 @@
         scheduleHistRender();
       }
 
-      /* Tuck 1D distribution controls directly into the unused right-hand space of Selected-Bin Row 2! */
-      inspRow2.appendChild(el("div", { className: "hf3d-hists-controls" }, [
+      var histControlsEl = el("div", { className: "hf3d-hists-controls" }, [
         lblHistUF,
         lblHistOF,
         el("div", { className: "hf3d-seg", role: "group", "aria-label": "Y Scale" }, [btnHistLin, btnHistLog]),
         el("div", { className: "hf3d-seg", role: "group", "aria-label": "Normalization" }, [btnHistWt, btnHistNorm])
-      ]));
+      ]);
+      var histFootEl = el("div", { className: "hf3d-hists-foot" }, [histControlsEl]);
 
       var histGridCols = [];
       for (var hvi = 0; hvi < histVarsMeta.length; hvi++) {
@@ -5627,6 +7162,7 @@
 
       histShellEl = histGridEl;
       stageShell.appendChild(histGridEl);
+      stageShell.appendChild(histFootEl);
     }
 
     function sizeFixedCanvas(canvas, wrap, fixedH) {
@@ -5659,7 +7195,7 @@
       for (var i = 0; i < histCanvasItems.length; i++) {
         var it = histCanvasItems[i];
         var vMeta = (decodedBinHists && decodedBinHists.variables[i]) ? decodedBinHists.variables[i] : it.meta;
-        var surf = sizeFixedCanvas(it.canvas, it.wrap, 262);
+        var surf = sizeFixedCanvas(it.canvas, it.wrap, 238);
         render1DHistCanvas(surf.ctx, surf.w, surf.h, vMeta, perVar ? perVar[i] : null, cell, state, data, theme, binHistsLoading, false);
       }
     }
@@ -5732,6 +7268,13 @@
       [[makeKbd("Tab")], "Expand or collapse the background breakdown for the selected row group in the Yield Table"],
       [[makeKbd("Esc")], "Unselect active bin, or close an open menu / dialog"]
     ];
+    if (hasVariants) {
+      var maxNumKey = String(Math.min(9, data.variants.length));
+      controlsRows.unshift([
+        [makeKbd("1"), "\u2013", makeKbd(maxNumKey), " / ", makeKbd("["), makeKbd("]")],
+        "Switch directly to or cycle between compared lepton IDs"
+      ]);
+    }
     var controlsCardEl = el("div", { className: "hf3d-controls-card" }, [
       el("div", { className: "hf3d-controls-head", text: "Controls" }),
       el("table", { className: "hf3d-controls-tbl" }, [
@@ -5754,7 +7297,8 @@
     /* ── Stage Height Sync (Flush Table height:auto + capped max-height; fixed 3D/2D canvases) */
     function syncStageHeight() {
       var totalW = Math.max(300, Math.round(stageWrap.getBoundingClientRect().width));
-      var stacked = hasSignals && totalW <= 920;
+      var stacked = hasSignals && (window.innerWidth <= 920 || totalW <= 660);
+      stageGrid.classList.toggle("is-stacked", stacked);
       var halfW = (!stacked && hasSignals) ? Math.round(totalW * 0.5) : totalW;
       var ch = Math.max(284, Math.min(314, Math.round(halfW * 0.50)));
       state.stageCanvasH = ch;
@@ -5935,6 +7479,8 @@
     }
 
     function renderYieldTable() {
+      var prevSL = tableScrollEl ? tableScrollEl.scrollLeft : 0;
+      var prevST = tableScrollEl ? tableScrollEl.scrollTop : 0;
       ytThead.innerHTML = "";
       ytTbody.innerHTML = "";
       var grid = state.grid;
@@ -6454,7 +8000,12 @@
         }
       }
       ytTbody.appendChild(frag);
+      if (tableScrollEl) {
+        tableScrollEl.scrollLeft = prevSL;
+        tableScrollEl.scrollTop = prevST;
+      }
       syncExpandAllBtn();
+      scheduleMinimapRender();
     }
 
     /* Click top-level column group header to collapse/expand (persisted across 3D/2D switches!) */
@@ -6610,9 +8161,11 @@
         }
       }
       updateSignalGradBar();
+      syncVariantDotColors();
       if (state.viewMode === "table") renderYieldTable();
       scheduleRender();
       scheduleHistRender();
+      scheduleMinimapRender();
     }
 
     function setViewMode(mode, skipAnim) {
@@ -6643,6 +8196,7 @@
         renderYieldTable();
       } else {
         renderBothCanvases();
+        scheduleMinimapRender();
       }
     }
 
@@ -6875,34 +8429,110 @@
           inspBtnPeakSSqrtB.disabled = true;
         }
       }
-      inspBtnCopy.disabled = !hasCell;
-      inspBtnUnpin.disabled = !isPinned;
-      inspBtnUnpin.classList.toggle("is-active-pin", isPinned);
+      hideKpiTip();
+      inspLeftCol.innerHTML = "";
+      inspCenterCol.innerHTML = "";
+      inspRightCol.innerHTML = "";
 
-      inspMainContent.innerHTML = "";
-      inspBottomRow.innerHTML = "";
+      var qm = state.qtyMode || "weighted";
+      var sigKpiLbl = qm === "raw" ? "Signal (Raw)" : (qm === "effective" ? "Signal (Eff)" : "Signal");
+      var bkgKpiLbl = qm === "raw" ? "Bkg (Raw)" : (qm === "effective" ? "Bkg (Eff)" : "Background");
 
-      var sigWCls = cap.has_raw ? " is-w-sig-raw" : " is-w-sig";
-      var bkgWCls = (cap.has_raw || cap.has_effective) ? " is-w-bkg-rich" : " is-w-bkg";
+      function makeKpiBox(extraCls, lbl, val, tipHead, tipBody) {
+        var box = el("div", {
+          className: "hf3d-kpi " + extraCls,
+          "aria-label": tipHead ? (tipHead + " — " + tipBody) : lbl
+        }, [
+          el("span", { className: "hf3d-kpi-lbl", text: lbl }),
+          el("span", { className: "hf3d-kpi-val", text: val })
+        ]);
+        if (tipHead || tipBody) {
+          box.addEventListener("mouseenter", function () { showKpiTip(box, tipHead, tipBody); });
+          box.addEventListener("mouseleave", hideKpiTip);
+        }
+        return box;
+      }
+
+      function sigTipText(activeCell) {
+        if (qm === "raw") {
+          return {
+            head: activeCell ? ("Signal raw MC count: " + fmtInt(activeCell.sig_raw)) : "Signal raw MC event count",
+            body: "Exact unweighted MC events in this bin across enabled eras (no error bar shown in Raw mode)."
+          };
+        }
+        if (qm === "effective") {
+          return {
+            head: activeCell ? ("Signal effective events: " + fmtEff(activeCell.sig_eff)) : "Signal effective MC events",
+            body: "Effective MC count N_eff = (\u03a3w)\u00b2 / \u03a3w\u00b2 from weighted yield and MC stat variance."
+          };
+        }
+        if (!cap.has_err) {
+          return {
+            head: activeCell ? ("Signal weighted yield: " + fmtYield(activeCell.sig)) : "Signal weighted yield",
+            body: "No MC uncertainties supplied in the input JSON."
+          };
+        }
+        var rawNote = (activeCell && cap.has_raw) ? ("  (N_raw = " + fmtInt(activeCell.sig_raw) + ")") : "";
+        return {
+          head: activeCell
+            ? ("Signal: " + fmtYield(activeCell.sig) + " \u00b1 " + fmtYield(activeCell.sig_err) + rawNote)
+            : "Signal weighted yield \u00b1 MC stat error",
+          body: "Error is weighted MC statistical uncertainty \u221a(\u03a3w\u00b2), summed in quadrature across enabled eras (not \u221aN; excludes systematics)."
+        };
+      }
+
+      function bkgTipText(activeCell) {
+        if (qm === "raw") {
+          return {
+            head: activeCell ? ("Background raw MC count: " + fmtInt(activeCell.total_raw)) : "Background raw MC event count",
+            body: "Exact unweighted MC events across enabled processes and eras (no error bar shown in Raw mode)."
+          };
+        }
+        if (qm === "effective") {
+          return {
+            head: activeCell ? ("Background effective events: " + fmtEff(activeCell.total_eff)) : "Background effective MC events",
+            body: "Effective MC count N_eff = (\u03a3w)\u00b2 / \u03a3w\u00b2 across enabled background processes and eras."
+          };
+        }
+        if (!cap.has_err) {
+          return {
+            head: activeCell ? ("Total background yield: " + fmtYield(activeCell.total_bkg)) : "Total background weighted yield",
+            body: "No MC uncertainties supplied in the input JSON."
+          };
+        }
+        var rawNoteB = (activeCell && cap.has_raw) ? ("  (N_raw = " + fmtInt(activeCell.total_raw) + ")") : "";
+        return {
+          head: activeCell
+            ? ("Background: " + fmtYield(activeCell.total_bkg) + " \u00b1 " + fmtYield(activeCell.bkg_err) + rawNoteB)
+            : "Background weighted yield \u00b1 MC stat error",
+          body: "Error is weighted MC statistical uncertainty \u221a(\u03a3w\u00b2), summed in quadrature across enabled processes and eras (not \u221aN; excludes systematics)."
+        };
+      }
 
       if (!hasCell) {
-        inspStatusChip.className = "hf3d-status-chip is-idle";
-        inspStatusChip.textContent = "Ready";
-        inspMainContent.appendChild(el("span", {
+        inspLeftCol.appendChild(el("span", {
           className: "hf3d-insp-idle-msg",
-          text: "Hover any bin above to inspect \u2014 click to select."
+          text: "Hover any bin above to inspect"
+        }));
+        inspLeftCol.appendChild(el("span", {
+          className: "hf3d-insp-idle-sub",
+          text: "Click a bin to select \u00b7 Click bin name to copy"
         }));
 
-        var idleMetrics = [
-          hasSignals ? el("span", { className: "hf3d-metric is-placeholder" + sigWCls, title: "Signal yield" }, ["S:", el("b", { text: "\u2014" })]) : null,
-          el("span", { className: "hf3d-metric is-placeholder" + bkgWCls, title: "Total background yield" }, ["B:", el("b", { text: "\u2014" })]),
-          hasSignals ? el("span", { className: "hf3d-metric is-placeholder is-w-sb" }, ["S/B:", el("b", { text: "\u2014" })]) : null,
-          hasSignals ? el("span", { className: "hf3d-metric is-placeholder is-w-ssb" }, ["S/\u221aB:", el("b", { text: "\u2014" })]) : null,
-          cap.has_fakes ? el("span", { className: "hf3d-metric is-placeholder is-w-fake" }, ["Fake:", el("b", { text: "\u2014" })]) : null
+        var idleSigTip = sigTipText(null);
+        var idleBkgTip = bkgTipText(null);
+        var idleKpis = [
+          hasSignals ? makeKpiBox("is-sig is-placeholder", sigKpiLbl, "\u2014", idleSigTip.head, idleSigTip.body) : null,
+          makeKpiBox("is-bkg is-placeholder", bkgKpiLbl, "\u2014", idleBkgTip.head, idleBkgTip.body),
+          hasSignals ? makeKpiBox("is-sb is-placeholder", "S / B", "\u2014", "Signal-to-background ratio (S / B)", "Weighted signal divided by total enabled weighted background.") : null,
+          (hasSignals && state.showSSqrtB) ? makeKpiBox("is-ssb is-placeholder", "S / \u221aB", "\u2014", "Significance proxy (S / \u221aB)", "Weighted signal divided by \u221a(enabled weighted background).") : null,
+          cap.has_fakes ? makeKpiBox("is-fake is-placeholder", "Fake", "\u2014", "Fake-lepton background fraction", "Percentage of total weighted background coming from fake-lepton components.") : null
         ];
-        for (var im = 0; im < idleMetrics.length; im++) {
-          if (idleMetrics[im]) inspBottomRow.appendChild(idleMetrics[im]);
-        }
+        inspCenterCol.appendChild(el("div", { className: "hf3d-kpi-strip" }, idleKpis));
+        inspRightCol.appendChild(el("span", {
+          className: "hf3d-insp-idle-sub",
+          text: "Per-component breakdown appears on hover / select"
+        }));
         scheduleHistRender();
         return;
       }
@@ -6910,9 +8540,6 @@
       var cell = grid.cells[activeIdx];
       var singleBin = cell.isSingle ? cell.bins[0] : null;
       var copyText = singleBin ? singleBin.bin : cell.displayTitle;
-
-      inspStatusChip.className = "hf3d-status-chip" + (isPinned ? " is-pin" : "");
-      inspStatusChip.textContent = isPinned ? "Selected" : "Hover";
 
       var attrTags = [];
       if (singleBin) {
@@ -6934,23 +8561,50 @@
         }
       }
 
-      inspMainContent.appendChild(el("code", { className: "hf3d-bin-code", text: copyText, title: copyText }));
+      var binCodeEl = el("code", {
+        className: "hf3d-bin-code",
+        title: copyText + " \u2014 click to copy",
+        onClick: function (ev) {
+          ev.stopPropagation();
+          copyToClipboard(copyText, binCodeEl);
+        }
+      }, [
+        copyText,
+        el("span", { className: "hf3d-bin-code-toast", text: "Copied!" })
+      ]);
+      inspLeftCol.appendChild(binCodeEl);
       if (attrTags.length > 0) {
-        inspMainContent.appendChild(el("span", { className: "hf3d-pill-sep", "aria-hidden": "true" }));
-        inspMainContent.appendChild(el("span", { className: "hf3d-insp-attr-strip" }, attrTags.map(function (t) {
+        inspLeftCol.appendChild(el("div", { className: "hf3d-insp-attr-strip" }, attrTags.map(function (t) {
           return el("span", { className: "hf3d-attr-tag", text: t });
         })));
       }
 
       var fakePct = cell.total_bkg > 1e-12 ? (100 * cell.total_fakes / cell.total_bkg) : 0;
       var sOverSqrtB = cell.total_bkg > 1e-12 ? (cell.sig / Math.sqrt(cell.total_bkg)) : 0;
-      var bkgText = fmtYield(cell.total_bkg) + (cap.has_err && cell.bkg_err > 1e-4 ? (" \u00b1 " + fmtYield(cell.bkg_err)) : "");
+
+      /* Signal & Background KPI values strictly follow the active top-bar quantity mode (with MC stat error ±√Σw² in weighted mode) */
+      var sigKpiVal;
+      if (sigBlobLoading) sigKpiVal = "\u2026";
+      else if (qm === "raw") sigKpiVal = fmtInt(cell.sig_raw);
+      else if (qm === "effective") sigKpiVal = fmtEff(cell.sig_eff);
+      else sigKpiVal = fmtYield(cell.sig) + (cap.has_err && cell.sig_err > 1e-4 ? (" \u00b1 " + fmtYield(cell.sig_err)) : "");
+
+      var bkgKpiVal;
+      var bkgIsZeroRaw = false;
+      if (qm === "raw") {
+        bkgKpiVal = fmtInt(cell.total_raw);
+        bkgIsZeroRaw = cap.has_raw && cell.total_raw === 0;
+      } else if (qm === "effective") {
+        bkgKpiVal = fmtEff(cell.total_eff);
+      } else {
+        bkgKpiVal = fmtYield(cell.total_bkg) + (cap.has_err && cell.bkg_err > 1e-4 ? (" \u00b1 " + fmtYield(cell.bkg_err)) : "");
+      }
 
       var useFakeP = state.bkgPartition === "fake" && data.hasFakesPartition;
       var activeComps = activePartitionList(data, state.bkgPartition);
-      var activeMap = state.qtyMode === "raw"
+      var activeMap = qm === "raw"
         ? (useFakeP ? cell.bkg_by_fake_raw : cell.bkg_raw)
-        : (state.qtyMode === "effective"
+        : (qm === "effective"
           ? (useFakeP ? cell.bkg_by_fake_eff : cell.bkg_eff)
           : (useFakeP ? cell.bkg_by_fake : cell.bkg));
 
@@ -6959,9 +8613,9 @@
         var pr = activeComps[i];
         if (state.disabledKeys[pr.key]) continue;
         var pv = activeMap[pr.key] || 0;
-        if (pv <= 1e-9 && (state.qtyMode === "raw" ? cell.total_raw > 0 : cell.total_bkg > 1e-9)) continue;
+        if (pv <= 1e-9 && (qm === "raw" ? cell.total_raw > 0 : cell.total_bkg > 1e-9)) continue;
         var isHiPill = Boolean(state.hoverCompKey && state.hoverCompKey === pr.key);
-        var pvStr = state.qtyMode === "raw" ? fmtInt(pv) : (state.qtyMode === "effective" ? fmtEff(pv) : fmtYield(pv));
+        var pvStr = qm === "raw" ? fmtInt(pv) : (qm === "effective" ? fmtEff(pv) : fmtYield(pv));
         procPills.push(el("span", { className: "hf3d-proc-pill" + (isHiPill ? " is-highlighted" : "") }, [
           el("span", { className: "hf3d-swatch", style: { background: pr.color } }),
           pr.label + " ",
@@ -6969,42 +8623,29 @@
         ]));
       }
 
-      var hasSigRaw = Boolean(decodedSigBlob) && cap.has_raw;
-      var sigSub = hasSigRaw
-        ? el("span", { className: "hf3d-metric-sub", text: "(raw=" + fmtInt(cell.sig_raw) + ")" })
-        : null;
-      var bkgRawNode = null;
-      if (cap.has_raw) {
-        if (cell.total_raw === 0) {
-          bkgRawNode = el("span", { className: "hf3d-metric-raw0", text: "raw=0" });
-        } else {
-          var subBits = ["raw=" + fmtInt(cell.total_raw)];
-          if (cap.has_effective) subBits.push("eff=" + fmtEff(cell.total_eff));
-          bkgRawNode = el("span", { className: "hf3d-metric-sub", text: "(" + subBits.join(", ") + ")" });
-        }
-      } else if (cap.has_effective) {
-        bkgRawNode = el("span", { className: "hf3d-metric-sub", text: "(eff=" + fmtEff(cell.total_eff) + ")" });
-      }
-
-      var activeMetrics = [
-        hasSignals ? el("span", { className: "hf3d-metric is-sig" + sigWCls, title: "Signal yield" }, ["S:", el("b", { text: fmtYield(cell.sig) }), sigSub]) : null,
-        el("span", { className: "hf3d-metric is-bkg" + bkgWCls, title: "Total background yield" }, ["B:", el("b", { text: bkgText }), bkgRawNode]),
-        hasSignals ? el("span", { className: "hf3d-metric is-w-sb" }, ["S/B:", el("b", { text: fmtRatio(cell.sig, cell.total_bkg) })]) : null,
-        hasSignals ? el("span", { className: "hf3d-metric is-w-ssb" }, ["S/\u221aB:", el("b", { text: cell.total_bkg > 1e-12 ? fmtYield(sOverSqrtB) : (cell.sig > 0 ? "\u221e" : "0") })]) : null,
-        cap.has_fakes ? el("span", { className: "hf3d-metric is-w-fake" }, ["Fake:", el("b", { text: grid.fakesExact ? (fakePct.toFixed(1) + "%") : "\u2014" })]) : null,
-        procPills.length > 0 ? el("span", { className: "hf3d-proc-pills" }, procPills) : null
+      var actSigTip = sigTipText(cell);
+      var actBkgTip = bkgTipText(cell);
+      var activeKpis = [
+        hasSignals ? makeKpiBox("is-sig", sigKpiLbl, sigKpiVal, actSigTip.head, actSigTip.body) : null,
+        makeKpiBox("is-bkg" + (bkgIsZeroRaw ? " is-zero-raw" : ""), bkgKpiLbl, bkgKpiVal, actBkgTip.head, actBkgTip.body),
+        hasSignals ? makeKpiBox("is-sb", "S / B", fmtRatio(cell.sig, cell.total_bkg), "Signal-to-background ratio (S / B)", "Weighted signal (" + fmtYield(cell.sig) + ") divided by total enabled weighted background (" + fmtYield(cell.total_bkg) + ").") : null,
+        (hasSignals && state.showSSqrtB) ? makeKpiBox("is-ssb", "S / \u221aB", cell.total_bkg > 1e-12 ? fmtYield(sOverSqrtB) : (cell.sig > 0 ? "\u221e" : "0"), "Significance proxy (S / \u221aB)", "Weighted signal (" + fmtYield(cell.sig) + ") divided by \u221a(" + fmtYield(cell.total_bkg) + ").") : null,
+        cap.has_fakes ? makeKpiBox("is-fake", "Fake", grid.fakesExact ? (fakePct.toFixed(1) + "%") : "\u2014", "Fake-lepton background fraction", "Percentage of total weighted background in this bin coming from fake-lepton components.") : null
       ];
-      for (var am = 0; am < activeMetrics.length; am++) {
-        if (activeMetrics[am]) inspBottomRow.appendChild(activeMetrics[am]);
+      inspCenterCol.appendChild(el("div", { className: "hf3d-kpi-strip" }, activeKpis));
+      if (procPills.length > 0) {
+        inspRightCol.appendChild(el("div", { className: "hf3d-proc-pills" }, procPills));
+      } else {
+        inspRightCol.appendChild(el("span", { className: "hf3d-insp-idle-sub", text: "No active background components" }));
       }
       scheduleHistRender();
     }
 
-    function copyToClipboard(text, btn) {
+    function copyToClipboard(text, targetEl) {
       function flash() {
-        var prev = btn.textContent;
-        btn.textContent = "Copied";
-        setTimeout(function () { btn.textContent = prev; }, 1100);
+        if (!targetEl) return;
+        targetEl.classList.add("is-copied");
+        setTimeout(function () { targetEl.classList.remove("is-copied"); }, 1050);
       }
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(flash, function () { fallbackCopy(text, flash); });
@@ -7092,11 +8733,149 @@
       }
     }
 
+    /* ── Multi-ID Variant Switching (Lazy-Decode + <5ms Cached Instant Swap) ── */
+    function getCurrentPinnedBinName() {
+      if (state.pinnedCellIdx < 0 || !state.grid || !state.grid.cells[state.pinnedCellIdx]) return null;
+      var cell = state.grid.cells[state.pinnedCellIdx];
+      return (cell.isSingle && cell.bins && cell.bins[0]) ? cell.bins[0].bin : cell.displayTitle;
+    }
+
+    function ensureVariantDataLoaded(vObj) {
+      if (!vObj) return;
+      var vId = vObj.id;
+      var cache = variantCache[vId];
+      if (!cache) {
+        cache = { decodedSigBlob: null, sigPromise: null, sigFailed: false, decodedBinHists: null, histsPromise: null, histsFailed: false };
+        variantCache[vId] = cache;
+      }
+
+      data.bkgEras = vObj.bkgEras;
+      data.hasBkgEras = Boolean(vObj.bkgEras);
+      data.signalBlobGz = vObj.signalBlobGz;
+      data.signalSparse = vObj.signalSparse;
+      data.binHistsGz = vObj.binHistsGz;
+      state.noHistsForVariant = (!vObj.binHistsGz && hasVariants) ? vObj.label : "";
+
+      /* Signal blob: instant cache hit or lazy async decode */
+      if (!vObj.signalBlobGz) {
+        decodedSigBlob = null;
+        sigBlobLoading = false;
+      } else if (cache.decodedSigBlob) {
+        decodedSigBlob = cache.decodedSigBlob;
+        sigBlobLoading = false;
+      } else if (cache.sigFailed) {
+        decodedSigBlob = null;
+        sigBlobLoading = false;
+      } else {
+        decodedSigBlob = null;
+        sigBlobLoading = true;
+        if (!cache.sigPromise) {
+          cache.sigPromise = decodeSignalBlobGz(vObj.signalBlobGz).then(function (decoded) {
+            cache.decodedSigBlob = decoded;
+            if (state.activeVariantId === vId) {
+              decodedSigBlob = decoded;
+              sigBlobLoading = false;
+              loadActiveSignalArray(state.activeSignal);
+              recomputeAndRender(getCurrentPinnedBinName());
+            }
+          }, function () {
+            cache.sigFailed = true;
+            if (state.activeVariantId === vId) {
+              sigBlobLoading = false;
+              recomputeAndRender(getCurrentPinnedBinName());
+            }
+          });
+        }
+      }
+
+      /* 1D bin hists blob: instant cache hit or lazy async decode */
+      if (!vObj.binHistsGz) {
+        decodedBinHists = null;
+        binHistsLoading = false;
+      } else if (cache.decodedBinHists) {
+        decodedBinHists = cache.decodedBinHists;
+        binHistsLoading = false;
+      } else if (cache.histsFailed) {
+        decodedBinHists = null;
+        binHistsLoading = false;
+      } else {
+        decodedBinHists = null;
+        binHistsLoading = true;
+        if (!cache.histsPromise) {
+          cache.histsPromise = decodeBinHistsGz(vObj.binHistsGz).then(function (decodedH) {
+            cache.decodedBinHists = decodedH;
+            if (state.activeVariantId === vId) {
+              decodedBinHists = decodedH;
+              binHistsLoading = false;
+              scheduleHistRender();
+            }
+          }, function () {
+            cache.histsFailed = true;
+            if (state.activeVariantId === vId) {
+              binHistsLoading = false;
+              scheduleHistRender();
+            }
+          });
+        }
+      }
+    }
+
+    function setActiveVariant(variantId) {
+      if (!hasVariants || !variantId || variantId === state.activeVariantId) return;
+      var vObj = variantById[variantId];
+      if (!vObj) return;
+
+      var savedPinBinName = getCurrentPinnedBinName();
+      var savedSL = tableScrollEl ? tableScrollEl.scrollLeft : 0;
+      var savedST = tableScrollEl ? tableScrollEl.scrollTop : 0;
+
+      state.activeVariantId = vObj.id;
+      for (var k in variantBtns) {
+        if (Object.prototype.hasOwnProperty.call(variantBtns, k)) {
+          var isAct = k === vObj.id;
+          variantBtns[k].classList.toggle("is-active", isAct);
+          variantBtns[k].setAttribute("aria-pressed", isAct ? "true" : "false");
+        }
+      }
+
+      ensureVariantDataLoaded(vObj);
+      reaggregateBkgForEras(data, state.enabledEras);
+      loadActiveSignalArray(state.activeSignal);
+      recomputeAndRender(savedPinBinName);
+
+      if (tableScrollEl) {
+        tableScrollEl.scrollLeft = savedSL;
+        tableScrollEl.scrollTop = savedST;
+      }
+    }
+
+    function stepVariant(delta) {
+      if (!hasVariants || data.variants.length <= 1) return;
+      var curIdx = 0;
+      for (var i = 0; i < data.variants.length; i++) {
+        if (data.variants[i].id === state.activeVariantId) { curIdx = i; break; }
+      }
+      var n = data.variants.length;
+      var nextIdx = ((curIdx + delta) % n + n) % n;
+      setActiveVariant(data.variants[nextIdx].id);
+    }
+
     /* ── Recompute Grid & Header Badges (STRICT ZERO SHIFT!) ──────────────── */
-    function recomputeAndRender() {
+    function recomputeAndRender(preserveBinName) {
       var filtered = getSliceBaseBins();
       var grid = buildGrid(filtered, data, state, sigBuffers);
       state.grid = grid;
+
+      if (preserveBinName) {
+        var matchedIdx = -1;
+        for (var ciP = 0; ciP < grid.cells.length; ciP++) {
+          var ccP = grid.cells[ciP];
+          if (!ccP) continue;
+          var nmP = (ccP.isSingle && ccP.bins && ccP.bins[0]) ? ccP.bins[0].bin : ccP.displayTitle;
+          if (nmP === preserveBinName) { matchedIdx = ciP; break; }
+        }
+        state.pinnedCellIdx = matchedIdx;
+      }
 
       if (state.pinnedCellIdx >= grid.cells.length || !grid.cells[state.pinnedCellIdx]) {
         state.pinnedCellIdx = -1;
@@ -7145,6 +8924,8 @@
         scheduleRender();
       }
       scheduleHistRender();
+      updateMinimapHeaderBadge();
+      scheduleMinimapRender();
     }
 
     function computeBinEnabledRaw(bn) {
@@ -7498,27 +9279,23 @@
       }
       var fakePct = cell.total_bkg > 1e-12 ? (100 * cell.total_fakes / cell.total_bkg) : 0;
       var sOverSqrtB = cell.total_bkg > 1e-12 ? (cell.sig / Math.sqrt(cell.total_bkg)) : 0;
-      var bkgText = fmtYield(cell.total_bkg) + (cap.has_err && cell.bkg_err > 1e-4 ? (" \u00b1 " + fmtYield(cell.bkg_err)) : "");
-      var hasSigRaw = Boolean(decodedSigBlob) && cap.has_raw;
-      var sigSub = hasSigRaw ? (" (raw=" + fmtInt(cell.sig_raw) + ")") : "";
-      var bkgSub = "";
-      if (cap.has_raw) {
-        if (cell.total_raw === 0) {
-          bkgSub = " (raw=0)";
-        } else {
-          var sbBits = ["raw=" + fmtInt(cell.total_raw)];
-          if (cap.has_effective) sbBits.push("eff=" + fmtEff(cell.total_eff));
-          bkgSub = " (" + sbBits.join(", ") + ")";
-        }
-      } else if (cap.has_effective) {
-        bkgSub = " (eff=" + fmtEff(cell.total_eff) + ")";
-      }
+      var qmExp = state.qtyMode || "weighted";
+      var sigTextExp = qmExp === "raw"
+        ? fmtInt(cell.sig_raw)
+        : (qmExp === "effective"
+          ? fmtEff(cell.sig_eff)
+          : (fmtYield(cell.sig) + (cap.has_err && cell.sig_err > 1e-4 ? (" \u00b1 " + fmtYield(cell.sig_err)) : "")));
+      var bkgTextExp = qmExp === "raw"
+        ? fmtInt(cell.total_raw)
+        : (qmExp === "effective"
+          ? fmtEff(cell.total_eff)
+          : (fmtYield(cell.total_bkg) + (cap.has_err && cell.bkg_err > 1e-4 ? (" \u00b1 " + fmtYield(cell.bkg_err)) : "")));
 
       var useFakeP = state.bkgPartition === "fake" && data.hasFakesPartition;
       var activeComps = activePartitionList(data, state.bkgPartition);
-      var activeMap = state.qtyMode === "raw"
+      var activeMap = qmExp === "raw"
         ? (useFakeP ? cell.bkg_by_fake_raw : cell.bkg_raw)
-        : (state.qtyMode === "effective"
+        : (qmExp === "effective"
           ? (useFakeP ? cell.bkg_by_fake_eff : cell.bkg_eff)
           : (useFakeP ? cell.bkg_by_fake : cell.bkg));
 
@@ -7527,19 +9304,19 @@
         var pr = activeComps[i];
         if (state.disabledKeys[pr.key]) continue;
         var pv = activeMap[pr.key] || 0;
-        if (pv <= 1e-9 && (state.qtyMode === "raw" ? cell.total_raw > 0 : cell.total_bkg > 1e-9)) continue;
-        var pvStr = state.qtyMode === "raw" ? fmtInt(pv) : (state.qtyMode === "effective" ? fmtEff(pv) : fmtYield(pv));
+        if (pv <= 1e-9 && (qmExp === "raw" ? cell.total_raw > 0 : cell.total_bkg > 1e-9)) continue;
+        var pvStr = qmExp === "raw" ? fmtInt(pv) : (qmExp === "effective" ? fmtEff(pv) : fmtYield(pv));
         procItems.push({ label: pr.label, color: pr.color, valStr: pvStr });
       }
 
       return {
         binName: binName,
         attrTags: attrTags,
-        sigText: fmtYield(cell.sig),
-        sigSub: sigSub,
-        bkgText: bkgText,
-        bkgSub: bkgSub,
-        isZeroRaw: cap.has_raw && cell.total_raw === 0,
+        sigLbl: qmExp === "raw" ? "Signal (Raw):" : (qmExp === "effective" ? "Signal (Eff):" : "Signal:"),
+        sigText: sigTextExp,
+        bkgLbl: qmExp === "raw" ? "Bkg (Raw):" : (qmExp === "effective" ? "Bkg (Eff):" : "Bkg:"),
+        bkgText: bkgTextExp,
+        isZeroRaw: qmExp === "raw" && cap.has_raw && cell.total_raw === 0,
         sbText: fmtRatio(cell.sig, cell.total_bkg),
         ssbText: cell.total_bkg > 1e-12 ? fmtYield(sOverSqrtB) : (cell.sig > 0 ? "\u221e" : "0"),
         fakeText: state.grid && state.grid.fakesExact ? (fakePct.toFixed(1) + "%") : "\u2014",
@@ -7581,11 +9358,13 @@
       ctx.fillRect(0, 0, totalW, totalH);
 
       /* Title & CMS / Lumi header */
+      var activeVarPlot = hasVariants ? getActiveVariantObj() : null;
+      var exportTitlePlot = activeVarPlot ? (data.title + " \u2014 " + activeVarPlot.label) : data.title;
       ctx.fillStyle = theme.axisTitle;
       ctx.font = "700 18px " + fontSans;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      ctx.fillText(data.title, pad, pad);
+      ctx.fillText(exportTitlePlot, pad, pad);
 
       ctx.fillStyle = theme.tickText;
       ctx.font = "500 12.5px " + fontSans;
@@ -7716,10 +9495,10 @@
           mx += 15;
         }
 
-        if (hasSignals) drawMetricPair("Signal:", inspInfo.sigText, sigCol, inspInfo.sigSub);
-        drawMetricPair("Bkg:", inspInfo.bkgText, bkgCol, inspInfo.bkgSub);
+        if (hasSignals) drawMetricPair(inspInfo.sigLbl, inspInfo.sigText, sigCol, "");
+        drawMetricPair(inspInfo.bkgLbl, inspInfo.bkgText, inspInfo.isZeroRaw ? (theme.isDark ? "#fca5a5" : "#b91c1c") : bkgCol, "");
         if (hasSignals) drawMetricPair("S/B:", inspInfo.sbText, theme.axisTitle, "");
-        if (hasSignals) drawMetricPair("S/\u221aB:", inspInfo.ssbText, theme.axisTitle, "");
+        if (hasSignals && state.showSSqrtB) drawMetricPair("S/\u221aB:", inspInfo.ssbText, theme.axisTitle, "");
         if (cap.has_fakes) drawMetricPair("Fake:", inspInfo.fakeText, theme.axisTitle, "");
 
         for (var pi = 0; pi < inspInfo.procItems.length; pi++) {
@@ -8037,11 +9816,13 @@
       ctx.fillRect(0, 0, totalW, totalH);
 
       /* Top Metadata Banner */
+      var activeVarTbl = hasVariants ? getActiveVariantObj() : null;
+      var exportTitleTbl = activeVarTbl ? (data.title + " \u2014 " + activeVarTbl.label + " \u2014 Yield Table") : (data.title + " \u2014 Yield Table");
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillStyle = textPrimary;
       ctx.font = "700 17px " + fontSans;
-      ctx.fillText(data.title + " \u2014 Yield Table", pad, pad);
+      ctx.fillText(exportTitleTbl, pad, pad);
 
       ctx.fillStyle = textMuted;
       ctx.font = "500 12px " + fontSans;
@@ -8245,6 +10026,29 @@
       return off;
     }
 
+    function renderContourExportCanvas() {
+      if (!hasLimits) return null;
+      var mdl = getActiveLimitsModel();
+      var resolved = resolveModelLimits(data.limits, mdl, getActiveLimitsId());
+      if (!resolved) return null;
+      var theme = THEMES[state.theme] || THEMES.cms_light;
+      var W = 820;
+      var H = 620;
+      var scaleOut = 2;
+      var off = document.createElement("canvas");
+      off.width = W * scaleOut;
+      off.height = H * scaleOut;
+      var ctx = off.getContext("2d");
+      ctx.setTransform(scaleOut, 0, 0, scaleOut, 0, 0);
+      renderContourCanvas(
+        ctx, W, H,
+        data.limits, mdl, getActiveLimitsId(),
+        null, state.activeSignal, null,
+        data, state, theme, true
+      );
+      return off;
+    }
+
     /* Dimmed-Backdrop Export Modal DOM */
     var modalTitleSub = el("div", { className: "hf3d-modal-sub", text: "" });
     var modalBodyEl = el("div", { className: "hf3d-modal-body" });
@@ -8358,7 +10162,9 @@
       var isMuMu = /(?:^|_)mumu(?:_|$)/i.test(activeBinName);
       var lepSym = isEE ? "e\u00b1" : (isMuMu ? "\u03bc\u00b1" : null);
 
+      var activeVarExp = hasVariants ? getActiveVariantObj() : null;
       modalTitleSub.textContent = [
+        activeVarExp ? activeVarExp.label : "",
         stageSummaryEl ? stageSummaryEl.textContent : "",
         state.activeSignal ? state.activeSignal.label : "",
         state.activeLumiLabel
@@ -8389,6 +10195,7 @@
         modalBodyEl.appendChild(card);
       }
 
+      var varSlug = activeVarExp ? ("_" + sanitizeFilenamePart(activeVarExp.id, 20)) : "";
       var sliceSlug = sanitizeFilenamePart(state.sliceId, 36);
       var binPart = activeBinName ? sanitizeFilenamePart(activeBinName, 88) : "";
       var binSlug = binPart ? ("_" + binPart) : "";
@@ -8421,7 +10228,7 @@
         true,
         function () {
           var c = renderYieldTableExportCanvas();
-          if (c) triggerCanvasDownload(c, "hepfig_yield_table_" + sliceSlug + ".png");
+          if (c) triggerCanvasDownload(c, "hepfig_yield_table" + varSlug + "_" + sliceSlug + ".png");
         }
       );
 
@@ -8441,9 +10248,39 @@
         true,
         function () {
           var c = renderPlotExportCanvas();
-          if (c) triggerCanvasDownload(c, "hepfig_" + (is2dNow ? "2d_" : "3d_") + plotSlug + ".png");
+          if (c) triggerCanvasDownload(c, "hepfig_" + (is2dNow ? "2d" : "3d") + varSlug + "_" + plotSlug + ".png");
         }
       );
+
+      /* 2b. 95% CL Exclusion Contour Plane (when limits present for active model) */
+      if (hasLimits) {
+        var limMdl = getActiveLimitsModel();
+        var limRes = resolveModelLimits(data.limits, limMdl, getActiveLimitsId());
+        if (limRes) {
+          var actLimE = limRes.activeEntry;
+          var actLimPt = lookupLimitPoint(actLimE.mData, state.signalKey, state.mParent, state.deltaM);
+          var cDesc = [
+            limMdl,
+            actLimE.curve.label + " (" + actLimE.mData.n_excluded + " excl.)",
+            limRes.curvesForModel.length > 1 ? (limRes.curvesForModel.length + " curves overlaid") : "",
+            (state.mParent !== null && state.deltaM !== null)
+              ? ("m=" + state.mParent + ", \u0394m=" + state.deltaM + (actLimPt ? (", r=" + fmtRVal(actLimPt.r)) : ""))
+              : ""
+          ].filter(Boolean).join(" \u00b7 ");
+          addChoice(
+            "contour",
+            "Exclusion Contour (95% CL)",
+            cDesc,
+            "PNG",
+            false,
+            true,
+            function () {
+              var c = renderContourExportCanvas();
+              if (c) triggerCanvasDownload(c, "hepfig_contour_" + sanitizeFilenamePart(limMdl, 24) + varSlug + ".png");
+            }
+          );
+        }
+      }
 
       /* 3+. Individual 1D In-Bin Distributions (e.g. eta and pT) */
       if (histVarsMeta.length > 0) {
@@ -8484,7 +10321,7 @@
               hasData,
               function () {
                 var c = render1DHistExportCanvas(vIdx);
-                if (c) triggerCanvasDownload(c, "hepfig_" + sanitizeFilenamePart(vm.key, 16) + binSlug + ".png");
+                if (c) triggerCanvasDownload(c, "hepfig_" + sanitizeFilenamePart(vm.key, 16) + varSlug + binSlug + ".png");
               }
             );
           })(vi);
@@ -8707,6 +10544,25 @@
 
       if (inFormField || state.optionsOpen || state.exportModalOpen || ev.ctrlKey || ev.metaKey || ev.altKey) return;
 
+      if (hasVariants) {
+        if (ev.key >= "1" && ev.key <= "9") {
+          var vNumIdx = parseInt(ev.key, 10) - 1;
+          if (vNumIdx >= 0 && vNumIdx < data.variants.length) {
+            ev.preventDefault();
+            setActiveVariant(data.variants[vNumIdx].id);
+            return;
+          }
+        } else if (ev.key === "[") {
+          ev.preventDefault();
+          stepVariant(-1);
+          return;
+        } else if (ev.key === "]") {
+          ev.preventDefault();
+          stepVariant(1);
+          return;
+        }
+      }
+
       if (ev.key === "ArrowLeft") {
         ev.preventDefault();
         movePinnedByArrow(-1, 0);
@@ -8753,8 +10609,10 @@
       }
     });
 
-    /* Responsive ResizeObserver (width-gated so flush table height changes don't retrigger redraws) */
+    /* Responsive ResizeObserver (width-gated for stageWrap; full size-gated for minimap canvas wrap) */
     var lastObservedStageW = 0;
+    var lastObservedMmW = 0;
+    var lastObservedMmH = 0;
     if (typeof ResizeObserver !== "undefined") {
       var ro = new ResizeObserver(function () {
         var curW = Math.round(stageWrap.getBoundingClientRect().width);
@@ -8763,13 +10621,28 @@
         syncStageHeight();
         scheduleRender();
         scheduleHistRender();
+        scheduleMinimapRender();
       });
       ro.observe(stageWrap);
+      if (hasLimits && mmCanvasWrap) {
+        var roMm = new ResizeObserver(function () {
+          if (!state.minimapOpen) return;
+          var rMm = mmCanvasWrap.getBoundingClientRect();
+          var mw = Math.round(rMm.width);
+          var mh = Math.round(rMm.height);
+          if (Math.abs(mw - lastObservedMmW) < 1 && Math.abs(mh - lastObservedMmH) < 1) return;
+          lastObservedMmW = mw;
+          lastObservedMmH = mh;
+          scheduleMinimapRender();
+        });
+        roMm.observe(mmCanvasWrap);
+      }
     } else {
       window.addEventListener("resize", function () {
         syncStageHeight();
         scheduleRender();
         scheduleHistRender();
+        scheduleMinimapRender();
       });
     }
 
@@ -8777,33 +10650,36 @@
     syncSlicePills();
     syncOptionsDot();
     syncSignalControls();
+    if (hasLimits) syncMinimapVisibility();
     syncStageHeight();
     setViewMode(state.viewMode, true);
     recomputeAndRender();
 
-    /* Asynchronously decode gzipped binary signal blob (~25ms for >1M records) */
-    if (data.signalBlobGz) {
-      decodeSignalBlobGz(data.signalBlobGz).then(function (decoded) {
-        decodedSigBlob = decoded;
-        sigBlobLoading = false;
-        loadActiveSignalArray(state.activeSignal);
-        recomputeAndRender();
-      }, function () {
-        sigBlobLoading = false;
-        recomputeAndRender();
-      });
-    }
-
-    /* Asynchronously decode gzipped per-bin 1D distributions blob (zero render block!) */
-    if (data.binHistsGz) {
-      decodeBinHistsGz(data.binHistsGz).then(function (decodedH) {
-        decodedBinHists = decodedH;
-        binHistsLoading = false;
-        scheduleHistRender();
-      }, function () {
-        binHistsLoading = false;
-        scheduleHistRender();
-      });
+    /* Asynchronously decode initial variant's or single-ID's gzipped binary blobs */
+    if (data.variants.length > 0 && state.activeVariantId && variantById[state.activeVariantId]) {
+      ensureVariantDataLoaded(variantById[state.activeVariantId]);
+    } else {
+      if (data.signalBlobGz) {
+        decodeSignalBlobGz(data.signalBlobGz).then(function (decoded) {
+          decodedSigBlob = decoded;
+          sigBlobLoading = false;
+          loadActiveSignalArray(state.activeSignal);
+          recomputeAndRender(getCurrentPinnedBinName());
+        }, function () {
+          sigBlobLoading = false;
+          recomputeAndRender(getCurrentPinnedBinName());
+        });
+      }
+      if (data.binHistsGz) {
+        decodeBinHistsGz(data.binHistsGz).then(function (decodedH) {
+          decodedBinHists = decodedH;
+          binHistsLoading = false;
+          scheduleHistRender();
+        }, function () {
+          binHistsLoading = false;
+          scheduleHistRender();
+        });
+      }
     }
   }
 
