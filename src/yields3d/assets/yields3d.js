@@ -5675,9 +5675,31 @@
       bkgWrap.style.height = ch + "px";
     }
 
+    function findCollapsedTarget(cIdx) {
+      var grid = state.grid;
+      if (!grid || cIdx < 0 || !grid.cells[cIdx] || grid.nx <= 0) return null;
+      var ix = cIdx % grid.nx;
+      var iy = Math.floor(cIdx / grid.nx);
+      var gk = String(grid.xGroups[ix]);
+      if (!state.collapsedColGroups[colGrpStateKey(state.colDim, gk)]) return null;
+      return { iy: iy, gk: gk, blkAttr: iy + "|" + gk };
+    }
+
     function scrollCellIntoTable(cIdx) {
       if (state.viewMode !== "table" || cIdx < 0) return;
       var cellEl = ytTbody.querySelector('td[data-cidx="' + cIdx + '"]');
+      if (!cellEl) {
+        var cTgt = findCollapsedTarget(cIdx);
+        if (cTgt) {
+          var cAll = ytTbody.querySelectorAll("td[data-colblk]");
+          for (var ciS = 0; ciS < cAll.length; ciS++) {
+            if (cAll[ciS].getAttribute("data-colblk") === cTgt.blkAttr) {
+              cellEl = cAll[ciS];
+              break;
+            }
+          }
+        }
+      }
       if (!cellEl) return;
       var stickyLeftW = 286;
       var stickyTopH = ytThead.offsetHeight || 52;
@@ -5703,24 +5725,68 @@
       for (var i = 0; i < prevH.length; i++) prevH[i].classList.remove("is-hover-col");
       var prevP = ytTbody.querySelectorAll(".is-pin-col");
       for (var j = 0; j < prevP.length; j++) prevP[j].classList.remove("is-pin-col");
+      var prevHeadH = ytThead.querySelectorAll(".is-hover-col");
+      for (var ih = 0; ih < prevHeadH.length; ih++) prevHeadH[ih].classList.remove("is-hover-col");
+      var prevHeadP = ytThead.querySelectorAll(".is-pin-col");
+      for (var jh = 0; jh < prevHeadP.length; jh++) prevHeadP[jh].classList.remove("is-pin-col");
 
-      if (state.hoverCellIdx >= 0) {
-        var hNodes = ytTbody.querySelectorAll('[data-cidx="' + state.hoverCellIdx + '"]');
-        for (var k = 0; k < hNodes.length; k++) hNodes[k].classList.add("is-hover-col");
+      function applyHiClass(cIdx, cls) {
+        if (cIdx < 0) return;
+        var direct = ytTbody.querySelectorAll('[data-cidx="' + cIdx + '"]');
+        if (direct.length > 0) {
+          for (var d0 = 0; d0 < direct.length; d0++) direct[d0].classList.add(cls);
+          return;
+        }
+        var tgt = findCollapsedTarget(cIdx);
+        if (!tgt) return;
+        var cTds = ytTbody.querySelectorAll("td[data-colblk]");
+        for (var c0 = 0; c0 < cTds.length; c0++) {
+          if (cTds[c0].getAttribute("data-colblk") === tgt.blkAttr) cTds[c0].classList.add(cls);
+        }
+        var cThs = ytThead.querySelectorAll("th[data-toggle-colgrp]");
+        for (var t0 = 0; t0 < cThs.length; t0++) {
+          if (cThs[t0].getAttribute("data-toggle-colgrp") === tgt.gk) cThs[t0].classList.add(cls);
+        }
       }
-      if (state.pinnedCellIdx >= 0) {
-        var pNodes = ytTbody.querySelectorAll('[data-cidx="' + state.pinnedCellIdx + '"]');
-        for (var m = 0; m < pNodes.length; m++) pNodes[m].classList.add("is-pin-col");
-      }
+
+      applyHiClass(state.hoverCellIdx, "is-hover-col");
+      applyHiClass(state.pinnedCellIdx, "is-pin-col");
     }
 
     function colGrpStateKey(colDim, blkKey) {
       return String(colDim) + "::" + String(blkKey);
     }
 
-    function isColCollapsedInTable(grid, ix) {
-      if (state.viewMode !== "table" || !grid || ix < 0 || ix >= grid.nx) return false;
-      return Boolean(state.collapsedColGroups[colGrpStateKey(state.colDim, grid.xGroups[ix])]);
+    function buildVisibleTableCols(grid) {
+      var vis = [];
+      var ix = 0;
+      while (ix < grid.nx) {
+        var gk = grid.xGroups[ix];
+        var end = ix + 1;
+        while (end < grid.nx && grid.xGroups[end] === gk) end++;
+        if (state.collapsedColGroups[colGrpStateKey(state.colDim, gk)]) {
+          vis.push({ collapsed: true, key: gk, start: ix, count: end - ix });
+        } else {
+          for (var k = ix; k < end; k++) {
+            vis.push({ collapsed: false, key: gk, start: k, count: 1 });
+          }
+        }
+        ix = end;
+      }
+      return vis;
+    }
+
+    function toggleColGroupForCell(cIdx) {
+      var grid = state.grid;
+      if (!grid || cIdx < 0 || !grid.cells[cIdx] || grid.nx <= 0) return false;
+      var ix = cIdx % grid.nx;
+      var gk = grid.xGroups[ix];
+      var sk = colGrpStateKey(state.colDim, gk);
+      if (state.collapsedColGroups[sk]) delete state.collapsedColGroups[sk];
+      else state.collapsedColGroups[sk] = true;
+      renderYieldTable();
+      scrollCellIntoTable(cIdx);
+      return true;
     }
 
     function renderYieldTable() {
@@ -5780,10 +5846,16 @@
         el("th", { className: "hf3d-yt-st2", rowSpan: String(rowSpanH), text: compColTitle }),
         el("th", { className: "hf3d-yt-st3", rowSpan: String(rowSpanH), text: sumColTitle })
       ]);
+      var hoverBlkTarget = findCollapsedTarget(state.hoverCellIdx);
+      var pinBlkTarget = findCollapsedTarget(state.pinnedCellIdx);
       for (var cb = 0; cb < colBlocks.length; cb++) {
         var blkH = colBlocks[cb];
         var blkLbl = blkH.label || grid.xLabels[blkH.start];
         var thCls = "hf3d-yt-colgrp-th" + (cb > 0 ? " hf3d-yt-blk-start" : "") + (blkH.collapsed ? " is-col-collapsed" : "");
+        if (blkH.collapsed) {
+          if (hoverBlkTarget && hoverBlkTarget.gk === String(blkH.key)) thCls += " is-hover-col";
+          if (pinBlkTarget && pinBlkTarget.gk === String(blkH.key)) thCls += " is-pin-col";
+        }
         var thAttrs = {
           colSpan: blkH.collapsed ? "1" : String(blkH.count),
           className: thCls,
@@ -5921,7 +5993,10 @@
                   }
                 }
               }
+              var colBlkAttr = iy + "|" + String(blkR.key);
               var colTdCls = "hf3d-yt-col-collapsed" + (cbR > 0 ? " hf3d-yt-blk-start" : "");
+              if (hoverBlkTarget && hoverBlkTarget.blkAttr === colBlkAttr) colTdCls += " is-hover-col";
+              if (pinBlkTarget && pinBlkTarget.blkAttr === colBlkAttr) colTdCls += " is-pin-col";
               var colTxt = "\u00b7";
               var colTitle = "Collapsed " + (blkR.label || blkR.key) + " (" + blkR.count + " cols) \u2014 click header to expand";
               if (nOcc === 0) {
@@ -5984,6 +6059,7 @@
               }
               tr.appendChild(el("td", {
                 className: colTdCls,
+                "data-colblk": colBlkAttr,
                 title: colTitle,
                 text: colTxt
               }));
@@ -6180,9 +6256,16 @@
       if (!th) return;
       var gk = th.getAttribute("data-toggle-colgrp");
       var sk = colGrpStateKey(state.colDim, gk);
-      if (state.collapsedColGroups[sk]) delete state.collapsedColGroups[sk];
+      var wasCollapsed = Boolean(state.collapsedColGroups[sk]);
+      if (wasCollapsed) delete state.collapsedColGroups[sk];
       else state.collapsedColGroups[sk] = true;
       renderYieldTable();
+      if (wasCollapsed && state.pinnedCellIdx >= 0 && state.grid && state.grid.cells[state.pinnedCellIdx]) {
+        var pix = state.pinnedCellIdx % state.grid.nx;
+        if (String(state.grid.xGroups[pix]) === String(gk)) {
+          scrollCellIntoTable(state.pinnedCellIdx);
+        }
+      }
     });
 
     /* Delegated hover, click-to-expand Total Bkg, click-to-pin, and double-click-to-3D on Yield Table */
@@ -7318,38 +7401,106 @@
         : ((state.hoverCellIdx >= 0 && grid.cells[state.hoverCellIdx]) ? state.hoverCellIdx : -1);
 
       var targetIdx = -1;
-      if (startIdx < 0) {
-        for (var i0 = 0; i0 < grid.cells.length; i0++) {
-          var ix0 = i0 % grid.nx;
-          if (grid.cells[i0] && !isColCollapsedInTable(grid, ix0)) { targetIdx = i0; break; }
+      if (state.viewMode === "table") {
+        var visCols = buildVisibleTableCols(grid);
+        if (visCols.length === 0) return;
+
+        function pickInVisCol(rowY, vcIdx, preferRight, preferExactX) {
+          var v = visCols[vcIdx];
+          if (!v) return -1;
+          if (!v.collapsed) {
+            var idx0 = rowY * grid.nx + v.start;
+            return grid.cells[idx0] ? idx0 : -1;
+          }
+          if (preferExactX >= v.start && preferExactX < v.start + v.count) {
+            var exactIdx = rowY * grid.nx + preferExactX;
+            if (grid.cells[exactIdx]) return exactIdx;
+          }
+          if (preferRight) {
+            for (var xr = v.start + v.count - 1; xr >= v.start; xr--) {
+              if (grid.cells[rowY * grid.nx + xr]) return rowY * grid.nx + xr;
+            }
+          } else {
+            for (var xl = v.start; xl < v.start + v.count; xl++) {
+              if (grid.cells[rowY * grid.nx + xl]) return rowY * grid.nx + xl;
+            }
+          }
+          return -1;
+        }
+
+        if (startIdx < 0) {
+          for (var ry0 = 0; ry0 < grid.ny && targetIdx < 0; ry0++) {
+            for (var vc0 = 0; vc0 < visCols.length && targetIdx < 0; vc0++) {
+              targetIdx = pickInVisCol(ry0, vc0, false, -1);
+            }
+          }
+        } else {
+          var curX = startIdx % grid.nx;
+          var curY = Math.floor(startIdx / grid.nx);
+          var curVc = 0;
+          for (var vi = 0; vi < visCols.length; vi++) {
+            if (curX >= visCols[vi].start && curX < visCols[vi].start + visCols[vi].count) {
+              curVc = vi;
+              break;
+            }
+          }
+          var nVc = curVc + dx;
+          var nY = curY + dy;
+          while (nVc >= 0 && nVc < visCols.length && nY >= 0 && nY < grid.ny) {
+            var candT = pickInVisCol(nY, nVc, dx < 0, dy !== 0 ? curX : -1);
+            if (candT >= 0) {
+              targetIdx = candT;
+              break;
+            }
+            if (dy !== 0) {
+              for (var dT = 1; dT < visCols.length; dT++) {
+                if (nVc - dT >= 0) {
+                  var cL = pickInVisCol(nY, nVc - dT, true, -1);
+                  if (cL >= 0) { targetIdx = cL; break; }
+                }
+                if (nVc + dT < visCols.length) {
+                  var cR = pickInVisCol(nY, nVc + dT, false, -1);
+                  if (cR >= 0) { targetIdx = cR; break; }
+                }
+              }
+              if (targetIdx >= 0) break;
+            }
+            nVc += dx;
+            nY += dy;
+          }
         }
       } else {
-        var curX = startIdx % grid.nx;
-        var curY = Math.floor(startIdx / grid.nx);
-        var nx = curX + dx;
-        var ny = curY + dy;
-        while (nx >= 0 && nx < grid.nx && ny >= 0 && ny < grid.ny) {
-          var cand = ny * grid.nx + nx;
-          if (grid.cells[cand] && !isColCollapsedInTable(grid, nx)) {
-            targetIdx = cand;
-            break;
+        if (startIdx < 0) {
+          for (var i0 = 0; i0 < grid.cells.length; i0++) {
+            if (grid.cells[i0]) { targetIdx = i0; break; }
           }
-          if (dy !== 0) {
-            /* On sparse rows or collapsed columns, snap to nearest visible occupied column in target row ny */
-            for (var dist = 1; dist < grid.nx; dist++) {
-              if (nx - dist >= 0 && !isColCollapsedInTable(grid, nx - dist) && grid.cells[ny * grid.nx + (nx - dist)]) {
-                targetIdx = ny * grid.nx + (nx - dist);
-                break;
-              }
-              if (nx + dist < grid.nx && !isColCollapsedInTable(grid, nx + dist) && grid.cells[ny * grid.nx + (nx + dist)]) {
-                targetIdx = ny * grid.nx + (nx + dist);
-                break;
-              }
+        } else {
+          var curX3 = startIdx % grid.nx;
+          var curY3 = Math.floor(startIdx / grid.nx);
+          var nx = curX3 + dx;
+          var ny = curY3 + dy;
+          while (nx >= 0 && nx < grid.nx && ny >= 0 && ny < grid.ny) {
+            var cand = ny * grid.nx + nx;
+            if (grid.cells[cand]) {
+              targetIdx = cand;
+              break;
             }
-            if (targetIdx >= 0) break;
+            if (dy !== 0) {
+              for (var dist = 1; dist < grid.nx; dist++) {
+                if (nx - dist >= 0 && grid.cells[ny * grid.nx + (nx - dist)]) {
+                  targetIdx = ny * grid.nx + (nx - dist);
+                  break;
+                }
+                if (nx + dist < grid.nx && grid.cells[ny * grid.nx + (nx + dist)]) {
+                  targetIdx = ny * grid.nx + (nx + dist);
+                  break;
+                }
+              }
+              if (targetIdx >= 0) break;
+            }
+            nx += dx;
+            ny += dy;
           }
-          nx += dx;
-          ny += dy;
         }
       }
 
@@ -7402,6 +7553,14 @@
           ae.blur();
         }
         setViewMode(state.viewMode === "table" ? "3d" : "table");
+      } else if (ev.key === "Enter" || ev.key === "c" || ev.key === "C") {
+        if (state.viewMode === "table" && state.pinnedCellIdx >= 0 && state.grid && state.grid.cells[state.pinnedCellIdx]) {
+          ev.preventDefault();
+          if (ae && (tag === "BUTTON" || tag === "SUMMARY") && typeof ae.blur === "function") {
+            ae.blur();
+          }
+          toggleColGroupForCell(state.pinnedCellIdx);
+        }
       } else if (ev.key === "Tab") {
         if (state.viewMode === "table" && state.pinnedCellIdx >= 0 && state.grid && state.grid.cells[state.pinnedCellIdx]) {
           var isRatioT = hasSignals && (state.qtyMode === "sb" || state.qtyMode === "ssqrtb");
