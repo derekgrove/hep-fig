@@ -4,7 +4,7 @@ Every figure type `hep-fig` produces, rendered from self-contained synthetic inp
 
 Run `hep-fig schema <figure>` (or `hep-fig schema --all`) to print machine-readable JSON input schemas and CLI syntax for scripts or LLM-assisted figure generation.
 
-To regenerate all 25 figures, cross-experiment theme previews, and synthetic binary inputs (`limits.json`, `zscore.root`) in one step:
+To regenerate all 26 figures, cross-experiment theme previews, and synthetic binary inputs (`limits.json`, `zscore.root`) in one step:
 
 ```bash
 cargo run --example render_gallery
@@ -50,6 +50,7 @@ Every plot supports collaboration-authentic styling modeled on official LHC/HEP 
 | **23. 2D Phase-Space / Dalitz Density Map** (`hep-fig hist2d`, shown in **ATLAS** theme)<br>Continuous 2D binned heatmap with 19 reversible palettes (`viridis`, `bird`, `plasma`, `inferno`, `magma`, `cividis`, `turbo`, `coolwarm`, `rdbu`, `ylgnbu`, `ylorrd`, `pubu`, `pubugn`, `bupu`, `spectral`, `blues`, `reds`, `greens`, `greys` + `*_r`), custom `palette_stops`, zero-bin masking for kinematic boundaries, overlaid curves, and colour bar. Shown here in bold-italic **ATLAS** styling.<br><br>![ATLAS-styled 2D Dalitz phase-space density heatmap](examples/figures/hist2d.png) | `hep-fig hist2d docs/examples/inputs/hist2d.json --out hist2d.png`<br><br>Input: [hist2d.json](examples/inputs/hist2d.json) · Schema: `hep-fig schema hist2d`<br>[Minimal input snippet ↓](#20-generic-2d-histogram--dalitz-density-map) |
 | **24. Generic 2D Histogram — Log-X, Log-Y, Log-Z + Grid + Contours** (`hep-fig hist2d`)<br>Generic 2D histogram demonstrating logarithmic scaling on all three axes (`log_x`, `log_y`, `log_z`), `inferno` palette, dashed major & minor over-cell grid lines, and marching-squares iso-contours. Also supports raw unbinned `(x, y)` binning, proportional `box` mode, and cell text values.<br><br>![Generic 2D log-x/log-y/log-z histogram with inferno palette, grid lines, and white iso-contours](examples/figures/hist2d_log.png) | `hep-fig hist2d docs/examples/inputs/hist2d_log.json --out hist2d_log.png`<br><br>Input: [hist2d_log.json](examples/inputs/hist2d_log.json) · Schema: `hep-fig schema hist2d`<br>[Minimal input snippet ↓](#20-generic-2d-histogram--dalitz-density-map) |
 | **25. Dense 2D Plane — Bands, Auto-Legend, Rotated Labels & Rasterized PDF** (`hep-fig hist2d`)<br>100×100 auto-rasterized 20-level discrete `ylgnbu_r` heatmap (compact PDF with vector axes/contours), shaded ±1σ exclusion ribbon with compound 3-line expected swatch, frameless auto-corner legend (`legend_pos: "auto"`), dynamically rotated diagonal label (`slope: 1.0`), and unclipped frame-border markers (`clip_markers: false`).<br><br>![Dense 2D plane with 20-level YlGnBu_r palette, shaded band, compound legend, rotated diagonal annotation, and unclipped frame-border diamonds](examples/figures/hist2d_bands.png) | `hep-fig hist2d docs/examples/inputs/hist2d_bands.json --out hist2d_bands.png`<br><br>Input: [hist2d_bands.json](examples/inputs/hist2d_bands.json) · Schema: `hep-fig schema hist2d`<br>[Minimal input snippet ↓](#20-generic-2d-histogram--dalitz-density-map) |
+| **26. Yields Report** (`hep-fig yields-report`)<br>Signal and background of a finished study in every bin as 3D bars, split by process or source. The same command puts up to 9 studies on one offline HTML page with yield table, 3D and 2D views, distributions inside every bin, and exclusion contour.<br><br>![Signal and background yields of one study as 3D bars over flavour and missing momentum](examples/figures/yields_report.png) | `hep-fig yields-report docs/examples/inputs/yields_report/current --out yields_report.png`<br><br>`hep-fig yields-report docs/examples/inputs/yields_report/current docs/examples/inputs/yields_report/tight --out compare.html`<br><br>Inputs: [current/](examples/inputs/yields_report/current/) · [tight/](examples/inputs/yields_report/tight/) · Guide: [yields_report.md](yields_report.md)<br>[Minimal input snippet ↓](#21-yields-report) |
 
 ---
 
@@ -553,5 +554,27 @@ hep-fig hist2d docs/examples/inputs/hist2d_log.json --out hist2d_log.png
   "contours": [15, 90, 420, 1200],
   "x_edges": [10.0, 13.34, "..."], "y_edges": [10.0, 13.34, "..."],
   "values": [["..."]]
+}
+```
+
+### 21. Yields Report
+
+```bash
+hep-fig yields-report docs/examples/inputs/yields_report/current --out yields_report.png     # static 3D figure
+hep-fig yields-report docs/examples/inputs/yields_report/current --out yields_report.html    # interactive page
+```
+
+`current/yields.json` (excerpt, [full file](examples/inputs/yields_report/current/yields.json); the [guide](yields_report.md) has a complete small file and shows how to write one):
+
+```json
+{
+  "schema": "hep-fig/bin-yields",
+  "version": "1.0",
+  "label": "Current ID",
+  "bins": [
+    {"key": "2l_ee_met150", "at": {"region": "2ℓ", "flavour": "ee", "met": [150, 200]}, "object": "e±"},
+    {"key": "2l_ee_met200", "at": {"region": "2ℓ", "flavour": "ee", "met": [200, 300]}, "object": "e±"}
+  ],
+  "background": {"era": [0, 0], "bin": [0, 0], "process": [0, 0], "source": [0, 1], "raw": [60, 15], "value": [24.9, 6.225], "error": [3.215, 1.607]}
 }
 ```

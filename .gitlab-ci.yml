@@ -17,12 +17,12 @@ test-python:
   stage: test
   image: registry.cern.ch/docker.io/library/rust:1.91
   script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 python3-venv python3-pip
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 python3-venv python3-pip nodejs
     - python3 -m venv .venv
-    - .venv/bin/pip install --upgrade pip "maturin>=1.7,<2.0" pytest
+    - .venv/bin/pip install --upgrade pip "maturin>=1.7,<2.0" pytest numpy pandas
     - .venv/bin/maturin build --locked -o target/wheels
     - .venv/bin/pip install --force-reinstall target/wheels/hep_fig-*.whl
-    - .venv/bin/pytest -v tests/python/test_hep_fig.py
+    - .venv/bin/pytest -v tests/python/test_hep_fig.py tests/python/test_yields_report.py
     - .venv/bin/hep-fig --version
     - .venv/bin/hep-fig schema
 

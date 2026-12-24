@@ -1348,7 +1348,8 @@ impl Typesetter<'_> {
         match kind {
             Accent::Bar => {
                 let y = top - em / 14.0;
-                b.line((0.0, y), (w, y), 2.0, c);
+                // two pixels on a small letter would be a block
+                b.line((0.0, y), (w, y), (em / 14.0).min(2.0), c);
             }
             Accent::Hat | Accent::Check => {
                 let (ends, tip) = (top - 0.1 * em, top - 0.25 * em);

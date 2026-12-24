@@ -27,7 +27,7 @@ class _ArrayLike:
 def test_metadata_and_schemas() -> None:
     assert isinstance(hep_fig.__version__, str) and "." in hep_fig.__version__
     plots = hep_fig.available_plots()
-    assert len(plots) == 26
+    assert len(plots) == 27
     assert {"figure", "dist1d", "plane2d", "curve1d", "table2d", "summary1d"}.issubset(plots)
     exps = hep_fig.available_experiments()
     assert set(["cms", "atlas", "lhcb", "alice", "dune", "none"]).issubset(exps)
@@ -555,25 +555,3 @@ def test_dropin_histogram_object_coercion() -> None:
     # 3. NumPy-style (counts, edges) and (H, xedges, yedges) tuples
     assert hep_fig.hist(([10.0, 35.0, 22.0, 5.0], [0.0, 1.0, 2.0, 3.0, 4.0])).to_png(dpi=90.0).startswith(b"\x89PNG")
     assert hep_fig.hist2d(([[1.0, 4.0], [9.0, 2.0], [3.0, 6.0]], [0.0, 1.0, 2.0, 3.0], [0.0, 5.0, 10.0])).to_png(dpi=90.0).startswith(b"\x89PNG")
-
-
-def test_yields3d_html_and_static_figure(tmp_path: Path) -> None:
-    html = hep_fig.yields3d(
-        INPUTS / "yields.json",
-        sideband_label="b-tagged sidebands",
-        return_html=True,
-    )
-    assert isinstance(html, str)
-    assert "hf3d-root" in html
-    assert "http://" not in html and "https://" not in html
-
-    out_html = tmp_path / "yields3d.html"
-    written = hep_fig.yields3d(INPUTS / "yields.json", out=out_html)
-    assert written == [str(out_html)]
-    assert "hf3d-root" in out_html.read_text(encoding="utf-8")
-
-    fig = hep_fig.yields3d(INPUTS / "yields.json", return_figure=True)
-    assert isinstance(fig, hep_fig.Figure)
-    assert fig.to_png(dpi=90.0).startswith(b"\x89PNG")
-
-

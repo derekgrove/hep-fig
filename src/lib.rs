@@ -13,6 +13,7 @@
 //! - [`zscore`]: post-fit z-score histograms (`Analysis.root`);
 //! - [`plots`]: standardized analysis-agnostic JSON-driven plots (`brazil`, `nll`, `matrix`, `overlay`, `forest`,
 //!   `gof`, `eff`, `roc`) plus machine-readable [`plots::schema`] definitions;
+//! - [`yields_report`]: finished studies as one offline HTML page, or one of them as a static 3D figure;
 //! - [`stats`]: the special functions behind Z_bi and Clopper-Pearson intervals;
 //! - [`styles`]: the look (`ku`: multi-pad CMS/KU figure suite including [`styles::ku::yield_tables`] and
 //!   [`styles::ku::points`], plus `combine`: Combine's `plotImpacts.py` layout);
@@ -36,5 +37,5 @@ pub mod significance;
 pub mod stack;
 pub mod stats;
 pub mod styles;
-pub mod yields3d;
+pub mod yields_report;
 pub mod zscore;

@@ -668,6 +668,17 @@ fn main() {
         );
     }
 
+    // 26. Yields report: static 3D figure of one run
+    run_cli(
+        &bin,
+        &[
+            "yields-report",
+            &inp("yields_report/current"),
+            "--out",
+            &fig("yields_report.png"),
+        ],
+    );
+
     // Cross-experiment theme showcase: the exact same brazil.json rendered in CMS, ATLAS, LHCb, and ALICE themes
     for (exp, status) in [
         ("cms", "Preliminary"),

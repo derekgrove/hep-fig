@@ -6,7 +6,7 @@ pub mod limits;
 pub mod plots;
 pub mod points;
 pub mod tables;
-pub mod yields3d;
+pub mod yields_report;
 pub mod zscore;
 
 use std::path::{Path, PathBuf};
@@ -560,7 +560,7 @@ pub fn collect_cutflow2d_canvases(args: &[String]) -> Result<Vec<Canvas>, String
 }
 
 /// Render any Combine/ROOT workflow command (`stack`, `limits`, `impacts`, `tables`, `cutflow2d`,
-/// `significance`, `zscore`, `points`, or `yields3d`) directly into in-memory [`Canvas`] pages without writing files.
+/// `significance`, `zscore`, `points`, or `yields-report`) directly into in-memory [`Canvas`] pages without writing files.
 #[allow(dead_code)]
 pub fn render_workflow(kind: &str, args: &[String]) -> Result<Vec<Canvas>, String> {
     let pages = match kind.trim().to_ascii_lowercase().as_str() {
@@ -572,10 +572,10 @@ pub fn render_workflow(kind: &str, args: &[String]) -> Result<Vec<Canvas>, Strin
         "significance" => collect_significance_canvases(args)?,
         "zscore" => zscore::collect_canvases(args)?,
         "points" => points::collect_canvases(args)?,
-        "yields3d" => yields3d::collect_canvases(args)?,
+        "yields-report" => yields_report::collect_canvases(args)?,
         other => {
             return Err(format!(
-                "unknown workflow '{other}' (expected one of: stack, limits, impacts, tables, cutflow2d, significance, zscore, points, yields3d)"
+                "unknown workflow '{other}' (expected one of: stack, limits, impacts, tables, cutflow2d, significance, zscore, points, yields-report)"
             ))
         }
     };

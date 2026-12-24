@@ -2457,6 +2457,7 @@ pub const SCHEMA_NAMES: &[&str] = &[
     "impacts",
     "limits",
     "zscore",
+    "yields-report",
     "brazil",
     "nll",
     "matrix",
@@ -2580,6 +2581,7 @@ pub fn schema(name: &str) -> Option<&'static str> {
   "input": "Any ROOT file containing top-level TH1F, TH1D, or TH1I histograms"
 }"#,
         ),
+        "yields-report" => Some(crate::yields_report::contract::SCHEMA),
         _ => None,
     }
 }

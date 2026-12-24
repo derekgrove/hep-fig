@@ -253,7 +253,7 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn base64_encode(bytes: &[u8]) -> String {
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -1523,6 +1523,12 @@ fn svg_header(w: f64, h: f64, page: (f64, f64)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_fills_up_with_equal_signs() {
+        let texts = ["", "M", "Ma", "Man", "Many"].map(|text| base64_encode(text.as_bytes()));
+        assert_eq!(texts, ["", "TQ==", "TWE=", "TWFu", "TWFueQ=="]);
+    }
 
     #[test]
     fn crop_to_ink_keeps_the_marks_and_a_margin() {

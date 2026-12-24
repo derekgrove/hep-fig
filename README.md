@@ -11,7 +11,7 @@ Analysis-agnostic publication figures for HEP statistical fits, without a ROOT i
 | `hep-fig points` | Multi-fit expected significance comparison (1–4 series) | JSON specification (`points_spec.json`) |
 | `hep-fig cutflow2d` | 2D yield and sensitivity tables (`yield`, `raw`, `effective`, `SoB`, `SoverSqrtB`, `Zbi`) | `yields.json` / `flattened.json` + groups TOML/YAML |
 | `hep-fig tables` | Cropped 2D yield tables with a leading `Sum` column, custom labels, and brackets | `yields.json` + tables TOML/YAML + labels JSON |
-| `hep-fig yields3d` | Self-contained offline interactive Yield Table / 3D / 2D yields explorer (HTML) & static side-by-side 3D PDF/PNG/SVG (multi-era, process/fake partitions, optional `--hists` in-bin 1D distributions) | `yields.json` (or `--era NAME=FILE`) + optional `--hists` |
+| `hep-fig yields-report` | One offline HTML page for up to 9 finished studies: yield table, 3D and 2D views, distributions inside every bin, and an optional 95% CL exclusion contour; or a static 3D figure of one study | One folder per study with `yields.json` and optional `hists.json` and `limits.json` ([guide](docs/yields_report.md)) |
 | `hep-fig impacts` | Combine-style nuisance pulls and ±1σ POI impacts (pages of 30 parameters) | `impacts.json` (combineTool or combine-fit) |
 | `hep-fig impacts --style custom` | Grouped post-fit nuisance scale factors or pulls | `impacts.json` (+ optional datacard) |
 | `hep-fig limits` | 2D mass-plane 95% CL upper limits with expected ±1σ and observed contours (`can_MC`, `can_dM`), fractional-mass support, 19 reversible palettes, and auto-rasterized dense PDFs | CollectLimits or combine-fit `limits.json` (+ optional `--xsec`) |
@@ -34,7 +34,7 @@ Analysis-agnostic publication figures for HEP statistical fits, without a ROOT i
 | `hep-fig table2d` | **Core archetype:** 2D categorical correlation/migration matrices & yield tables with auto-rotated labels, contrast-aware annotations, dividers & brackets | JSON specification (`table2d.json`) |
 | `hep-fig summary1d` | **Core archetype:** 1D horizontal forest/impacts or vertical significance/pull summaries (unbounded series, stat+syst bars, signed bars, ref bands) | JSON specification (`summary1d.json`) |
 | `hep-fig figure` | **Declarative Scene IR:** arbitrary multi-panel (`single`/`stack_v`/`grid`/`inset`), right sidebar, dual axes & 15 z-ordered layer types | JSON specification (`figure.json`) |
-| `hep-fig schema` | Machine-readable JSON input schema and CLI syntax for any of the 26 figures (for scripts & LLMs) | `[figure]` or `--all` |
+| `hep-fig schema` | Machine-readable JSON input schema and CLI syntax for any of the 27 figures (for scripts & LLMs) | `[figure]` or `--all` |
 
 ROOT files are read natively via [hep-root](https://crates.io/crates/hep-root); no ROOT install is required. All outputs can be written as vector `.pdf`, `.svg`, or raster `.png` (`--format`, `--dpi`).
 
@@ -94,7 +94,7 @@ spec_json = fig.to_json()        # 1:1 declarative JSON spec for `hep-fig figure
 
 - **Jupyter / IPython display:** `Figure` implements `_repr_png_()`, rendering inline with embedded fonts.
 - **Fit-framework workflows & KU preset isolation:** `hep_fig.stack(...)`, `significance(...)`, `cutflow2d(...)`, `tables(...)`, `impacts(...)`, `limits(...)`, and `zscore(...)` (also grouped under `hep_fig.presets.ku`) support `preset="ku" | "generic"`, full cross-experiment themes (`experiment="atlas"`, etc.), and `return_figure=True` to return in-memory multi-page `Figure` objects without writing temporary files.
-- **Schema discovery & LLM workflows:** `hep_fig.available_plots()` lists all 26 figure types, `hep_fig.available_experiments()` lists all 6 experiment themes (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`), `hep_fig.schema("dist1d")` returns the structured JSON schema as a `dict`, and `hep_fig.render(kind, spec)` dispatches generically by plot name.
+- **Schema discovery & LLM workflows:** `hep_fig.available_plots()` lists all 27 figure types, `hep_fig.available_experiments()` lists all 6 experiment themes (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`), `hep_fig.schema("dist1d")` returns the structured JSON schema as a `dict`, and `hep_fig.render(kind, spec)` dispatches generically by plot name.
 - **In-process CLI:** `hep_fig.cli(["dist1d", "spec.json", "--out", "out.pdf"])` runs any CLI command in-process, or run `hep-fig` / `python -m hep_fig` from the shell.
 
 ## `hep-fig stack`
@@ -222,6 +222,17 @@ hep-fig tables yields.json --tables groups.toml --labels table_labels.json --lum
 
 From Rust: `hep_fig::styles::ku::yield_tables`, `hep_fig::styles::ku::yield_tables_with_options`, and `hep_fig::styles::ku::write_yield_tables`.
 
+## `hep-fig yields-report`
+
+Compare finished studies bin by bin on one HTML page that works offline, or draw one of them as a static 3D figure:
+
+```bash
+hep-fig yields-report docs/examples/inputs/yields_report/current docs/examples/inputs/yields_report/tight --out compare.html
+hep-fig yields-report docs/examples/inputs/yields_report/current --show region=2ℓ --out yields_report.pdf
+```
+
+In Python: `hep_fig.yields_report({"Current ID": "runs/current", "Tight ID": "runs/tight"}, out="compare.html")`. A study is a folder with a `yields.json`; **[Yields report](docs/yields_report.md)** shows how to write one from NumPy arrays or a pandas table, how to read the page, and all keys and options.
+
 ## `hep-fig impacts`
 
 ### Combine style (default)
@@ -312,7 +323,7 @@ All 12 JSON-driven plots share consistent layout and styling primitives: named/h
 Inspect any figure's exact JSON specification and CLI options at any time (useful for both scripts and LLM workflows):
 
 ```bash
-hep-fig schema           # list all 20 supported figure names
+hep-fig schema           # list all 27 supported figure names
 hep-fig schema hist      # print JSON fields and minimal example for `hist`
 hep-fig schema --all     # dump all schemas
 ```
@@ -371,6 +382,7 @@ label = "Signal (m = 300 GeV)"
 | `src/impacts.rs` | `impacts.json` parser, pull/impact ranking, PDG rounding |
 | `src/limits.rs` | Limits JSON parser and mass-pair decoding |
 | `src/zscore.rs` | Top-level ROOT `TH1` reader preserving stored statistics |
+| `src/yields_report/` | The yields report: input files, which runs may share a page, contour lines, page and static figure; `assets/` holds the scripts and styles of the page |
 | `src/scene/` | Declarative Scene IR (`spec.rs`, `layout.rs`, `render.rs`) and 5 core semantic archetypes (`dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`) |
 | `src/plots/` | Cross-experiment themes (`theme.rs`), 12 standardized JSON-driven HEP plots (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist2d`), and `schema` registry |
 | `src/cli.rs` & `src/cmd/` | Shared CLI implementation backing both the Rust binary and Python `hep-fig` console script |
@@ -379,8 +391,10 @@ label = "Signal (m = 300 GeV)"
 | `src/styles/` | Theme-aware generic workflows (`--preset generic`) plus isolated KU/CMS (`--preset ku`) and Combine `plotImpacts.py` styles |
 | `src/render/` | Pure-Rust SVG/PDF/PNG canvas, polygon clipping/hatching, embedded fonts, TLatex layout, categorical/bracket/secondary axes, unified multi-column legend, smoothed marching squares & Delaunay interpolation |
 | `docs/figures.md` | Visual figure gallery with rendered PNGs and minimal commands |
+| `docs/yields_report.md` | Yields report: guide, input files, and page format |
 | `examples/render_gallery.rs` | Reproducible generator for all gallery fixtures and figures |
 | `tests/python/test_hep_fig.py` | End-to-end Python API and bundled CLI tests |
+| `tests/python/test_yields_report.py` | Yields report from Python and the CLI; with Node.js, the scripts in `tests/js/` compare a page, and what its viewer shows, with the input files |
 
 ## Licences
 

@@ -15,6 +15,8 @@ Style C Hybrid Python API
 - **KU Combine/ROOT workflows** (:mod:`hep_fig.presets.ku` and top-level aliases :func:`stack`,
   :func:`tables`, :func:`cutflow2d`, :func:`impacts`, :func:`limits`, :func:`significance`,
   :func:`zscore`) accept ROOT/JSON/TOML/YAML paths directly.
+- **Yields report** (:func:`yields_report`) turns the folders of finished runs into one offline HTML page, or one run
+  into a static 3D figure.
 """
 
 from __future__ import annotations
@@ -67,12 +69,12 @@ try:
         run_cli,
         run_command,
         schema_json,
-        yields3d_html,
+        yields_report_html,
     )
 
     Figure.register(RenderedFigure)
 except ImportError:
-    __version__ = "1.3.0-dev"
+    __version__ = "2.0.0-dev"
 
     class RenderedFigure:  # type: ignore[no-redef]
         """Placeholder when the native Rust extension ``hep_fig._native`` is not built."""
@@ -96,7 +98,7 @@ except ImportError:
     run_cli = _missing_native  # type: ignore[assignment]
     run_command = _missing_native  # type: ignore[assignment]
     schema_json = _missing_native  # type: ignore[assignment]
-    yields3d_html = _missing_native  # type: ignore[assignment]
+    yields_report_html = _missing_native  # type: ignore[assignment]
 
 __all__ = [
     "DEFAULT_PALETTE",
@@ -147,8 +149,7 @@ __all__ = [
     "syst_breakdown",
     "table2d",
     "tables",
-    "yields3d",
-    "yields3d_html",
+    "yields_report",
     "zscore",
 ]
 
@@ -515,115 +516,83 @@ def points(spec: SpecInput = None, *, out: PathLike | None = None, dpi: float = 
     return render("points", spec, out=out, dpi=dpi, **kwargs)
 
 
-def yields3d(
-    input: PathLike | None = None,
+def yields_report(
+    runs: PathLike | Sequence[PathLike] | Mapping[str, PathLike],
     *,
-    era: Mapping[str, PathLike] | Sequence[str] | None = None,
-    hists: PathLike | None = None,
-    limits: PathLike | None = None,
-    compare: PathLike | None = None,
-    stitch: Mapping[str, PathLike] | Sequence[str | PathLike] | PathLike | None = None,
-    sideband_label: str | None = None,
     out: PathLike | None = None,
-    format: str | None = None,
-    dpi: float | None = None,
-    signal: str | Sequence[str] | None = None,
-    signal_select: str | None = None,
-    bkg_mode: str | None = None,
+    title: str | None = None,
+    contour_open: bool = False,
+    limits: bool = True,
+    hists: bool = True,
+    allow_mismatch: str | None = None,
+    theme: str | None = None,
     view: str | None = None,
-    processes: PathLike | None = None,
-    bins: PathLike | None = None,
-    region: str | None = None,
-    tier: str | None = None,
-    x_axis: str | None = None,
-    y_axis: str | None = None,
-    yaw: float | None = None,
-    pitch: float | None = None,
+    show: Mapping[str, str | Sequence[float | None]] | None = None,
+    rows: str | None = None,
+    columns: str | None = None,
+    signal: str | None = None,
+    background: str | None = None,
     log_z: bool = False,
     match_z: bool = False,
-    embed: bool = False,
-    theme: str | None = None,
-    lumi: str | float | None = None,
-    title: str | None = None,
-    subtitle: str | None = None,
-    experiment: str | None = None,
-    status: str | None = None,
-    cms_label: str | None = None,
+    yaw: float | None = None,
+    pitch: float | None = None,
+    dpi: float | None = None,
     return_html: bool = False,
     return_figure: bool = False,
 ) -> Any:
-    """Render an interactive Yield Table / 3D / 2D HTML explorer or static side-by-side 3D figure from ``yields.json``.
+    """Put finished runs on one offline HTML page, or draw one run as a static 3D figure.
 
-    Pass ``return_html=True`` to receive the interactive HTML string in memory, ``return_figure=True``
-    to receive an in-memory static 3D :class:`RenderedFigure`, or ``out=...`` to write to disk.
+    *runs* is the folder of a run, a list of folders, or a dict from label to folder. ``docs/yields_report.md`` says
+    what such a folder holds. *show* picks a part of the bins, e.g. ``{"region": "2ℓ", "met": [300, None]}`` with
+    ``None`` for an open end; all other options are the ones of ``hep-fig yields-report``.
+
+    Writes *out* (``.html``, ``.pdf``, ``.png`` or ``.svg``; default ``yields_report.html``) and returns the written
+    paths. ``return_html=True`` returns the page as a string instead, ``return_figure=True`` the 3D figure.
     """
-    args: list[str] = []
-    if input is not None:
-        args.append(os.fspath(input))
-    if era is not None:
-        if isinstance(era, Mapping):
-            for era_name, era_path in era.items():
-                args.extend(["--era", f"{era_name}={os.fspath(era_path)}"])
-        else:
-            for item in era:
-                args.extend(["--era", str(item)])
-
-    def _opt(flag: str, val: Any) -> None:
-        if val is not None:
-            args.extend([flag, os.fspath(val) if isinstance(val, os.PathLike) else str(val)])
-
-    _opt("--hists", hists)
-    _opt("--limits", limits)
-    _opt("--compare", compare)
-    if stitch is not None:
-        if isinstance(stitch, Mapping):
-            for label, page_path in stitch.items():
-                args.extend(["--stitch", f"{label}={os.fspath(page_path)}"])
-        elif isinstance(stitch, (str, os.PathLike)):
-            args.extend(["--stitch", os.fspath(stitch)])
-        else:
-            for item in stitch:
-                args.extend(["--stitch", os.fspath(item) if isinstance(item, os.PathLike) else str(item)])
-    _opt("--sideband-label", sideband_label)
-    _opt("--out", out)
-    _opt("--format", format)
-    _opt("--dpi", dpi)
-    if signal is not None:
-        if isinstance(signal, str):
-            args.extend(["--signal", signal])
-        else:
-            for pat in signal:
-                args.extend(["--signal", str(pat)])
-    _opt("--signal-select", signal_select)
-    _opt("--bkg-mode", bkg_mode)
-    _opt("--view", view)
-    _opt("--processes", processes)
-    _opt("--bins", bins)
-    _opt("--region", region)
-    _opt("--tier", tier)
-    _opt("--x-axis", x_axis)
-    _opt("--y-axis", y_axis)
-    _opt("--yaw", yaw)
-    _opt("--pitch", pitch)
-    if log_z:
-        args.append("--log-z")
-    if match_z:
-        args.append("--match-z")
-    if embed:
-        args.append("--embed")
-    _opt("--theme", theme)
-    _opt("--lumi", lumi)
-    _opt("--title", title)
-    _opt("--subtitle", subtitle)
-    _opt("--experiment", experiment)
-    _opt("--status", status)
-    _opt("--cms-label", cms_label)
+    if (out is not None) + return_html + return_figure > 1:
+        raise ValueError("choose one of out, return_html and return_figure")
+    if isinstance(runs, Mapping):
+        args = [f"{label}={os.fspath(folder)}" for label, folder in runs.items()]
+    elif isinstance(runs, (str, os.PathLike)):
+        args = [os.fspath(runs)]
+    else:
+        args = [os.fspath(folder) for folder in runs]
+    options = {
+        "--out": None if out is None else os.fspath(out),
+        "--title": title,
+        "--allow-mismatch": allow_mismatch,
+        "--theme": theme,
+        "--view": view,
+        "--rows": rows,
+        "--columns": columns,
+        "--signal": signal,
+        "--background": background,
+        "--yaw": yaw,
+        "--pitch": pitch,
+        "--dpi": dpi,
+    }
+    for name, value in options.items():
+        if value is not None:
+            args += [name, str(value)]
+    for dimension, value in (show or {}).items():
+        if not isinstance(value, str):
+            low, high = value
+            value = ("-inf" if low is None else f"{low:.15g}") + "-" + ("inf" if high is None else f"{high:.15g}")
+        args += ["--show", f"{dimension}={value}"]
+    flags = {
+        "--contour-open": contour_open,
+        "--no-limits": not limits,
+        "--no-hists": not hists,
+        "--log-z": log_z,
+        "--match-z": match_z,
+    }
+    args += [name for name, on in flags.items() if on]
 
     if return_html:
-        return yields3d_html(args)
+        return yields_report_html(args)
     if return_figure:
-        return render_workflow("yields3d", args)
-    return list(run_command(["yields3d", *args]))
+        return render_workflow("yields-report", args)
+    return list(run_command(["yields-report", *args]))
 
 
 def cli(args: Sequence[str]) -> int:

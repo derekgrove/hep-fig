@@ -34,8 +34,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: pip install maturin==$MATURIN pytest
+      - run: pip install maturin==$MATURIN pytest numpy pandas
       - run: maturin build --locked --out dist
       - run: pip install --no-index --no-deps --find-links dist hep-fig
-      - run: pytest -v tests/python/test_hep_fig.py
+      - run: pytest -v tests/python/test_hep_fig.py tests/python/test_yields_report.py
       - run: hep-fig --version && hep-fig schema
