@@ -313,6 +313,7 @@ they are: write "Δm", not "#Delta m". Every file may be gzipped (`yields.json.g
 | key | needed | meaning |
 |---|---|---|
 | `points` | yes | for each model a list of `[x, y, r]` with the expected 95% CL limit r on the signal strength. Points without a signal in `yields.json` are fine; they make the contour smoother. Two signals of the model must not lie at the same point, because r would belong to both |
+| `contour` | no | for each model the lines of r = 1 as lists of `[x, y]`, if you have worked them out yourself, for example for a figure in a paper. The page then draws exactly these. Without them it interpolates r in a straight way between the points |
 | `references` | no | contours to compare with, `{label, color?, points}`, drawn dashed on pages with a single run |
 | `provenance` | no | how the limits were made; stays in the file, the page does not show it |
 

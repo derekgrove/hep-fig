@@ -311,9 +311,9 @@ fn run_metadata(run: &Run, streams: &Streams, alone: bool) -> Value {
             })).collect::<Value>(),
             "same_as": streams.same_as,
         })),
-        "limits": run.limits.as_ref().map(|limits| limit_points(&limits.points)),
+        "limits": run.limits.as_ref().map(|limits| limit_points(&limits.points, &limits.contour)),
         "references": references.map(|r| json!({
-            "label": r.label, "color": r.color, "limits": limit_points(&r.points),
+            "label": r.label, "color": r.color, "limits": limit_points(&r.points, &BTreeMap::new()),
         })).collect::<Value>(),
         "provenance": run.provenance,
         "files": run.files.iter().map(|file| json!({
@@ -322,12 +322,16 @@ fn run_metadata(run: &Run, streams: &Streams, alone: bool) -> Value {
     })
 }
 
-/// The limit points of every model with the lines of r = 1 through them.
-fn limit_points(points: &BTreeMap<String, Vec<[f64; 3]>>) -> Value {
+/// The limit points of every model with the lines of r = 1: those of the file, or else lines through the points.
+fn limit_points(
+    points: &BTreeMap<String, Vec<[f64; 3]>>,
+    contour: &BTreeMap<String, Vec<Vec<[f64; 2]>>>,
+) -> Value {
     let filled = points.iter().filter(|(_, points)| !points.is_empty());
     let entry = |(model, points): (&String, &Vec<[f64; 3]>)| {
         let column = |i: usize| points.iter().map(|p| p[i]).collect::<Value>();
-        let lines = limits::lines(points);
+        let given = contour.get(model).cloned();
+        let lines = given.unwrap_or_else(|| limits::lines(points));
         let entry = json!({"x": column(0), "y": column(1), "r": column(2), "lines": lines});
         (model.clone(), entry)
     };
@@ -521,6 +525,31 @@ mod tests {
         points.get_mut("slepton").unwrap()[0][2] = 1.025009;
         let page = meta(&[run], &Options::default());
         assert_eq!(page["runs"][0]["limits"]["slepton"]["r"][0], 1.025009);
+    }
+
+    #[test]
+    fn the_contour_of_the_file_replaces_the_own_one() {
+        let [mut run, _] = examples();
+        let given = vec![
+            vec![[150.0, 10.0], [171.5, 20.0]],
+            vec![[90.0, 5.0], [95.0, 6.0]],
+        ];
+        let own = meta(&[run.clone()], &Options::default());
+        let limits = run.limits.as_mut().unwrap();
+        limits.contour = BTreeMap::from([("slepton".to_string(), given.clone())]);
+        let page = meta(&[run.clone()], &Options::default());
+        let drawn = &page["runs"][0]["limits"]["slepton"];
+        assert_eq!(drawn["lines"], json!(given));
+        assert_ne!(drawn["lines"], own["runs"][0]["limits"]["slepton"]["lines"]);
+        assert_eq!(drawn["r"], own["runs"][0]["limits"]["slepton"]["r"]);
+        // Worked out, and nothing found: then nothing is drawn.
+        run.limits
+            .as_mut()
+            .unwrap()
+            .contour
+            .insert("slepton".into(), Vec::new());
+        let page = meta(&[run], &Options::default());
+        assert_eq!(page["runs"][0]["limits"]["slepton"]["lines"], json!([]));
     }
 
     #[test]

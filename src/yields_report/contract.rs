@@ -225,6 +225,8 @@ pub struct SignalHists {
 #[derive(Debug, Clone, Default)]
 pub struct Limits {
     pub points: BTreeMap<String, Vec<[f64; 3]>>,
+    /// Lines `[x, y]` that the file gives for a model. The page draws them instead of its own.
+    pub contour: BTreeMap<String, Vec<Vec<[f64; 2]>>>,
     pub references: Vec<Reference>,
 }
 
@@ -335,6 +337,8 @@ struct LimitsFile {
     version: Option<String>,
     #[serde(deserialize_with = "by_key")]
     points: BTreeMap<String, Vec<[f64; 3]>>,
+    #[serde(default, deserialize_with = "by_key")]
+    contour: BTreeMap<String, Vec<Vec<[f64; 2]>>>,
     #[serde(default)]
     references: Vec<Reference>,
     #[serde(default, rename = "provenance", deserialize_with = "by_key")]
@@ -1035,6 +1039,19 @@ fn hists_of(mut file: HistsFile, yields: Yields) -> Result<Hists, String> {
 fn limits_of(mut file: LimitsFile, run: &Run) -> Result<Limits, String> {
     check_kind(file.schema, file.version, LIMITS)?;
     check_points("points", &file.points, run)?;
+    for (model, lines) in &file.contour {
+        if file.points.get(model).is_none_or(Vec::is_empty) {
+            bail!("contour: \"{model}\" has no limits in \"points\"");
+        }
+        for (i, line) in lines.iter().enumerate() {
+            if line.len() < 2 {
+                bail!("contour.{model}[{i}]: a line needs at least two points [x, y]");
+            }
+            for [x, y] in line {
+                check_size(format_args!("contour.{model}[{i}]"), x.abs().max(y.abs()))?;
+            }
+        }
+    }
     for (i, reference) in file.references.iter_mut().enumerate() {
         fill_color("references", i, &mut reference.color, GREY)?;
         check_points(&format!("references[{i}].points"), &reference.points, run)?;
@@ -1053,6 +1070,7 @@ fn limits_of(mut file: LimitsFile, run: &Run) -> Result<Limits, String> {
     }
     Ok(Limits {
         points: file.points,
+        contour: file.contour,
         references: file.references,
     })
 }
@@ -1416,6 +1434,7 @@ pub const SCHEMA: &str = r##"{
       "schema": "hep-fig/limits",
       "version": "1.0",
       "points": "{model: [[x, y, r], ...]} — expected 95% CL limits on the signal strength",
+      "contour": "{model: [[[x, y], ...], ...]} (optional) — the lines of r = 1, if you have worked them out yourself; without them the page interpolates r between the points",
       "references": "[{label, color?, points}] (optional) — other results, drawn dashed on pages with one run",
       "provenance": "object (optional)"
     }
@@ -1720,6 +1739,9 @@ limits | /points/T/1 | [100, 90] | points.T[1]: length 2 is given, but a point [
 limits | /points/T/1/0 | 1e300 | points.T[1]: 1e300 is too large; a page holds numbers up to 1e30
 limits | /points/T/1/2 | 0 | points.T[1]: r is 0.0, but must be above 0 and at most 1e30
 limits | /points/T/1/2 | 1e300 | points.T[1]: r is 1e300, but must be above 0 and at most 1e30
+limits | /contour | {"S": []} | contour: "S" has no limits in "points"
+limits | /contour | {"T": [[[100, 90]]]} | contour.T[0]: a line needs at least two points [x, y]
+limits | /contour | {"T": [[[100, 90], [1e300, 90]]]} | contour.T[0]: 1e300 is too large; a page holds numbers up to 1e30
 limits | /references/0/label | - | "label" is missing at references[0]
 limits | /references/0/points/T/0/2 | -1 | references[0].points.T[0]: r is -1.0, but must be above 0 and at most 1e30
 "##;
