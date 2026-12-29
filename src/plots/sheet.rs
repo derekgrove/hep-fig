@@ -3,7 +3,7 @@
 
 use crate::render::axis::{pixel as pix, Divisions, HorizontalAxis, Side, VerticalAxis};
 use crate::render::pad::{Frame, PadRect};
-use crate::render::{Canvas, Color, Latex, Pad};
+use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
 use super::{
     dotted_grid, draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header,
@@ -112,6 +112,31 @@ impl<'a> Sheet<'a> {
     /// Pixel y of `y`, or of the floor if `y` is below it.
     pub fn y_above_floor(&self, y: f64) -> f64 {
         self.f.py(self.f.uy(y.max(self.floor())))
+    }
+
+    /// The pixels of a curve, which goes along the floor where it is below it.
+    pub fn curve(&self, x: &[f64], y: &[f64]) -> Vec<(f64, f64)> {
+        x.iter()
+            .zip(y)
+            .map(|(&x, &y)| (self.f.px(self.f.ux(x)), self.y_above_floor(y)))
+            .collect()
+    }
+
+    /// A marker at the data point `at` on a bar from `low` to `high`.
+    pub fn data_point(
+        &mut self,
+        at: (f64, f64),
+        (low, high): (f64, f64),
+        pen: &Stroke,
+        look: MarkerLook,
+    ) {
+        let f = self.f;
+        let (x, y) = (f.px(f.ux(at.0)), self.y_above_floor(at.1));
+        let (bottom, top) = (self.y_above_floor(low), self.y_above_floor(high));
+        self.c.line(x, bottom, x, top, pen);
+        self.obstacles.push_segment((x, bottom), (x, top), 0.7);
+        self.obstacles.push_point(x, y, 1.0);
+        self.marker(&f, (x, y), at, look);
     }
 
     /// Draw a marker for the data point `at` of the frame `f`, now or, if the frame must not cut it, with

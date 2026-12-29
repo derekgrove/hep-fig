@@ -1,23 +1,495 @@
 //! The binned specs (`hep-fig hist`, `hist2d`, `overlay`, `spectrum`, `massfit`) and what all specs share.
 
-use hep_fig::plots::hist;
+use hep_fig::plots::{hist, hist2d, massfit, overlay, spectrum};
+use serde_json::{json, Value};
 
 use super::soon;
 
-fn draw_hist(spec: serde_json::Value) -> Result<String, String> {
-    let text = spec.to_string();
-    soon(&text.clone(), move || {
-        hist::draw(&hist::HistSpec::from_json(&text)?).map(|canvas| canvas.svg())
+/// The SVG of the figure that the JSON `text` describes for `hep-fig <plot>`, or why there is none.
+fn draw(plot: &str, text: &str) -> Result<String, String> {
+    let (plot, text) = (plot.to_string(), text.to_string());
+    soon(&format!("{plot} {text}"), move || {
+        let canvas = match plot.as_str() {
+            "hist" => hist::draw(&hist::HistSpec::from_json(&text)?),
+            "hist2d" => hist2d::draw(&hist2d::Hist2dSpec::from_json(&text)?),
+            "overlay" => overlay::draw(&overlay::OverlaySpec::from_json(&text)?),
+            "spectrum" => spectrum::draw(&spectrum::SpectrumSpec::from_json(&text)?),
+            "massfit" => massfit::draw(&massfit::MassFitSpec::from_json(&text)?),
+            _ => unreachable!("no plot {plot}"),
+        };
+        canvas.map(|canvas| canvas.svg())
     })
+}
+
+/// A plot, a spec it refuses, and why.
+const REFUSED: &[(&str, &str, &str)] = &[
+    (
+        "hist",
+        r#"{"histograms":[]}"#,
+        r#""histograms" cannot be empty"#,
+    ),
+    (
+        "hist",
+        r#"{"values":[]}"#,
+        "histogram[0].values cannot be empty",
+    ),
+    (
+        "hist",
+        r#"{"values":[1,"2"]}"#,
+        r#""values"[1] is not a number"#,
+    ),
+    (
+        "hist",
+        r#"{"edges":["a"],"values":[1]}"#,
+        r#""edges"[0] is not a number"#,
+    ),
+    (
+        "hist",
+        r#"{"edges":[0,0,1],"values":[1,2]}"#,
+        r#""edges" must be finite and strictly increasing with >= 2 values"#,
+    ),
+    (
+        "hist",
+        r#"{"bins":[1,0],"values":[1]}"#,
+        r#""bins" must be finite and strictly increasing with >= 2 values"#,
+    ),
+    (
+        "hist",
+        r#"{"edges":[0,1,2,3],"values":[1]}"#,
+        "histogram[0] has 1 values but 4 edges (expected 2 edges)",
+    ),
+    (
+        "hist",
+        r#"{"values":[1,2],"errors":[1]}"#,
+        "histogram[0].errors length mismatch",
+    ),
+    (
+        "hist",
+        r#"{"values":[1,2],"errors_lo":[1],"errors_hi":[1,1]}"#,
+        "histogram[0] errors_lo/errors_hi length mismatch",
+    ),
+    (
+        "hist",
+        r#"{"samples":[1,2],"weights":[1]}"#,
+        "histogram[0].weights length (1) != samples length (2)",
+    ),
+    (
+        "hist",
+        r#"{"values":[1],"vlines":["x"]}"#,
+        r#"vlines[0] missing numeric "x""#,
+    ),
+    (
+        "hist",
+        r#"{"values":[1,2],"bin_scale":"log"}"#,
+        "logarithmic bin edges require strictly positive lower bound",
+    ),
+    (
+        "hist",
+        r#"{"edges":[-2,-1],"values":[1],"log_x":true}"#,
+        "cannot determine valid x range (check positive edges for log_x)",
+    ),
+    (
+        "hist",
+        r#"{"values":[1,2],"log_x":true,"x_range":[0,5]}"#,
+        "log_x requires positive x_range lower bound (got 0)",
+    ),
+    (
+        "hist",
+        r#"{"values":[1,2],"log_y":true,"y_range":[-1,5]}"#,
+        "log_y requires positive y_range lower bound (got -1)",
+    ),
+    (
+        "hist",
+        r#"{"stacked":true,"histograms":[{"values":[1,2]},{"values":[1,2,3]}]}"#,
+        "stacked histograms must share identical bin edges (mismatch at index 1)",
+    ),
+    (
+        "hist2d",
+        "{}",
+        r#"missing 2D array "values", unbinned "x"/"y", or bands/overlays with x_range/y_range"#,
+    ),
+    ("hist2d", r#"{"values":[]}"#, r#""values" cannot be empty"#),
+    ("hist2d", r#"{"values":[1]}"#, "values[0] is not an array"),
+    ("hist2d", r#"{"values":[[]]}"#, "values[0] cannot be empty"),
+    (
+        "hist2d",
+        r#"{"values":[[1],2]}"#,
+        "values[1] is not an array",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[1]]}"#,
+        "values[1] has 1 columns, expected 2 to match x_edges",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,"a"]]}"#,
+        "values[0][1] is not a number",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"x_edges":[0,1]}"#,
+        "values columns (2) do not match x_edges (1 bins)",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"y_edges":[0,1]}"#,
+        "values rows (2) do not match y_edges (1 bins)",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"x_edges":[1,0]}"#,
+        r#""x_edges" must be strictly increasing with >= 2 finite values"#,
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"z_levels":[1]}"#,
+        r#""z_levels" must be strictly increasing with >= 2 finite values"#,
+    ),
+    (
+        "hist2d",
+        r#"{"x":[1],"y":[]}"#,
+        r#""x" and "y" must be non-empty arrays of equal length"#,
+    ),
+    (
+        "hist2d",
+        r#"{"x":[1],"y":[1],"weights":[]}"#,
+        r#""weights" length (0) != "x" length (1)"#,
+    ),
+    (
+        "hist2d",
+        r#"{"x":[1],"y":[1],"x_bins":[1]}"#,
+        r#""x_bins" must be strictly increasing with >= 2 finite values"#,
+    ),
+    (
+        "hist2d",
+        r#"{"x":[1],"y":[1],"y_edges":[3,2]}"#,
+        r#""y_edges" must be strictly increasing with >= 2 finite values"#,
+    ),
+    (
+        "hist2d",
+        r#"{"x":[-1],"y":[1],"log_x":true}"#,
+        "samples for x_edges contain no finite values in range",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"log_x":true,"x_edges":[-2,-1,0]}"#,
+        "log_x requires positive x_edges",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"log_y":true,"y_edges":[-2,-1,0]}"#,
+        "log_y requires positive y_edges",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"log_x":true,"x_range":[0,1]}"#,
+        "log_x requires positive x_range lower bound (got 0)",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"log_y":true,"y_range":[-1,1]}"#,
+        "log_y requires positive y_range lower bound (got -1)",
+    ),
+    (
+        "hist2d",
+        r#"{"vlines":[-1],"log_x":true,"y_range":[1,2]}"#,
+        "cannot determine x range: provide values, x_range, or bands/overlays",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"palette":["red"]}"#,
+        r#"custom "palette" array requires at least 2 colours"#,
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"palette":["red",1]}"#,
+        "palette[1] must be a colour string",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"palette":["red","mud"]}"#,
+        "palette[1]: unknown colour 'mud'",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"palette_stops":[[0,"red"]]}"#,
+        r#""palette_stops" requires at least 2 [stop, color] entries"#,
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"palette_stops":[0,1]}"#,
+        "palette_stops[0] must be [stop, color]",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"palette_stops":[["a","red"],[1,"red"]]}"#,
+        "palette_stops[0][0] is not a number",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"palette_stops":[[0,1],[1,"red"]]}"#,
+        "palette_stops[0][1] is not a string",
+    ),
+    (
+        "hist2d",
+        r#"{"values":[[1,2],[3,4]],"palette_stops":[[0,"mud"],[1,"red"]]}"#,
+        "palette_stops[0]: unknown colour 'mud'",
+    ),
+    (
+        "hist2d",
+        r#"{"bands":[{}]}"#,
+        "bands[0] needs polygon/polygons, x+y, or x_lo/y_lo/x_hi/y_hi",
+    ),
+    (
+        "hist2d",
+        r#"{"bands":[{"polygon":3}]}"#,
+        "bands[0].polygon must be an array of [x, y] pairs",
+    ),
+    (
+        "hist2d",
+        r#"{"bands":[{"polygons":[[1]]}]}"#,
+        "bands[0].polygons[0][0] must be [x, y]",
+    ),
+    (
+        "hist2d",
+        r#"{"bands":[{"polygon":[["a",1]]}]}"#,
+        "bands[0].polygon[0][0] is not a number",
+    ),
+    (
+        "hist2d",
+        r#"{"bands":[{"polygon":[[1]]}]}"#,
+        "bands[0].polygon[0][1] is not a number",
+    ),
+    (
+        "hist2d",
+        r#"{"bands":[{"x":[1,2],"y":[1,2]}]}"#,
+        "bands[0] x/y polygon needs >= 3 matching points",
+    ),
+    (
+        "hist2d",
+        r#"{"bands":[{"x_lo":[1],"y_lo":[1],"x_hi":[1],"y_hi":[1]}]}"#,
+        "bands[0] x_lo/y_lo/x_hi/y_hi length mismatch",
+    ),
+    (
+        "hist2d",
+        r#"{"overlays":[{"x":[1],"y":[]}]}"#,
+        "overlays[0] x/y length mismatch",
+    ),
+    (
+        "overlay",
+        r#"{"edges":[1],"series":[{"values":[1,2]}]}"#,
+        r#""edges" must have at least 2 entries"#,
+    ),
+    (
+        "overlay",
+        r#"{"edges":[1,1],"series":[{"values":[1,2]}]}"#,
+        r#""edges" must be strictly increasing"#,
+    ),
+    (
+        "overlay",
+        r#"{"edges":[0,1,2]}"#,
+        r#"missing array "series""#,
+    ),
+    (
+        "overlay",
+        r#"{"edges":[0,1,2],"series":[]}"#,
+        r#""series" cannot be empty"#,
+    ),
+    (
+        "overlay",
+        r#"{"edges":[0,1],"series":[{"values":[1,2]}]}"#,
+        "series[0].values has length 2, expected 1",
+    ),
+    (
+        "overlay",
+        r#"{"edges":[0,1,2],"series":[{"values":[1,2],"errors":[1]}]}"#,
+        "series[0].errors has length 1, expected 2",
+    ),
+    (
+        "overlay",
+        r#"{"edges":[0,1,2],"series":[{"values":[1,2]},{"values":[2,1]}],"ratio_ref":7}"#,
+        "ratio_ref 7 out of range (0..2)",
+    ),
+    ("spectrum", "{}", r#"missing array "series""#),
+    (
+        "spectrum",
+        r#"{"series":[]}"#,
+        r#""series" cannot be empty"#,
+    ),
+    (
+        "spectrum",
+        r#"{"series":[{"x":[1],"y":[]}]}"#,
+        r#"series[0] requires non-empty equal-length "x" and "y""#,
+    ),
+    (
+        "spectrum",
+        r#"{"series":[{"x":[1],"y":[1],"stat":[]}]}"#,
+        "series[0] uncertainty array length mismatch",
+    ),
+    (
+        "spectrum",
+        r#"{"series":[{"x":[1,2],"y":[1,2]}],"theory":[{"x":[1],"y":[1]}]}"#,
+        r#"theory[0] requires matching "x" and "y" (>= 2 points)"#,
+    ),
+    (
+        "massfit",
+        r#"{"edges":[0,0],"counts":[3,5],"fit_x":[0,2],"fit_y":[3,5]}"#,
+        r#""edges" must be strictly increasing with >= 2 values"#,
+    ),
+    (
+        "massfit",
+        r#"{"x":[1],"counts":[3,5],"fit_x":[0,2],"fit_y":[3,5]}"#,
+        r#""x" requires at least 2 points"#,
+    ),
+    (
+        "massfit",
+        r#"{"x":[1,2,3],"counts":[3,5],"fit_x":[0,2],"fit_y":[3,5]}"#,
+        r#""counts" length 2 does not match 3 bins"#,
+    ),
+    (
+        "massfit",
+        r#"{"x":[1,2],"counts":[3,5],"fit_x":[0,2],"fit_y":[3,5],"errors":[1]}"#,
+        r#""errors" length 1 does not match 2 bins"#,
+    ),
+    (
+        "massfit",
+        r#"{"x":[1,2],"counts":[3,5],"fit_x":[0,2],"fit_y":[3,5],"pulls":[1]}"#,
+        r#""pulls" length 1 does not match 2 bins"#,
+    ),
+    (
+        "massfit",
+        r#"{"x":[1,2],"counts":[3,5],"fit_x":[0,2],"fit_y":[3]}"#,
+        r#""fit_x" and "fit_y" must have equal length >= 2"#,
+    ),
+    (
+        "massfit",
+        r#"{"x":[1,2],"counts":[3,5],"fit_x":[0,2],"fit_y":[3,5],"components":[{"y":[1]}]}"#,
+        "components[0] x/y length mismatch",
+    ),
+];
+
+#[test]
+fn refused_specs_get_a_message_that_names_the_field() {
+    for (plot, spec, message) in REFUSED {
+        assert_eq!(
+            draw(plot, spec).map(|_| "a figure").unwrap_err(),
+            *message,
+            "{plot} {spec}"
+        );
+    }
+}
+
+/// A small valid spec of every plot.
+fn small_specs() -> [(&'static str, Value); 6] {
+    [
+        (
+            "hist",
+            json!({"edges": [1, 2, 3, 4], "histograms": [
+                {"values": [1, 5, 2], "errors": [1, 2, 1]},
+                {"values": [2, 1, 3], "draw": "points"},
+            ]}),
+        ),
+        ("hist", json!({"samples": [1.0, 2.0, 2.5, 9.0], "nbins": 3})),
+        (
+            "hist2d",
+            json!({"values": [[1, 2, 3], [4, 5, 6]], "colorbar": true, "contours": [2.5]}),
+        ),
+        (
+            "overlay",
+            json!({"edges": [1, 2, 3], "series": [
+                {"values": [1, 4], "errors": [1, 1]},
+                {"values": [2, 3], "errors": [1, 2]},
+            ]}),
+        ),
+        (
+            "spectrum",
+            json!({
+                "series": [{"x": [1, 2, 4], "y": [3, 2, 1], "stat": [0.5, 0.2, 0.1], "syst": [0.1, 0.2, 0.3]}],
+                "theory": [{"x": [1, 4], "y": [3, 1], "err_lo": [1, 1], "err_hi": [1, 1]}],
+                "ref_line": 1, "norm_err": 0.1,
+            }),
+        ),
+        (
+            "massfit",
+            json!({"edges": [1, 2, 3], "counts": [4, 9], "fit_x": [1, 2, 3], "fit_y": [3, 7, 9]}),
+        ),
+    ]
+}
+
+/// Calls `visit` with a copy of `spec` for every number in it, that number replaced by `value`.
+fn with_each_number_replaced(spec: &Value, value: f64, visit: &mut dyn FnMut(&Value)) {
+    fn numbers(v: &Value, at: String, found: &mut Vec<String>) {
+        match v {
+            Value::Number(_) => found.push(at),
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    numbers(item, format!("{at}/{i}"), found);
+                }
+            }
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    numbers(field, format!("{at}/{key}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    numbers(spec, String::new(), &mut found);
+    for at in found {
+        let mut changed = spec.clone();
+        *changed.pointer_mut(&at).unwrap() = json!(value);
+        visit(&changed);
+    }
+}
+
+#[test]
+fn any_single_extreme_number_gives_a_figure_or_a_message() {
+    for (plot, spec) in small_specs() {
+        assert!(draw(plot, &spec.to_string()).is_ok(), "{plot} {spec}");
+        for (log_x, log_y) in [(false, false), (true, true)] {
+            let mut spec = spec.clone();
+            spec["log_x"] = json!(log_x);
+            spec["log_y"] = json!(log_y);
+            for extreme in [0.0, -1.0, 5e-324, 1e-30, 1e30, -1e308, 1.7e308] {
+                with_each_number_replaced(&spec, extreme, &mut |changed| {
+                    if let Ok(svg) = draw(plot, &changed.to_string()) {
+                        assert!(svg.len() < 5_000_000, "{plot} {changed}");
+                    }
+                });
+            }
+        }
+    }
 }
 
 #[test]
 fn an_error_far_beyond_the_axis_is_hatched_with_a_bounded_number_of_lines() {
-    let svg = draw_hist(serde_json::json!({
+    let spec = json!({
         "edges": [0, 1, 2],
         "y_range": [0.0, 100.0],
         "histograms": [{"values": [50, 70], "errors": [10, 1e9], "error_style": "hatch"}]
-    }))
-    .unwrap();
+    });
+    let svg = draw("hist", &spec.to_string()).unwrap();
     assert!(svg.len() < 20_000_000, "{} bytes", svg.len());
+}
+
+#[test]
+fn a_theory_band_needs_an_error_for_every_point() {
+    let spec = |low: Value, high: Value| {
+        let theory = json!([{"x": [1, 2, 3], "y": [1, 2, 3], "err_lo": low, "err_hi": high}]);
+        json!({"series": [{"x": [1], "y": [1]}], "theory": theory}).to_string()
+    };
+    let refused = Err("theory[0] requires \"err_lo\" and \"err_hi\" for every point".to_string());
+    assert_eq!(
+        draw("spectrum", &spec(json!([1]), json!([1, 1, 1]))),
+        refused
+    );
+    assert_eq!(
+        draw("spectrum", &spec(json!([1, 1, 1]), json!([]))),
+        refused
+    );
+    // one of the two alone draws no band, and more errors than points do no harm
+    assert!(draw("spectrum", &spec(json!([1]), Value::Null)).is_ok());
+    assert!(draw("spectrum", &spec(json!([1, 1, 1, 1]), json!([1, 1, 1, 1]))).is_ok());
 }

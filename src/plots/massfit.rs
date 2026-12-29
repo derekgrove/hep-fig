@@ -9,16 +9,14 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields as _;
-use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
-use crate::render::pad::PadRect;
-use crate::render::{Canvas, Color, Latex, Stroke};
+use crate::json::Fields;
+use crate::render::{Canvas, Color, Stroke};
 
+use super::binning::rising;
+use super::sheet::{LowerAxes, LowerPad, Margins, MarkerLook, Sheet};
 use super::{
-    dotted_grid, draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header,
-    draw_ref_lines, json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks,
-    resolve_color, Experiment, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem,
-    TitleAlign, W,
+    json_f64_vec, json_opt_f64_vec, load_spec, parse_marker, Experiment, LegendPos, LineStyle,
+    Meta, RichLegendItem, Theme, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -97,20 +95,64 @@ pub struct MassFitSpec {
     pub legend_pos: LegendPos,
 }
 
+/// The curve through the points (`xs`, `ys`) at `x`; level beyond its ends.
 fn interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
-    if xs.is_empty() {
-        return 0.0;
-    }
+    let last = xs.len() - 1;
     if x <= xs[0] {
         return ys[0];
     }
-    if x >= *xs.last().unwrap() {
-        return *ys.last().unwrap();
+    if x >= xs[last] {
+        return ys[last];
     }
-    let idx = xs.partition_point(|&v| v < x).clamp(1, xs.len() - 1);
-    let (x0, x1) = (xs[idx - 1], xs[idx]);
+    let i = xs.partition_point(|&v| v < x).clamp(1, last);
+    let (x0, x1) = (xs[i - 1], xs[i]);
     let t = if x1 > x0 { (x - x0) / (x1 - x0) } else { 0.0 };
-    ys[idx - 1] + t * (ys[idx] - ys[idx - 1])
+    ys[i - 1] + t * (ys[i] - ys[i - 1])
+}
+
+/// The centres and half widths of the bins, from their edges or else from points in their middle.
+fn read_bins(v: &Value) -> Result<(Vec<f64>, Vec<f64>), String> {
+    if let Some(edges) = json_opt_f64_vec(v, "edges")? {
+        if !rising(&edges) {
+            return Err("\"edges\" must be strictly increasing with >= 2 values".into());
+        }
+        return Ok(edges
+            .windows(2)
+            .map(|w| (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0])))
+            .unzip());
+    }
+    let x = json_f64_vec(v, "x")?;
+    if x.len() < 2 {
+        return Err("\"x\" requires at least 2 points".into());
+    }
+    let mut half_widths: Vec<f64> = x.windows(2).map(|w| 0.5 * (w[1] - w[0]).abs()).collect();
+    half_widths.extend(half_widths.last().copied());
+    Ok((x, half_widths))
+}
+
+impl FitComponent {
+    /// Reads `components[i]`, which has its own `x` or that of the fit.
+    fn from_json(item: &Value, i: usize, fit_x: &[f64], theme: Theme) -> Result<Self, String> {
+        let x = json_opt_f64_vec(item, "x")?.unwrap_or_else(|| fit_x.to_vec());
+        let y = json_f64_vec(item, "y")?;
+        if x.len() != y.len() || x.len() < 2 {
+            return Err(format!("components[{i}] x/y length mismatch"));
+        }
+        Ok(Self {
+            label: item.str_at("label").unwrap_or("Component").to_string(),
+            x,
+            y,
+            color: theme.parse_color(item.str_at("color"), i + 1),
+            style: LineStyle::parse(item.str_at("style"), LineStyle::Dashed),
+            fill_alpha: item.alpha_at("fill_alpha"),
+        })
+    }
+
+    /// Colour and opacity of the area below the curve, if it is filled.
+    fn fill(&self) -> Option<(Color, f64)> {
+        let alpha = self.fill_alpha.filter(|&a| a > 0.0)?;
+        Some((self.color, alpha))
+    }
 }
 
 impl MassFitSpec {
@@ -119,613 +161,247 @@ impl MassFitSpec {
         let meta = Meta::from_json(&v, "Invariant mass [GeV]", "Candidates / bin", false);
         let theme = meta.theme;
 
-        let (x, x_hw) = if let Some(edges) = json_opt_f64_vec(&v, "edges")? {
-            if edges.len() < 2
-                || edges
-                    .windows(2)
-                    .any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater))
-            {
-                return Err("\"edges\" must be strictly increasing with >= 2 values".into());
-            }
-            let x = edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
-            let hw = edges.windows(2).map(|w| 0.5 * (w[1] - w[0])).collect();
-            (x, hw)
-        } else {
-            let x = json_f64_vec(&v, "x")?;
-            if x.len() < 2 {
-                return Err("\"x\" requires at least 2 points".into());
-            }
-            let hw = (0..x.len())
-                .map(|i| {
-                    if i + 1 < x.len() {
-                        0.5 * (x[i + 1] - x[i]).abs()
-                    } else {
-                        0.5 * (x[i] - x[i - 1]).abs()
-                    }
-                })
-                .collect();
-            (x, hw)
-        };
+        let (x, x_hw) = read_bins(&v)?;
         let n = x.len();
-        let counts = json_f64_vec(&v, "counts")?;
-        if counts.len() != n {
-            return Err(format!(
-                "\"counts\" length {} does not match {n} bins",
-                counts.len()
-            ));
-        }
-        let errors = match json_opt_f64_vec(&v, "errors")? {
-            Some(e) => {
-                if e.len() != n {
-                    return Err(format!(
-                        "\"errors\" length {} does not match {n} bins",
-                        e.len()
-                    ));
-                }
-                e
-            }
-            None => counts.iter().map(|&c| c.max(1.0).sqrt()).collect(),
+        let one_per_bin = |key: &str, numbers: &[f64]| match numbers.len() {
+            len if len == n => Ok(()),
+            len => Err(format!("\"{key}\" length {len} does not match {n} bins")),
         };
-        let data_label = v.str_at("data_label").unwrap_or("Data").to_string();
-        let data_marker =
-            parse_marker(v.first_of(&["data_marker", "marker"]), Some(20)).unwrap_or(20);
-        let data_marker_size = v
-            .first_of(&["data_marker_size", "marker_size"])
-            .and_then(Value::as_f64)
-            .unwrap_or(0.95)
-            .clamp(0.2, 4.0);
-        let data_marker_edge_color = v
-            .first_of(&["data_marker_edge_color", "marker_edge_color"])
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)));
+        let counts = json_f64_vec(&v, "counts")?;
+        one_per_bin("counts", &counts)?;
+        let errors = json_opt_f64_vec(&v, "errors")?
+            .unwrap_or_else(|| counts.iter().map(|&c| c.max(1.0).sqrt()).collect());
+        one_per_bin("errors", &errors)?;
 
         let fit_x = json_f64_vec(&v, "fit_x")?;
         let fit_y = json_f64_vec(&v, "fit_y")?;
         if fit_x.len() < 2 || fit_x.len() != fit_y.len() {
             return Err("\"fit_x\" and \"fit_y\" must have equal length >= 2".into());
         }
-        let fit_label = v.str_at("fit_label").unwrap_or("Total fit").to_string();
-        let fit_color = theme.parse_color(v.str_at("fit_color"), 0);
+        let components = v
+            .array_at("components")
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, item)| FitComponent::from_json(item, i, &fit_x, theme))
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let mut components = Vec::new();
-        if let Some(arr) = v.array_at("components") {
-            for (i, item) in arr.iter().enumerate() {
-                let label = item.str_at("label").unwrap_or("Component").to_string();
-                let cx = json_opt_f64_vec(item, "x")?.unwrap_or_else(|| fit_x.clone());
-                let cy = json_f64_vec(item, "y")?;
-                if cx.len() != cy.len() || cx.len() < 2 {
-                    return Err(format!("components[{i}] x/y length mismatch"));
-                }
-                let color = theme.parse_color(item.str_at("color"), i + 1);
-                let style = LineStyle::parse(item.str_at("style"), LineStyle::Dashed);
-                let fill_alpha = item.f64_at("fill_alpha").map(|a| a.clamp(0.0, 1.0));
-                components.push(FitComponent {
-                    label,
-                    x: cx,
-                    y: cy,
-                    color,
-                    style,
-                    fill_alpha,
-                });
+        let pull = |i: usize| {
+            if errors[i] > 0.0 {
+                (counts[i] - interp(&fit_x, &fit_y, x[i])) / errors[i]
+            } else {
+                0.0
             }
-        }
-
-        let pulls = match json_opt_f64_vec(&v, "pulls")? {
-            Some(p) => {
-                if p.len() != n {
-                    return Err(format!(
-                        "\"pulls\" length {} does not match {n} bins",
-                        p.len()
-                    ));
-                }
-                p
-            }
-            None => (0..n)
-                .map(|i| {
-                    let pred = interp(&fit_x, &fit_y, x[i]);
-                    let e = errors[i];
-                    if e > 0.0 {
-                        (counts[i] - pred) / e
-                    } else {
-                        0.0
-                    }
-                })
-                .collect(),
         };
-        let show_pulls = v.bool_at("show_pulls").unwrap_or(true);
-        let default_bars = theme.experiment == Experiment::Lhcb;
-        let pull_bars = match v
-            .str_at("pull_style")
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
+        let pulls = json_opt_f64_vec(&v, "pulls")?.unwrap_or_else(|| (0..n).map(pull).collect());
+        one_per_bin("pulls", &pulls)?;
+        let pull_style = v.str_at("pull_style").map(str::to_ascii_lowercase);
+        let pull_bars = match pull_style.as_deref() {
             Some("bars" | "bar") => true,
             Some("points" | "dots") => false,
-            _ => default_bars,
+            _ => theme.experiment == Experiment::Lhcb,
         };
-        let pull_range = v
-            .array_at("pull_range")
-            .and_then(|a| {
-                let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
-                (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
-            })
-            .unwrap_or((-4.5, 4.5));
-        let pull_title = v.str_at("pull_title").unwrap_or("Pull").to_string();
-        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
+        let marker = v.first_of(&["data_marker", "marker"]);
+        let marker_size = v.f64_of(&["data_marker_size", "marker_size"]);
         Ok(MassFitSpec {
-            meta,
             x,
             x_hw,
             counts,
             errors,
-            data_label,
-            data_marker,
-            data_marker_size,
-            data_marker_edge_color,
+            data_label: v.str_at("data_label").unwrap_or("Data").to_string(),
+            data_marker: parse_marker(marker, Some(20)).unwrap_or(20),
+            data_marker_size: marker_size.unwrap_or(0.95).clamp(0.2, 4.0),
+            data_marker_edge_color: v
+                .color_of(&["data_marker_edge_color", "marker_edge_color"], theme),
             fit_x,
             fit_y,
-            fit_label,
-            fit_color,
+            fit_label: v.str_at("fit_label").unwrap_or("Total fit").to_string(),
+            fit_color: theme.parse_color(v.str_at("fit_color"), 0),
             components,
             pulls,
-            show_pulls,
+            show_pulls: v.bool_at("show_pulls").unwrap_or(true),
             pull_bars,
-            pull_range,
-            pull_title,
-            legend_pos,
+            pull_range: v.range_at("pull_range").unwrap_or((-4.5, 4.5)),
+            pull_title: v.str_at("pull_title").unwrap_or("Pull").to_string(),
+            legend_pos: LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight),
+            meta,
         })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+        load_spec(path, Self::from_json)
+    }
+
+    fn x_range(&self) -> (f64, f64) {
+        let last = self.x.len() - 1;
+        let (left, right) = (self.x_hw[0], self.x_hw[last]);
+        (self.x[0] - left, self.x[last] + right)
+    }
+
+    /// The y range with the data, its errors and the fit in it, and room above for the labels and the legend.
+    fn y_range(&self) -> (f64, f64) {
+        let bars = self.counts.iter().zip(&self.errors).map(|(y, e)| y + e);
+        let highest = bars
+            .chain(self.fit_y.iter().copied())
+            .filter(|v| v.is_finite())
+            .fold(1.0, f64::max);
+        let inside = self.meta.theme.label_loc.is_inside();
+        if self.meta.log_y {
+            (0.5, highest * if inside { 30.0 } else { 15.0 })
+        } else {
+            (0.0, highest * if inside { 1.32 } else { 1.24 })
+        }
+    }
+
+    fn marker(&self, size: f64) -> MarkerLook {
+        MarkerLook {
+            style: self.data_marker,
+            size,
+            color: Color::BLACK,
+            edge: self.data_marker_edge_color,
+            clip: self.meta.clip_markers,
+        }
+    }
+
+    fn legend_items(&self) -> Vec<RichLegendItem> {
+        let size = self.data_marker_size.min(1.1);
+        let mut items = vec![
+            RichLegendItem {
+                line: Some((Color::BLACK, 1.8, LineStyle::Solid)),
+                marker: Some((self.data_marker, size, Color::BLACK)),
+                marker_edge: self.data_marker_edge_color,
+                ..RichLegendItem::text(&self.data_label)
+            },
+            RichLegendItem {
+                line: Some((self.fit_color, 2.8, LineStyle::Solid)),
+                ..RichLegendItem::text(&self.fit_label)
+            },
+        ];
+        items.extend(self.components.iter().map(|component| RichLegendItem {
+            fill: component.fill(),
+            line: Some((component.color, 2.2, component.style)),
+            ..RichLegendItem::text(&component.label)
+        }));
+        items
     }
 }
 
 /// Render an invariant-mass fit plot with optional lower pull pad.
 pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
-    let w = spec.meta.width.unwrap_or(W);
-    let h = spec
-        .meta
-        .height
-        .unwrap_or(if spec.show_pulls { 780.0 } else { 700.0 });
-    let pt = 566.929_133_858_267_7 / w;
-    let mut c = Canvas::new(w, h, pt);
-    c.set_page((w * pt).ceil(), (h * pt).ceil());
-    let pad_rect = PadRect::canvas(w, h);
-    let pad = pad_rect.text();
-    let theme = spec.meta.theme;
+    let meta = &spec.meta;
+    let (height, bottom) = if spec.show_pulls {
+        (780.0, 0.34)
+    } else {
+        (700.0, 0.13)
+    };
+    let margins = Margins {
+        left: 0.145,
+        right: 0.04,
+        bottom,
+        top: 0.08,
+    };
+    let x_range = meta.x_range.unwrap_or_else(|| spec.x_range());
+    let y_range = meta.y_range.unwrap_or_else(|| spec.y_range());
+    let mut s = Sheet::new(meta, (W, height), margins, x_range, y_range);
+    // the x axis of a mass fit is always linear
+    s.f.logx = false;
+    s.axes(!spec.show_pulls, meta.grid);
+    s.begin_clip();
+    s.ref_lines(&meta.vlines, &meta.hlines);
 
-    let (xmin, xmax) = spec.meta.x_range.unwrap_or_else(|| {
-        let lo = spec.x[0] - spec.x_hw[0];
-        let hi = *spec.x.last().unwrap() + *spec.x_hw.last().unwrap();
-        (lo, hi)
-    });
-    let yhi_data = spec
-        .counts
-        .iter()
-        .zip(&spec.errors)
-        .map(|(&y, &e)| y + e)
-        .chain(spec.fit_y.iter().copied())
-        .filter(|v| v.is_finite())
-        .fold(1.0f64, f64::max);
-    let (ymin, ymax) = spec.meta.y_range.unwrap_or_else(|| {
-        if spec.meta.log_y {
-            (
-                0.5,
-                yhi_data
-                    * if theme.label_loc.is_inside() {
-                        30.0
-                    } else {
-                        15.0
-                    },
-            )
-        } else {
-            (
-                0.0,
-                yhi_data
-                    * if theme.label_loc.is_inside() {
-                        1.32
-                    } else {
-                        1.24
-                    },
-            )
-        }
-    });
-
-    let bottom_margin = if spec.show_pulls { 0.34 } else { 0.13 };
-    let mut f = pad_rect.frame(0.145, 0.04, bottom_margin, 0.08, xmin, xmax, ymin, ymax);
-    f.logy = spec.meta.log_y;
-
-    c.rect(
-        f.x0,
-        f.top,
-        f.x1 - f.x0,
-        f.bottom - f.top,
-        Some(Color::WHITE),
-        None,
-    );
-    draw_axes_with_grid(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.x_title,
-        &spec.meta.y_title,
-        !spec.show_pulls,
-        theme,
-        spec.meta.grid,
-    );
-
-    let clamp_lo = if f.logy { f.ymin * 0.5 } else { f.ymin };
-    let mut obstacles = LegendObstacles::default();
-    let mut unclipped_data: Vec<(f64, f64)> = Vec::new();
-    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
-    let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
-    c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
-
-    draw_ref_lines(
-        &mut c,
-        &pad,
-        &f,
-        &spec.meta.vlines,
-        &spec.meta.hlines,
-        theme,
-    );
-
-    // 1. Shaded component fills
-    for comp in &spec.components {
-        if let Some(alpha) = comp.fill_alpha {
-            if alpha > 0.0 {
-                let mut poly = Vec::with_capacity(comp.x.len() + 2);
-                poly.push((f.px(comp.x[0]), f.bottom));
-                for (&x, &y) in comp.x.iter().zip(&comp.y) {
-                    poly.push((f.px(x), f.py(f.uy(y.max(clamp_lo)))));
-                }
-                poly.push((f.px(*comp.x.last().unwrap()), f.bottom));
-                c.fill_alpha(&poly, comp.color, alpha);
+    for component in &spec.components {
+        if let Some((color, alpha)) = component.fill() {
+            let mut area = s.curve(&component.x, &component.y);
+            if let (Some(&(left, _)), Some(&(right, _))) = (area.first(), area.last()) {
+                area.insert(0, (left, s.f.bottom));
+                area.push((right, s.f.bottom));
             }
+            s.c.fill_alpha(&area, color, alpha);
         }
     }
-
-    // 2. Component PDF outlines
-    for comp in &spec.components {
-        let pts: Vec<(f64, f64)> = comp
-            .x
-            .iter()
-            .zip(&comp.y)
-            .map(|(&x, &y)| (f.px(x), f.py(f.uy(y.max(clamp_lo)))))
-            .collect();
-        let pen = comp.style.stroke(&c, comp.color, 2.2);
-        c.polyline(&pts, &pen);
-        obstacles.push_polyline(pts, 0.7);
+    for component in &spec.components {
+        let points = s.curve(&component.x, &component.y);
+        let pen = component.style.stroke(&s.c, component.color, 2.2);
+        s.c.polyline(&points, &pen);
+        s.obstacles.push_polyline(points, 0.7);
     }
+    let points = s.curve(&spec.fit_x, &spec.fit_y);
+    let pen = LineStyle::Solid.stroke(&s.c, spec.fit_color, 2.8);
+    s.c.polyline(&points, &pen);
+    s.obstacles.push_polyline(points, 1.0);
 
-    // 3. Smooth total fit curve
-    let fit_pts: Vec<(f64, f64)> = spec
-        .fit_x
-        .iter()
-        .zip(&spec.fit_y)
-        .map(|(&x, &y)| (f.px(x), f.py(f.uy(y.max(clamp_lo)))))
-        .collect();
-    let fit_pen = LineStyle::Solid.stroke(&c, spec.fit_color, 2.8);
-    c.polyline(&fit_pts, &fit_pen);
-    obstacles.push_polyline(fit_pts, 1.0);
+    let pen = Stroke::solid(Color::BLACK, 1.8 * s.c.line_unit());
+    for (i, &x) in spec.x.iter().enumerate() {
+        let (y, error) = (spec.counts[i], spec.errors[i]);
+        if !s.f.logy || y > 0.0 {
+            let look = spec.marker(spec.data_marker_size);
+            s.data_point((x, y), (y - error, y + error), &pen, look);
+        }
+    }
+    s.end_clip();
 
-    // 4. Binned data points with Poisson error bars
-    let data_pen = Stroke::solid(Color::BLACK, 1.8 * c.line_unit());
-    for i in 0..spec.x.len() {
-        let cx = f.px(spec.x[i]);
-        let y = spec.counts[i];
-        if f.logy && y <= 0.0 {
+    let header_bottom = s.header();
+    let items = spec.legend_items();
+    s.legend(header_bottom, spec.legend_pos, &items, 0.032, 20.0);
+    if spec.show_pulls {
+        draw_pulls(&mut s, spec);
+    }
+    Ok(s.c)
+}
+
+/// The lower pad with the pull of every bin, on bands for one and two standard deviations.
+fn draw_pulls(s: &mut Sheet, spec: &MassFitSpec) {
+    let theme = s.meta.theme;
+    let pad = LowerPad::new(s, spec.pull_range);
+    let f = pad.f;
+    pad.axes(
+        s,
+        LowerAxes {
+            y_label_size: 0.033,
+            y_tick_size: theme.y_tick_size * 0.85,
+            x_grid: theme.grid,
+        },
+    );
+    pad.begin_clip(s);
+    for (sigmas, color) in [
+        (2.0, Color(0.92, 0.92, 0.92)),
+        (1.0, Color(0.84, 0.86, 0.90)),
+    ] {
+        if f.ymax >= sigmas && f.ymin <= -sigmas {
+            let (top, bottom) = (f.py(sigmas), f.py(-sigmas));
+            s.c.root_box(f.x0, top, f.x1, bottom, color, 1.0);
+        }
+    }
+    pad.vlines(s);
+    let guide = LineStyle::Dashed.stroke(&s.c, Color(0.55, 0.55, 0.55), 1.1);
+    for level in [-3.0, 3.0] {
+        if level > f.ymin && level < f.ymax {
+            s.c.line(f.x0, f.py(level), f.x1, f.py(level), &guide);
+        }
+    }
+    let zero = f.py(0.0);
+    let pen = Stroke::solid(Color(0.35, 0.35, 0.35), 1.2 * s.c.line_unit());
+    s.c.line(f.x0, zero, f.x1, zero, &pen);
+
+    let pen = Stroke::solid(Color::BLACK, 1.5 * s.c.line_unit());
+    let look = spec.marker((spec.data_marker_size * 0.9).clamp(0.2, 4.0));
+    for ((&x, &half_width), &pull) in spec.x.iter().zip(&spec.x_hw).zip(&spec.pulls) {
+        if !pull.is_finite() {
             continue;
         }
-        let cy = f.py(f.uy(y.max(clamp_lo)));
-        let ylo = f.py(f.uy((y - spec.errors[i]).max(clamp_lo)));
-        let yhi = f.py(f.uy((y + spec.errors[i]).max(clamp_lo)));
-        c.line(cx, ylo, cx, yhi, &data_pen);
-        obstacles.push_segment((cx, ylo), (cx, yhi), 0.7);
-        obstacles.push_point(cx, cy, 1.0);
-        if spec.meta.clip_markers {
-            draw_marker_with_edge(
-                &mut c,
-                spec.data_marker,
-                cx,
-                cy,
-                spec.data_marker_size,
-                Color::BLACK,
-                spec.data_marker_edge_color,
-            );
-        } else if spec.x[i] >= xmin - eps_x
-            && spec.x[i] <= xmax + eps_x
-            && y >= ymin - eps_y
-            && y <= ymax + eps_y
-        {
-            unclipped_data.push((cx, cy));
+        let y = f.py(pull);
+        if spec.pull_bars {
+            let (x0, x1) = (f.px(x - 0.82 * half_width), f.px(x + 0.82 * half_width));
+            let color = Color(0.45, 0.48, 0.54);
+            s.c.root_box(x0, y.min(zero), x1, y.max(zero), color, 0.85);
+        } else {
+            let pixel_x = f.px(x);
+            s.c.line(pixel_x, f.py(pull - 1.0), pixel_x, f.py(pull + 1.0), &pen);
+            s.marker(&f, (pixel_x, y), (x, pull), look);
         }
     }
-
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        true,
-    );
-    c.end_clip();
-    redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    for (cx, cy) in unclipped_data {
-        draw_marker_with_edge(
-            &mut c,
-            spec.data_marker,
-            cx,
-            cy,
-            spec.data_marker_size,
-            Color::BLACK,
-            spec.data_marker_edge_color,
-        );
-    }
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        false,
-    );
-
-    let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
-
-    // Legend
-    let mut items = vec![
-        RichLegendItem {
-            label: spec.data_label.clone(),
-            fill: None,
-            band_lines: None,
-            line: Some((Color::BLACK, 1.8, LineStyle::Solid)),
-            marker: Some((
-                spec.data_marker,
-                spec.data_marker_size.min(1.1),
-                Color::BLACK,
-            )),
-            marker_edge: spec.data_marker_edge_color,
-        },
-        RichLegendItem {
-            label: spec.fit_label.clone(),
-            fill: None,
-            band_lines: None,
-            line: Some((spec.fit_color, 2.8, LineStyle::Solid)),
-            marker: None,
-            marker_edge: None,
-        },
-    ];
-    for comp in &spec.components {
-        items.push(RichLegendItem {
-            label: comp.label.clone(),
-            fill: comp
-                .fill_alpha
-                .filter(|&a| a > 0.0)
-                .map(|a| (comp.color, a)),
-            band_lines: None,
-            line: Some((comp.color, 2.2, comp.style)),
-            marker: None,
-            marker_edge: None,
-        });
-    }
-    place_legend(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta,
-        header_bot,
-        spec.legend_pos,
-        &items,
-        0.032,
-        20.0,
-        &obstacles,
-    );
-
-    // Lower pull panel
-    if spec.show_pulls {
-        let (plo, phi) = spec.pull_range;
-        let rf = pad_rect.frame(0.145, 0.04, 0.12, 0.69, xmin, xmax, plo, phi);
-        let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
-        let grid = dotted_grid(&c);
-        c.rect(
-            rf.x0,
-            rf.top,
-            rf.x1 - rf.x0,
-            rf.bottom - rf.top,
-            Some(Color::WHITE),
-            None,
-        );
-
-        let xdiv = axis::linear(rf.xmin, rf.xmax, 510);
-        let ydiv = axis::linear(rf.ymin, rf.ymax, 505);
-
-        HorizontalAxis {
-            y: rf.bottom,
-            left: rf.x0,
-            right: rf.x1,
-            pad_w: pad_rect.w,
-            pad_h: pad_rect.h,
-            divisions: &xdiv,
-            tick_size: theme.x_tick_size,
-            down: false,
-            labels: true,
-            label_size: 0.036,
-            label_offset: 0.008,
-            font: theme.font,
-            grid_to: theme.grid.then_some(rf.top),
-        }
-        .draw(&mut c, &pad, &black, &grid);
-
-        VerticalAxis {
-            x: rf.x0,
-            bottom: rf.bottom,
-            top: rf.top,
-            canvas: (pad_rect.w, pad_rect.h),
-            side: Side::Left,
-            divisions: &ydiv,
-            log: false,
-            tick_size: theme.y_tick_size * 0.85,
-            label_size: 0.033,
-            label_offset: 0.008,
-            font: theme.font,
-            grid_to: None,
-        }
-        .draw(&mut c, &pad, &black, &grid);
-
-        let mut unclipped_pulls: Vec<(f64, f64)> = Vec::new();
-        let eps_py = (phi - plo).abs() * 1e-6 + 1e-9;
-
-        c.begin_clip(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top);
-        // ±2σ and ±1σ reference bands + zero line + ±3σ guides
-        if phi >= 2.0 && plo <= -2.0 {
-            c.root_box(
-                rf.x0,
-                rf.py(2.0),
-                rf.x1,
-                rf.py(-2.0),
-                Color(0.92, 0.92, 0.92),
-                1.0,
-            );
-        }
-        if phi >= 1.0 && plo <= -1.0 {
-            c.root_box(
-                rf.x0,
-                rf.py(1.0),
-                rf.x1,
-                rf.py(-1.0),
-                Color(0.84, 0.86, 0.90),
-                1.0,
-            );
-        }
-        for rl in &spec.meta.vlines {
-            let u = rf.ux(rl.pos);
-            if u >= rf.ux_min() && u <= rf.ux_max() && !rl.style.is_none() {
-                let x = rf.px(u);
-                let pen = rl.style.stroke(&c, rl.color, rl.width);
-                c.line(x, rf.top, x, rf.bottom, &pen);
-            }
-        }
-        let guide = LineStyle::Dashed.stroke(&c, Color(0.55, 0.55, 0.55), 1.1);
-        for level in [-3.0, 3.0] {
-            if level > plo && level < phi {
-                let y = rf.py(level);
-                c.line(rf.x0, y, rf.x1, y, &guide);
-            }
-        }
-        let zero_pen = Stroke::solid(Color(0.35, 0.35, 0.35), 1.2 * c.line_unit());
-        let y0 = rf.py(0.0);
-        c.line(rf.x0, y0, rf.x1, y0, &zero_pen);
-
-        let bar_col = Color(0.45, 0.48, 0.54);
-        let ppen = Stroke::solid(Color::BLACK, 1.5 * c.line_unit());
-        let pull_msz = (spec.data_marker_size * 0.9).clamp(0.2, 4.0);
-        for i in 0..spec.x.len() {
-            let p = spec.pulls[i];
-            if !p.is_finite() {
-                continue;
-            }
-            if spec.pull_bars {
-                let x0 = rf.px(spec.x[i] - 0.82 * spec.x_hw[i]);
-                let x1 = rf.px(spec.x[i] + 0.82 * spec.x_hw[i]);
-                let yp = rf.py(p);
-                c.root_box(x0, yp.min(y0), x1, yp.max(y0), bar_col, 0.85);
-            } else {
-                let cx = rf.px(spec.x[i]);
-                let yp = rf.py(p);
-                c.line(cx, rf.py(p - 1.0), cx, rf.py(p + 1.0), &ppen);
-                if spec.meta.clip_markers {
-                    draw_marker_with_edge(
-                        &mut c,
-                        spec.data_marker,
-                        cx,
-                        yp,
-                        pull_msz,
-                        Color::BLACK,
-                        spec.data_marker_edge_color,
-                    );
-                } else if spec.x[i] >= xmin - eps_x
-                    && spec.x[i] <= xmax + eps_x
-                    && p >= plo - eps_py
-                    && p <= phi + eps_py
-                {
-                    unclipped_pulls.push((cx, yp));
-                }
-            }
-        }
-        c.end_clip();
-
-        let xt = theme.x_tick_size * 0.85 * (rf.x1 - rf.x0) / pad_rect.w * pad_rect.h;
-        for t in &xdiv.ticks {
-            let x = rf.x0 + t.at * (rf.x1 - rf.x0);
-            let len = xt * 0.5f64.powi(t.rank as i32);
-            c.line(x, rf.bottom - len, x, rf.bottom, &black);
-            c.line(x, rf.top, x, rf.top + len, &black);
-        }
-        let yt = theme.y_tick_size * 0.85 * (rf.bottom - rf.top) / pad_rect.h * pad_rect.w;
-        for t in &ydiv.ticks {
-            let y = rf.bottom - t.at * (rf.bottom - rf.top);
-            let len = yt * 0.5f64.powi(t.rank as i32);
-            c.line(rf.x0, y, rf.x0 + len, y, &black);
-            c.line(rf.x1 - len, y, rf.x1, y, &black);
-        }
-        c.rect(
-            rf.x0,
-            rf.top,
-            rf.x1 - rf.x0,
-            rf.bottom - rf.top,
-            None,
-            Some(&black),
-        );
-        for (cx, yp) in unclipped_pulls {
-            draw_marker_with_edge(
-                &mut c,
-                spec.data_marker,
-                cx,
-                yp,
-                pull_msz,
-                Color::BLACK,
-                spec.data_marker_edge_color,
-            );
-        }
-
-        if !spec.meta.x_title.is_empty() {
-            let (tx, align) = match theme.title_align {
-                TitleAlign::Center => (0.5 * (rf.x0 + rf.x1), 22),
-                TitleAlign::End => (rf.x1, 32),
-            };
-            Latex::new(
-                &spec.meta.x_title,
-                pix(tx),
-                pix(rf.bottom + 54.0),
-                0.042,
-                theme.font,
-                align,
-            )
-            .draw(&mut c, &pad);
-        }
-        if !spec.pull_title.is_empty() {
-            Latex::new(
-                &spec.pull_title,
-                pix(rf.x0 - 82.0),
-                pix(0.5 * (rf.top + rf.bottom)),
-                0.036,
-                theme.font,
-                22,
-            )
-            .angle(90.0)
-            .draw(&mut c, &pad);
-        }
-    }
-
-    Ok(c)
+    pad.end_clip(s, theme.x_tick_size * 0.85, theme.y_tick_size * 0.85);
+    pad.titles(s, f.bottom + 54.0, &spec.pull_title, f.x0 - 82.0);
 }
 
 #[cfg(test)]
