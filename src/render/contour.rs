@@ -4,10 +4,10 @@
 //! Designed for 2D HEP exclusion contours, significance maps, acceptance×efficiency tables, and
 //! arbitrary scattered `(x, y, z)` HEPData grids with masked/unpopulated kinematic corners.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::curve;
-use super::delaunay;
+use super::delaunay::{self, bounds, cross, sub, Scale};
 
 /// A single extracted iso-contour polyline in data coordinates.
 ///
@@ -36,7 +36,7 @@ pub struct RegularGrid {
 }
 
 /// Unique topological key for an edge of the `(ny x nx)` vertex grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum GridEdge {
     /// Horizontal edge between `(i, j)` and `(i + 1, j)`.
     Horiz(usize, usize),
@@ -44,121 +44,124 @@ enum GridEdge {
     Vert(usize, usize),
 }
 
-/// Linearly interpolate the crossing coordinate along a grid edge in canonical orientation.
-fn edge_crossing(
-    edge: GridEdge,
-    xs: &[f64],
-    ys: &[f64],
-    grid: &[Vec<f64>],
+/// Two points of a contour closer than this (in parts of the grid's extent) are the same.
+const SAME: f64 = 1e-10;
+
+/// A grid of values and the level its contours are drawn at.
+struct Field<'a> {
+    xs: &'a [f64],
+    ys: &'a [f64],
+    grid: &'a [Vec<f64>],
     level: f64,
-) -> (f64, f64) {
-    match edge {
-        GridEdge::Horiz(i, j) => {
-            let (va, vb) = (grid[j][i], grid[j][i + 1]);
-            let d = vb - va;
-            let t = if d.abs() > 1e-30 {
-                ((level - va) / d).clamp(0.0, 1.0)
+    /// The extent of the grid.
+    span: (f64, f64),
+}
+
+impl Field<'_> {
+    /// Where the level crosses an edge, by linear interpolation from its lower or left end.
+    fn crossing(&self, edge: GridEdge) -> (f64, f64) {
+        let along = |a: f64, b: f64| {
+            let d = b - a;
+            if d.abs() > 1e-30 {
+                ((self.level - a) / d).clamp(0.0, 1.0)
             } else {
                 0.5
-            };
-            (xs[i] + t * (xs[i + 1] - xs[i]), ys[j])
-        }
-        GridEdge::Vert(i, j) => {
-            let (va, vb) = (grid[j][i], grid[j + 1][i]);
-            let d = vb - va;
-            let t = if d.abs() > 1e-30 {
-                ((level - va) / d).clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            (xs[i], ys[j] + t * (ys[j + 1] - ys[j]))
+            }
+        };
+        let (xs, ys, grid) = (self.xs, self.ys, self.grid);
+        match edge {
+            GridEdge::Horiz(i, j) => {
+                let t = along(grid[j][i], grid[j][i + 1]);
+                (xs[i] + t * (xs[i + 1] - xs[i]), ys[j])
+            }
+            GridEdge::Vert(i, j) => {
+                let t = along(grid[j][i], grid[j + 1][i]);
+                (xs[i], ys[j] + t * (ys[j + 1] - ys[j]))
+            }
         }
     }
-}
 
-/// Normalized Euclidean distance between two points given coordinate spans.
-fn norm_dist(a: (f64, f64), b: (f64, f64), x_span: f64, y_span: f64) -> f64 {
-    ((a.0 - b.0) / x_span).hypot((a.1 - b.1) / y_span)
-}
+    /// The pieces of contour through the cells: from each grid edge to the next one, with the values at or above the
+    /// level on the left. An edge has at most one piece leaving it and one reaching it.
+    fn segments(&self) -> BTreeMap<GridEdge, GridEdge> {
+        let mut next = BTreeMap::new();
+        for j in 0..self.ys.len() - 1 {
+            for i in 0..self.xs.len() - 1 {
+                // the corners counter-clockwise from the bottom left, and side k from corner k to corner k + 1
+                let v = [
+                    self.grid[j][i],
+                    self.grid[j][i + 1],
+                    self.grid[j + 1][i + 1],
+                    self.grid[j + 1][i],
+                ];
+                let ends = [self.xs[i], self.xs[i + 1], self.ys[j], self.ys[j + 1]];
+                if !v.iter().chain(&ends).all(|v| v.is_finite()) {
+                    continue;
+                }
+                let sides = [
+                    GridEdge::Horiz(i, j),
+                    GridEdge::Vert(i + 1, j),
+                    GridEdge::Horiz(i, j + 1),
+                    GridEdge::Vert(i, j),
+                ];
+                let high = v.map(|v| v >= self.level);
+                // Two high corners across a saddle are joined when the bilinear value at the saddle is high, which
+                // is when their distances from the level have the larger product.
+                let product = |k: usize| (v[k] - self.level) * (v[k + 2] - self.level);
+                let saddle = high[0] == high[2] && high[1] == high[3] && high[0] != high[1];
+                let (above, below) = if high[0] { (0, 1) } else { (1, 0) };
+                let apart = saddle && product(above) < product(below);
+                for k in 0..4 {
+                    // out where a high corner is followed by a low one, back in where the next high one comes
+                    if high[k] && !high[(k + 1) % 4] {
+                        let back = |n: &usize| high[(k + n + 1) % 4];
+                        let turn = if apart {
+                            3
+                        } else {
+                            (1..4).find(back).unwrap_or(3)
+                        };
+                        next.insert(sides[k], sides[(k + turn) % 4]);
+                    }
+                }
+            }
+        }
+        next
+    }
 
-/// Deduplicate consecutive near-coincident points along a polyline.
-fn dedup_points(pts: Vec<(f64, f64)>, closed: bool, x_span: f64, y_span: f64) -> Vec<(f64, f64)> {
-    const EPS: f64 = 1e-10;
-    let mut out: Vec<(f64, f64)> = Vec::with_capacity(pts.len());
-    for p in pts {
-        if out
-            .last()
-            .is_none_or(|&prev| norm_dist(prev, p, x_span, y_span) >= EPS)
-        {
-            out.push(p);
+    /// The crossings from `start` on for as long as `next` leads further; the pieces used are taken out of it.
+    fn trace(
+        &self,
+        start: GridEdge,
+        next: &mut BTreeMap<GridEdge, GridEdge>,
+        closed: bool,
+    ) -> Vec<(f64, f64)> {
+        let mut points = vec![self.crossing(start)];
+        let mut edge = start;
+        while let Some(following) = next.remove(&edge) {
+            points.push(self.crossing(following));
+            edge = following;
         }
+        self.dedup(points, closed)
     }
-    if closed {
-        // Drop trailing point if it duplicates the start, then re-append exact start for closure.
-        while out.len() > 1 && norm_dist(out[0], *out.last().unwrap(), x_span, y_span) < EPS {
-            out.pop();
-        }
-        if out.len() >= 3 {
-            out.push(out[0]);
-        }
-    }
-    out
-}
 
-/// Fallback open centripetal Catmull-Rom spline for the rare case where an *open* polyline's
-/// endpoints lie within 1% of its bounding box (so `curve::smooth_curve`'s auto-close check
-/// would otherwise turn it into a closed loop).
-fn open_catmull_rom(pts: &[(f64, f64)], x0: f64, sx: f64, y0: f64, sy: f64) -> Vec<(f64, f64)> {
-    let scaled: Vec<(f64, f64)> = pts
-        .iter()
-        .map(|&(x, y)| ((x - x0) / sx, (y - y0) / sy))
-        .collect();
-    let n = scaled.len();
-    if n < 3 {
-        return pts.to_vec();
+    /// Whether two points are the same but for rounding.
+    fn same(&self, a: (f64, f64), b: (f64, f64)) -> bool {
+        ((a.0 - b.0) / self.span.0).hypot((a.1 - b.1) / self.span.1) < SAME
     }
-    let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
-    let at = |i: isize| -> (f64, f64) {
-        if i < 0 {
-            (
-                2.0 * scaled[0].0 - scaled[1].0,
-                2.0 * scaled[0].1 - scaled[1].1,
-            )
-        } else if i as usize >= n {
-            (
-                2.0 * scaled[n - 1].0 - scaled[n - 2].0,
-                2.0 * scaled[n - 1].1 - scaled[n - 2].1,
-            )
-        } else {
-            scaled[i as usize]
+
+    /// Deduplicate consecutive near-coincident points along a polyline; a closed one ends with its first point.
+    fn dedup(&self, mut points: Vec<(f64, f64)>, closed: bool) -> Vec<(f64, f64)> {
+        points.dedup_by(|p, previous| self.same(*previous, *p));
+        if closed {
+            while points.len() > 1 && self.same(points[0], points[points.len() - 1]) {
+                points.pop();
+            }
+            if points.len() >= 3 {
+                points.push(points[0]);
+            }
         }
-    };
-    let mut out = Vec::with_capacity(n * 8);
-    for i in 0..(n - 1) as isize {
-        let p = [at(i - 1), at(i), at(i + 1), at(i + 2)];
-        let mut k = [0.0; 4];
-        for j in 1..4 {
-            k[j] = k[j - 1] + dist(p[j - 1], p[j]).sqrt().max(1e-12);
-        }
-        let steps = ((dist(p[1], p[2]) * 400.0).ceil() as usize).clamp(4, 2000);
-        out.push((x0 + p[1].0 * sx, y0 + p[1].1 * sy));
-        for s in 1..steps {
-            let t = k[1] + (k[2] - k[1]) * s as f64 / steps as f64;
-            let lerp = |a: (f64, f64), b: (f64, f64), ta: f64, tb: f64| {
-                let u = (t - ta) / (tb - ta);
-                (a.0 + u * (b.0 - a.0), a.1 + u * (b.1 - a.1))
-            };
-            let a1 = lerp(p[0], p[1], k[0], k[1]);
-            let a2 = lerp(p[1], p[2], k[1], k[2]);
-            let a3 = lerp(p[2], p[3], k[2], k[3]);
-            let b1 = lerp(a1, a2, k[0], k[2]);
-            let b2 = lerp(a2, a3, k[1], k[3]);
-            let q = lerp(b1, b2, k[1], k[2]);
-            out.push((x0 + q.0 * sx, y0 + q.1 * sy));
-        }
+        points
     }
-    out.push(*pts.last().unwrap());
-    out
 }
 
 /// Apply centripetal Catmull-Rom smoothing (reusing [`crate::render::curve::smooth_curve`]),
@@ -172,47 +175,40 @@ fn smooth_polyline(pts: &[(f64, f64)], closed: bool) -> Vec<(f64, f64)> {
     if unique.len() < 3 {
         return pts.to_vec();
     }
-    let (mut xmin, mut xmax) = (f64::INFINITY, f64::NEG_INFINITY);
-    let (mut ymin, mut ymax) = (f64::INFINITY, f64::NEG_INFINITY);
-    for &(x, y) in unique {
-        xmin = xmin.min(x);
-        xmax = xmax.max(x);
-        ymin = ymin.min(y);
-        ymax = ymax.max(y);
-    }
+    let (xmin, xmax) = bounds(unique.iter().map(|p| p.0));
+    let (ymin, ymax) = bounds(unique.iter().map(|p| p.1));
     let sx = if xmax > xmin { xmax - xmin } else { 1.0 };
     let sy = if ymax > ymin { ymax - ymin } else { 1.0 };
+    let (first, last) = (pts[0], pts[pts.len() - 1]);
 
-    // Prevent `curve::smooth_curve`'s 1%-distance auto-close heuristic from accidentally closing an
-    // open contour whose endpoints happen to lie very close together.
-    if !closed
-        && ((pts[0].0 - pts[pts.len() - 1].0).abs() / sx) < 0.01
-        && ((pts[0].1 - pts[pts.len() - 1].1).abs() / sy) < 0.01
-    {
-        return open_catmull_rom(pts, xmin, sx, ymin, sy);
+    // `curve::smooth_curve` closes a line whose ends are within 1% of its extent, so an open one like that is
+    // smoothed here
+    if !closed && ((first.0 - last.0).abs() / sx) < 0.01 && ((first.1 - last.1).abs() / sy) < 0.01 {
+        let scaled: Vec<(f64, f64)> = pts
+            .iter()
+            .map(|&(x, y)| ((x - xmin) / sx, (y - ymin) / sy))
+            .collect();
+        let mut out: Vec<(f64, f64)> = curve::spline(&scaled, false, f64::hypot)
+            .into_iter()
+            .map(|(x, y)| (xmin + x * sx, ymin + y * sy))
+            .collect();
+        out.pop();
+        out.push(last);
+        return out;
     }
 
-    let pad_x = sx * 10.0;
-    let pad_y = sy * 10.0;
+    let (pad_x, pad_y) = (sx * 10.0, sy * 10.0);
     let frame = (xmin - pad_x, ymin - pad_y, xmax + pad_x, ymax + pad_y);
     let (xs, ys): (Vec<f64>, Vec<f64>) = pts.iter().copied().unzip();
-    let mut pieces = curve::smooth_curve(&xs, &ys, frame);
-    if pieces.len() == 1 {
-        let mut out = pieces.swap_remove(0);
-        if closed && out.first() != out.last() {
-            if let Some(&first) = out.first() {
-                out.push(first);
-            }
-        }
-        out
-    } else if !pieces.is_empty() {
-        pieces
-            .into_iter()
-            .max_by_key(Vec::len)
-            .unwrap_or_else(|| pts.to_vec())
-    } else {
-        pts.to_vec()
+    let pieces = curve::smooth_curve(&xs, &ys, frame);
+    let whole = pieces.len() == 1;
+    let Some(mut out) = pieces.into_iter().max_by_key(Vec::len) else {
+        return pts.to_vec();
+    };
+    if whole && closed && out.first() != out.last() {
+        out.push(out[0]);
     }
+    out
 }
 
 /// Extract chained iso-contour polylines at scalar `level` from a `(ny × nx)` grid `grid[j][i]`
@@ -246,262 +242,89 @@ pub fn extract_contours(
         return Vec::new();
     }
 
-    let (x_min, x_max) = xs
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-            (lo.min(v), hi.max(v))
-        });
-    let (y_min, y_max) = ys
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-            (lo.min(v), hi.max(v))
-        });
-    if !(x_min.is_finite() && x_max.is_finite() && y_min.is_finite() && y_max.is_finite()) {
+    let finite = |v: &[f64]| bounds(v.iter().copied().filter(|v| v.is_finite()));
+    let ((x_min, x_max), (y_min, y_max)) = (finite(xs), finite(ys));
+    if !(x_min.is_finite() && y_min.is_finite()) {
         return Vec::new();
     }
-    let x_span = (x_max - x_min).abs().max(1e-12);
-    let y_span = (y_max - y_min).abs().max(1e-12);
-
-    // Directed edge-to-edge adjacency: each edge has at most one outgoing and one incoming edge
-    // under the "high values (>= level) on the left" orientation convention.
-    let mut next_edge: HashMap<GridEdge, GridEdge> = HashMap::new();
-    let mut has_in: HashSet<GridEdge> = HashSet::new();
-
-    let mut add_seg = |from: GridEdge, to: GridEdge| {
-        next_edge.insert(from, to);
-        has_in.insert(to);
+    let field = Field {
+        xs,
+        ys,
+        grid,
+        level,
+        span: ((x_max - x_min).max(1e-12), (y_max - y_min).max(1e-12)),
     };
+    let mut next = field.segments();
 
-    for j in 0..ny - 1 {
-        if !(ys[j].is_finite() && ys[j + 1].is_finite()) {
-            continue;
-        }
-        for i in 0..nx - 1 {
-            if !(xs[i].is_finite() && xs[i + 1].is_finite()) {
-                continue;
-            }
-            let (v0, v1, v2, v3) = (
-                grid[j][i],
-                grid[j][i + 1],
-                grid[j + 1][i + 1],
-                grid[j + 1][i],
-            );
-            if !(v0.is_finite() && v1.is_finite() && v2.is_finite() && v3.is_finite()) {
-                continue;
-            }
-            let mask = (u8::from(v0 >= level))
-                | (u8::from(v1 >= level) << 1)
-                | (u8::from(v2 >= level) << 2)
-                | (u8::from(v3 >= level) << 3);
-
-            let e_bot = GridEdge::Horiz(i, j);
-            let e_right = GridEdge::Vert(i + 1, j);
-            let e_top = GridEdge::Horiz(i, j + 1);
-            let e_left = GridEdge::Vert(i, j);
-
-            match mask {
-                0 | 15 => {}
-                1 => add_seg(e_bot, e_left),
-                2 => add_seg(e_right, e_bot),
-                3 => add_seg(e_right, e_left),
-                4 => add_seg(e_top, e_right),
-                5 => {
-                    // Saddle: BL & TR >= level. Exact bilinear saddle value >= level iff
-                    // (v0 - level) * (v2 - level) >= (v1 - level) * (v3 - level).
-                    if (v0 - level) * (v2 - level) >= (v1 - level) * (v3 - level) {
-                        add_seg(e_bot, e_right);
-                        add_seg(e_top, e_left);
-                    } else {
-                        add_seg(e_bot, e_left);
-                        add_seg(e_top, e_right);
-                    }
-                }
-                6 => add_seg(e_top, e_bot),
-                7 => add_seg(e_top, e_left),
-                8 => add_seg(e_left, e_top),
-                9 => add_seg(e_bot, e_top),
-                10 => {
-                    // Saddle: BR & TL >= level. Exact bilinear saddle value >= level iff
-                    // (v1 - level) * (v3 - level) >= (v0 - level) * (v2 - level).
-                    if (v1 - level) * (v3 - level) >= (v0 - level) * (v2 - level) {
-                        add_seg(e_right, e_top);
-                        add_seg(e_left, e_bot);
-                    } else {
-                        add_seg(e_right, e_bot);
-                        add_seg(e_left, e_top);
-                    }
-                }
-                11 => add_seg(e_right, e_top),
-                12 => add_seg(e_left, e_right),
-                13 => add_seg(e_bot, e_right),
-                14 => add_seg(e_left, e_bot),
-                _ => unreachable!(),
-            }
-        }
-    }
-
-    if next_edge.is_empty() {
-        return Vec::new();
-    }
-
-    let mut visited: HashSet<GridEdge> = HashSet::with_capacity(next_edge.len());
-    let mut open_chains: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut closed_chains: Vec<Vec<(f64, f64)>> = Vec::new();
-
-    // 1. Trace all open chains (edges with no incoming segment), in deterministic order.
-    let mut starts: Vec<GridEdge> = next_edge
+    // 1. The open chains start at the edges no piece reaches.
+    let reached: BTreeSet<GridEdge> = next.values().copied().collect();
+    let starts: Vec<GridEdge> = next
         .keys()
         .copied()
-        .filter(|e| !has_in.contains(e))
+        .filter(|e| !reached.contains(e))
         .collect();
-    starts.sort_unstable();
-
-    for start in starts {
-        if !visited.insert(start) {
-            continue;
-        }
-        let mut pts = vec![edge_crossing(start, xs, ys, grid, level)];
-        let mut cur = start;
-        while let Some(&nxt) = next_edge.get(&cur) {
-            pts.push(edge_crossing(nxt, xs, ys, grid, level));
-            if !visited.insert(nxt) {
-                break;
-            }
-            cur = nxt;
-        }
-        let pts = dedup_points(pts, false, x_span, y_span);
-        if pts.len() >= 2 {
-            open_chains.push(pts);
-        }
-    }
+    let mut chains: Vec<Vec<(f64, f64)>> = starts
+        .into_iter()
+        .map(|start| field.trace(start, &mut next, false))
+        .filter(|points| points.len() >= 2)
+        .collect();
 
     // 2. Stitch open chains that touch at an exact vertex crossing split by an adjacent masked cell.
-    let mut stitched_open: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut active = open_chains;
-    while !active.is_empty() {
-        let mut chain = active.remove(0);
-        let mut grew = true;
-        while grew {
-            grew = false;
-            let tail = *chain.last().unwrap();
-            if let Some(pos) = active
-                .iter()
-                .position(|other| norm_dist(tail, other[0], x_span, y_span) < 1e-10)
-            {
-                let other = active.remove(pos);
-                chain.extend_from_slice(&other[1..]);
-                grew = true;
-                continue;
-            }
-            let head = chain[0];
-            if let Some(pos) = active
-                .iter()
-                .position(|other| norm_dist(*other.last().unwrap(), head, x_span, y_span) < 1e-10)
-            {
-                let mut other = active.remove(pos);
-                other.extend_from_slice(&chain[1..]);
-                chain = other;
-                grew = true;
-            }
-        }
-        if chain.len() >= 4 && norm_dist(chain[0], *chain.last().unwrap(), x_span, y_span) < 1e-10 {
-            let closed_pts = dedup_points(chain, true, x_span, y_span);
-            if closed_pts.len() >= 4 {
-                closed_chains.push(closed_pts);
-            }
-        } else if chain.len() >= 2 {
-            stitched_open.push(chain);
-        }
-    }
-
-    // 3. Trace all remaining unvisited edges — every remaining component is a closed loop.
-    let mut remaining: Vec<GridEdge> = next_edge
-        .keys()
-        .copied()
-        .filter(|e| !visited.contains(e))
-        .collect();
-    remaining.sort_unstable();
-
-    for start in remaining {
-        if !visited.insert(start) {
-            continue;
-        }
-        let mut pts = vec![edge_crossing(start, xs, ys, grid, level)];
-        let mut cur = start;
-        while let Some(&nxt) = next_edge.get(&cur) {
-            if nxt == start {
+    let (mut open, mut loops) = (Vec::new(), Vec::new());
+    while !chains.is_empty() {
+        let mut chain = chains.remove(0);
+        loop {
+            let (head, tail) = (chain[0], chain[chain.len() - 1]);
+            if let Some(k) = chains.iter().position(|c| field.same(tail, c[0])) {
+                chain.extend_from_slice(&chains.remove(k)[1..]);
+            } else if let Some(k) = chains.iter().position(|c| field.same(c[c.len() - 1], head)) {
+                let mut before = chains.remove(k);
+                before.extend_from_slice(&chain[1..]);
+                chain = before;
+            } else {
                 break;
             }
-            pts.push(edge_crossing(nxt, xs, ys, grid, level));
-            if !visited.insert(nxt) {
-                break;
-            }
-            cur = nxt;
         }
-        let pts = dedup_points(pts, true, x_span, y_span);
-        if pts.len() >= 4 {
-            closed_chains.push(pts);
+        if chain.len() >= 4 && field.same(chain[0], chain[chain.len() - 1]) {
+            loops.push(field.dedup(chain, true));
+        } else {
+            open.push(chain);
         }
     }
 
-    let mut out = Vec::with_capacity(stitched_open.len() + closed_chains.len());
-    for pts in stitched_open {
-        let points = if smooth {
-            smooth_polyline(&pts, false)
-        } else {
-            pts
-        };
-        if points.len() >= 2 {
-            out.push(ContourPolyline {
-                points,
-                closed: false,
-            });
-        }
+    // 3. What remains are closed loops.
+    while let Some((&start, _)) = next.first_key_value() {
+        loops.push(field.trace(start, &mut next, true));
     }
-    for pts in closed_chains {
-        let points = if smooth {
-            smooth_polyline(&pts, true)
-        } else {
-            pts
-        };
-        if points.len() >= 4 {
-            out.push(ContourPolyline {
-                points,
-                closed: true,
-            });
+
+    let mut out = Vec::with_capacity(open.len() + loops.len());
+    for (chains, closed, least) in [(open, false, 2), (loops, true, 4)] {
+        for mut points in chains.into_iter().filter(|points| points.len() >= least) {
+            if smooth {
+                points = smooth_polyline(&points, closed);
+            }
+            if points.len() >= least {
+                out.push(ContourPolyline { points, closed });
+            }
         }
     }
     out
 }
 
-/// Sample a point at normalized arc length `s` along `pts` given cumulative normalized arc lengths
-/// `cum_s` (`cum_s[0] == 0.0`, `cum_s.last() == total_len`).
-fn sample_at_arc_length(pts: &[(f64, f64)], cum_s: &[f64], s: f64) -> (f64, f64) {
-    let total = *cum_s.last().unwrap_or(&0.0);
-    let s = s.clamp(0.0, total);
-    let idx = cum_s.partition_point(|&v| v < s);
-    if idx == 0 {
-        return pts[0];
+/// The point at arc length `s` along `pts`, whose arc lengths are `lengths`.
+fn sample_at_arc_length(pts: &[(f64, f64)], lengths: &[f64], s: f64) -> (f64, f64) {
+    let k = lengths.partition_point(|&v| v < s);
+    if k == 0 || k >= pts.len() {
+        return pts[k.min(pts.len() - 1)];
     }
-    if idx >= pts.len() {
-        return *pts.last().unwrap();
-    }
-    let s0 = cum_s[idx - 1];
-    let s1 = cum_s[idx];
-    let ds = s1 - s0;
+    let (a, b) = (pts[k - 1], pts[k]);
+    let (from, ds) = (lengths[k - 1], lengths[k] - lengths[k - 1]);
     let t = if ds > 1e-18 {
-        ((s - s0) / ds).clamp(0.0, 1.0)
+        ((s - from) / ds).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    (
-        pts[idx - 1].0 + t * (pts[idx].0 - pts[idx - 1].0),
-        pts[idx - 1].1 + t * (pts[idx].1 - pts[idx - 1].1),
-    )
+    (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
 }
 
 /// Pick a clean interior point along `poly` suitable for an inline contour value label.
@@ -532,45 +355,41 @@ pub fn contour_label_placement(
     }
 
     let to_uv = |p: (f64, f64)| ((p.0 - xmin) / dx, (p.1 - ymin) / dy);
-    let mut cum_s = Vec::with_capacity(pts.len());
-    cum_s.push(0.0);
+    let mut lengths = vec![0.0];
+    let mut total_len = 0.0;
     for w in pts.windows(2) {
-        let a = to_uv(w[0]);
-        let b = to_uv(w[1]);
-        let seg = (b.0 - a.0).hypot(b.1 - a.1);
-        cum_s.push(cum_s.last().unwrap() + if seg.is_finite() { seg } else { 0.0 });
+        let (a, b) = (to_uv(w[0]), to_uv(w[1]));
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if length.is_finite() {
+            total_len += length;
+        }
+        lengths.push(total_len);
     }
-    let total_len = *cum_s.last()?;
     if total_len < 1e-6 {
         return None;
     }
-
-    let sample_wrapped = |s: f64| -> (f64, f64) {
-        let s_eff = if poly.closed {
+    let sample = |s: f64| {
+        let s = if poly.closed {
             s.rem_euclid(total_len)
         } else {
-            s.clamp(0.0, total_len)
+            s
         };
-        sample_at_arc_length(pts, &cum_s, s_eff)
+        sample_at_arc_length(pts, &lengths, s.clamp(0.0, total_len))
     };
 
-    let n_samples: usize = 65;
     let delta = (0.04 * total_len).clamp(1e-4, 0.05);
     let mut best: Option<(f64, (f64, f64, f64))> = None;
 
-    let range = if poly.closed {
-        0..n_samples
+    // evenly spaced, without the two ends of an open contour
+    let (samples, parts) = if poly.closed {
+        (0..65, 65.0)
     } else {
-        1..(n_samples - 1)
+        (1..64, 64.0)
     };
-    for k in range {
-        let frac = if poly.closed {
-            k as f64 / n_samples as f64
-        } else {
-            k as f64 / (n_samples - 1) as f64
-        };
+    for k in samples {
+        let frac = f64::from(k) / parts;
         let s = frac * total_len;
-        let cur = sample_wrapped(s);
+        let cur = sample(s);
         if !(cur.0.is_finite() && cur.1.is_finite()) {
             continue;
         }
@@ -580,10 +399,8 @@ pub fn contour_label_placement(
             continue;
         }
 
-        let prev = sample_wrapped(s - delta);
-        let next = sample_wrapped(s + delta);
-        let (u0, v0) = to_uv(prev);
-        let (u2, v2) = to_uv(next);
+        let (u0, v0) = to_uv(sample(s - delta));
+        let (u2, v2) = to_uv(sample(s + delta));
         let (du, dv) = (u2 - u0, v2 - v0);
         let tan_len = du.hypot(dv);
         if tan_len < 1e-12 {
@@ -598,13 +415,10 @@ pub fn contour_label_placement(
         }
 
         // Local turning estimate in [0, 2]
-        let v1 = (u - u0, v - v0);
-        let v2_vec = (u2 - u, v2 - v);
-        let l1 = v1.0.hypot(v1.1);
-        let l2 = v2_vec.0.hypot(v2_vec.1);
+        let (a, b) = ((u - u0, v - v0), (u2 - u, v2 - v));
+        let (l1, l2) = (a.0.hypot(a.1), b.0.hypot(b.1));
         let turn = if l1 > 1e-12 && l2 > 1e-12 {
-            let cos_t = ((v1.0 * v2_vec.0 + v1.1 * v2_vec.1) / (l1 * l2)).clamp(-1.0, 1.0);
-            1.0 - cos_t
+            1.0 - ((a.0 * b.0 + a.1 * b.1) / (l1 * l2)).clamp(-1.0, 1.0)
         } else {
             0.0
         };
@@ -662,39 +476,25 @@ pub fn delaunay_to_grid(
         ));
     }
 
-    let (data_xmin, data_xmax) = valid.iter().fold(
-        (f64::INFINITY, f64::NEG_INFINITY),
-        |(lo, hi), &(x, _, _)| (lo.min(x), hi.max(x)),
-    );
-    let (data_ymin, data_ymax) = valid.iter().fold(
-        (f64::INFINITY, f64::NEG_INFINITY),
-        |(lo, hi), &(_, y, _)| (lo.min(y), hi.max(y)),
-    );
-
-    if !(data_xmax > data_xmin && data_ymax > data_ymin) {
+    let data_x = bounds(valid.iter().map(|p| p.0));
+    let data_y = bounds(valid.iter().map(|p| p.1));
+    if !(data_x.1 > data_x.0 && data_y.1 > data_y.0) {
         return Err("delaunay_to_grid: scattered points have zero x or y span".into());
     }
-
-    let (xmin, xmax) = match x_range {
-        Some((lo, hi)) if lo.is_finite() && hi.is_finite() && hi > lo => (lo, hi),
-        Some((lo, hi)) => return Err(format!("delaunay_to_grid: invalid x_range ({lo}, {hi})")),
-        None => (data_xmin, data_xmax),
+    let range = |asked: Option<(f64, f64)>, name: &str, data: (f64, f64)| match asked {
+        None => Ok(data),
+        Some((lo, hi)) if lo.is_finite() && hi.is_finite() && hi > lo => Ok((lo, hi)),
+        Some((lo, hi)) => Err(format!(
+            "delaunay_to_grid: invalid {name}_range ({lo}, {hi})"
+        )),
     };
-    let (ymin, ymax) = match y_range {
-        Some((lo, hi)) if lo.is_finite() && hi.is_finite() && hi > lo => (lo, hi),
-        Some((lo, hi)) => return Err(format!("delaunay_to_grid: invalid y_range ({lo}, {hi})")),
-        None => (data_ymin, data_ymax),
-    };
+    let x_range = range(x_range, "x", data_x)?;
+    let y_range = range(y_range, "y", data_y)?;
 
-    // Normalize input points onto [-0.5, 0.5]^2 just like `delaunay::Interpolator`.
-    let ox = -0.5 * (data_xmin + data_xmax);
-    let sx = 1.0 / (data_xmax - data_xmin);
-    let oy = -0.5 * (data_ymin + data_ymax);
-    let sy = 1.0 / (data_ymax - data_ymin);
-
+    let (scale_x, scale_y) = (Scale::of(data_x), Scale::of(data_y));
     let norm_pts: Vec<[f64; 2]> = valid
         .iter()
-        .map(|&(x, y, _)| [(x + ox) * sx, (y + oy) * sy])
+        .map(|&(x, y, _)| [scale_x.apply(x), scale_y.apply(y)])
         .collect();
     let tris = delaunay::triangulate(&norm_pts);
     if tris.is_empty() {
@@ -702,84 +502,54 @@ pub fn delaunay_to_grid(
     }
 
     let use_log = log_z && valid.iter().all(|&(_, _, z)| z > 0.0);
-    let z_work: Vec<f64> = if use_log {
-        valid.iter().map(|&(_, _, z)| z.ln()).collect()
-    } else {
-        valid.iter().map(|&(_, _, z)| z).collect()
+    let z_work: Vec<f64> = valid
+        .iter()
+        .map(|&(_, _, z)| if use_log { z.ln() } else { z })
+        .collect();
+
+    let edges = |(lo, hi): (f64, f64), n: usize| -> Vec<f64> {
+        let mut edges: Vec<f64> = (0..n)
+            .map(|i| lo + (hi - lo) * i as f64 / n as f64)
+            .collect();
+        edges.push(hi);
+        edges
     };
-
-    let x_edges: Vec<f64> = (0..=nx)
-        .map(|i| {
-            if i == nx {
-                xmax
-            } else {
-                xmin + (xmax - xmin) * i as f64 / nx as f64
-            }
-        })
-        .collect();
-    let y_edges: Vec<f64> = (0..=ny)
-        .map(|j| {
-            if j == ny {
-                ymax
-            } else {
-                ymin + (ymax - ymin) * j as f64 / ny as f64
-            }
-        })
-        .collect();
-    let x_centers: Vec<f64> = (0..nx)
-        .map(|i| 0.5 * (x_edges[i] + x_edges[i + 1]))
-        .collect();
-    let y_centers: Vec<f64> = (0..ny)
-        .map(|j| 0.5 * (y_edges[j] + y_edges[j + 1]))
-        .collect();
-
-    let norm_xc: Vec<f64> = x_centers.iter().map(|&x| (x + ox) * sx).collect();
-    let norm_yc: Vec<f64> = y_centers.iter().map(|&y| (y + oy) * sy).collect();
+    let centers = |edges: &[f64]| -> Vec<f64> {
+        let middle = |w: &[f64]| 0.5 * (w[0] + w[1]);
+        edges.windows(2).map(middle).collect()
+    };
+    let (x_edges, y_edges) = (edges(x_range, nx), edges(y_range, ny));
+    let (x_centers, y_centers) = (centers(&x_edges), centers(&y_edges));
+    let norm_xc: Vec<f64> = x_centers.iter().map(|&x| scale_x.apply(x)).collect();
+    let norm_yc: Vec<f64> = y_centers.iter().map(|&y| scale_y.apply(y)).collect();
 
     let mut values = vec![vec![f64::NAN; nx]; ny];
 
     const BOX_EPS: f64 = 1e-12;
     const INSIDE_EPS: f64 = -1e-12;
-    let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
-    let sub = |u: [f64; 2], v: [f64; 2]| [u[0] - v[0], u[1] - v[1]];
 
     // Rasterize each Delaunay triangle onto only the grid cells inside its bounding box:
     // O(nx*ny + n_tris) instead of O(nx*ny*n_tris), preserving first-triangle-wins order.
-    for &[a, b, c] in &tris {
-        let (pa, pb, pc) = (norm_pts[a], norm_pts[b], norm_pts[c]);
-        let det = cross(sub(pa, pc), sub(pb, pc));
-        if det.abs() <= 1e-30 {
+    for t in &tris {
+        let corners = t.map(|k| norm_pts[k]);
+        let [pa, pb, pc] = corners;
+        if cross(sub(pa, pc), sub(pb, pc)).abs() <= 1e-30 {
             continue;
         }
-        let inv = 1.0 / det;
-
-        let tx_min = pa[0].min(pb[0]).min(pc[0]) - BOX_EPS;
-        let tx_max = pa[0].max(pb[0]).max(pc[0]) + BOX_EPS;
-        let ty_min = pa[1].min(pb[1]).min(pc[1]) - BOX_EPS;
-        let ty_max = pa[1].max(pb[1]).max(pc[1]) + BOX_EPS;
-
-        let i_lo = norm_xc.partition_point(|&v| v < tx_min);
-        let i_hi = norm_xc.partition_point(|&v| v <= tx_max);
-        let j_lo = norm_yc.partition_point(|&v| v < ty_min);
-        let j_hi = norm_yc.partition_point(|&v| v <= ty_max);
-
-        let (za, zb, zc) = (z_work[a], z_work[b], z_work[c]);
-        let e_ac = sub(pa, pc);
-        let e_bc = sub(pb, pc);
-
-        for j in j_lo..j_hi {
-            let qy = norm_yc[j];
-            for i in i_lo..i_hi {
+        // the grid centres within the triangle's bounding box along one axis
+        let within = |centers: &[f64], axis: usize| {
+            let (lo, hi) = bounds(corners.iter().map(|p| p[axis]));
+            let first = centers.partition_point(|&v| v < lo - BOX_EPS);
+            first..centers.partition_point(|&v| v <= hi + BOX_EPS)
+        };
+        for j in within(&norm_yc, 1) {
+            for i in within(&norm_xc, 0) {
                 if !values[j][i].is_nan() {
                     continue;
                 }
-                let q = [norm_xc[i], qy];
-                let d_qc = sub(q, pc);
-                let wa = cross(d_qc, e_bc) * inv;
-                let wb = cross(e_ac, d_qc) * inv;
-                let wc = 1.0 - wa - wb;
-                if wa >= INSIDE_EPS && wb >= INSIDE_EPS && wc >= INSIDE_EPS {
-                    let v = wa * za + wb * zb + wc * zc;
+                let w = delaunay::weights([norm_xc[i], norm_yc[j]], corners);
+                if w.iter().all(|&w| w >= INSIDE_EPS) {
+                    let v = w[0] * z_work[t[0]] + w[1] * z_work[t[1]] + w[2] * z_work[t[2]];
                     values[j][i] = if use_log { v.exp() } else { v };
                 }
             }

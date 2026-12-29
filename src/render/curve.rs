@@ -78,22 +78,25 @@ fn catmull_rom(p: [(f64, f64); 4], k: [f64; 4], t: f64) -> (f64, f64) {
 }
 
 /// A smooth curve through `pts` (scaled coordinates, no two neighbours equal), sampled finely; closed when
-/// `closed`.
-fn spline(pts: &[(f64, f64)], closed: bool) -> Vec<(f64, f64)> {
+/// `closed`. `norm` is the length of the vector (x, y).
+pub(super) fn spline(
+    pts: &[(f64, f64)],
+    closed: bool,
+    norm: fn(f64, f64) -> f64,
+) -> Vec<(f64, f64)> {
     let n = pts.len();
-    let dist = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+    let dist = |a: (f64, f64), b: (f64, f64)| norm(a.0 - b.0, a.1 - b.1);
+    let mirrored =
+        |end: (f64, f64), inner: (f64, f64)| (2.0 * end.0 - inner.0, 2.0 * end.1 - inner.1);
     // the neighbours before the first and after the last point: the other end of a closed curve, or the points
     // mirrored through the ends
     let at = |i: isize| -> (f64, f64) {
         if closed {
             pts[i.rem_euclid(n as isize) as usize]
         } else if i < 0 {
-            (2.0 * pts[0].0 - pts[1].0, 2.0 * pts[0].1 - pts[1].1)
+            mirrored(pts[0], pts[1])
         } else if i as usize >= n {
-            (
-                2.0 * pts[n - 1].0 - pts[n - 2].0,
-                2.0 * pts[n - 1].1 - pts[n - 2].1,
-            )
+            mirrored(pts[n - 1], pts[n - 2])
         } else {
             pts[i as usize]
         }
@@ -164,7 +167,7 @@ pub fn smooth_curve(x: &[f64], y: &[f64], frame: (f64, f64, f64, f64)) -> Vec<Ve
                 if scaled.len() < 3 {
                     scaled
                 } else {
-                    spline(&scaled, closed)
+                    spline(&scaled, closed, |x, y| (x.powi(2) + y.powi(2)).sqrt())
                 }
             }
         };

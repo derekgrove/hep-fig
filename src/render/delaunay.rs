@@ -322,28 +322,47 @@ pub fn triangulate(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
     mesh.triangles()
 }
 
+/// The smallest and the largest of `values` (infinite, the wrong way round, when there are none).
+pub(super) fn bounds(values: impl Iterator<Item = f64>) -> (f64, f64) {
+    values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+        (lo.min(v), hi.max(v))
+    })
+}
+
 /// v' = (v + o) * s, mapping [min, max] onto [-0.5, 0.5].
 #[derive(Clone, Copy)]
-struct Scale {
+pub(super) struct Scale {
     o: f64,
     s: f64,
 }
 
 impl Scale {
-    fn of(v: &[f64]) -> Scale {
-        let (lo, hi) = v
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &a| {
-                (lo.min(a), hi.max(a))
-            });
+    pub fn of((lo, hi): (f64, f64)) -> Scale {
         Scale {
             o: -(hi + lo) / 2.0,
             s: 1.0 / (hi - lo),
         }
     }
-    fn apply(self, v: f64) -> f64 {
+    pub fn apply(self, v: f64) -> f64 {
         (v + self.o) * self.s
     }
+}
+
+pub(super) fn cross(u: [f64; 2], v: [f64; 2]) -> f64 {
+    u[0] * v[1] - u[1] * v[0]
+}
+
+pub(super) fn sub(u: [f64; 2], v: [f64; 2]) -> [f64; 2] {
+    [u[0] - v[0], u[1] - v[1]]
+}
+
+/// The barycentric weights of `q` in the triangle a, b, c: those of a and b are cross products relative to c times
+/// the reciprocal of twice the area, that of c is what remains of 1.
+pub(super) fn weights(q: [f64; 2], [a, b, c]: [[f64; 2]; 3]) -> [f64; 3] {
+    let inv = 1.0 / cross(sub(a, c), sub(b, c));
+    let wa = cross(sub(q, c), sub(b, c)) * inv;
+    let wb = cross(sub(a, c), sub(q, c)) * inv;
+    [wa, wb, 1.0 - wa - wb]
 }
 
 /// A `TGraph2D`'s interpolator.
@@ -361,26 +380,22 @@ impl Interpolator {
         let n = x.len().min(y.len()).min(z.len());
         let (x, y, z) = (&x[..n], &y[..n], &z[..n]);
         let flat = |v: &[f64]| v.iter().all(|&a| a == v[0]);
-        if n == 0 || flat(x) || flat(y) {
-            let none = Scale { o: 0.0, s: 0.0 };
-            return Interpolator {
-                pts: Vec::new(),
-                z: Vec::new(),
-                tris: Vec::new(),
-                sx: none,
-                sy: none,
-            };
-        }
-        let (sx, sy) = (Scale::of(x), Scale::of(y));
+        let scale = |v: &[f64]| Scale::of(bounds(v.iter().copied()));
+        let (sx, sy) = (scale(x), scale(y));
         let pts: Vec<[f64; 2]> = x
             .iter()
             .zip(y)
             .map(|(&a, &b)| [sx.apply(a), sy.apply(b)])
             .collect();
-        let tris = triangulate(&pts);
+        let tris = if flat(x) || flat(y) {
+            Vec::new()
+        } else {
+            triangulate(&pts)
+        };
+        let z = z.to_vec();
         Interpolator {
             pts,
-            z: z.to_vec(),
+            z,
             tris,
             sx,
             sy,
@@ -394,29 +409,22 @@ impl Interpolator {
 
     /// `TGraph2D::Interpolate(x, y)`: linear in the Delaunay triangle holding the point, else 0.
     ///
-    /// With the triangle's points a, b, c counterclockwise from the lowest, the weights of a and b are cross
-    /// products relative to c times the reciprocal of twice the area, the weight of c is what remains of 1, and the
-    /// value is `(wa za + wb zb) + wc zc`. A point on an edge or a corner takes the first triangle (in sorted order)
-    /// that holds it.
+    /// The value is `(wa za + wb zb) + wc zc` with the [`weights`] of the triangle's points, a, b, c counterclockwise
+    /// from the lowest. A point on an edge or a corner takes the first triangle (in sorted order) that holds it.
     pub fn interpolate(&self, x: f64, y: f64) -> f64 {
         let q = [self.sx.apply(x), self.sy.apply(y)];
-        let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
-        let sub = |u: [f64; 2], v: [f64; 2]| [u[0] - v[0], u[1] - v[1]];
-        for &[a, b, c] in &self.tris {
-            let (pa, pb, pc) = (self.pts[a], self.pts[b], self.pts[c]);
+        for t in &self.tris {
+            let corners = t.map(|k| self.pts[k]);
             let outside = |i: usize| {
-                let (lo, hi) = (pa[i].min(pb[i]).min(pc[i]), pa[i].max(pb[i]).max(pc[i]));
+                let (lo, hi) = bounds(corners.iter().map(|p| p[i]));
                 q[i] < lo - BOX || q[i] > hi + BOX
             };
             if outside(0) || outside(1) {
                 continue;
             }
-            let inv = 1.0 / cross(sub(pa, pc), sub(pb, pc));
-            let wa = cross(sub(q, pc), sub(pb, pc)) * inv;
-            let wb = cross(sub(pa, pc), sub(q, pc)) * inv;
-            let wc = 1.0 - wa - wb;
-            if wa > INSIDE && wb > INSIDE && wc > INSIDE {
-                return wa * self.z[a] + wb * self.z[b] + wc * self.z[c];
+            let w = weights(q, corners);
+            if w.iter().all(|&w| w > INSIDE) {
+                return w[0] * self.z[t[0]] + w[1] * self.z[t[1]] + w[2] * self.z[t[2]];
             }
         }
         0.0
