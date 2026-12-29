@@ -303,6 +303,47 @@ fn fitted_size(fig: &Figure, texts: &[String], size: f64, room: f64) -> f64 {
     }
 }
 
+/// The names of the entries left of the frame, with the dividers going on beside them.
+fn draw_names(fig: &mut Figure, spec: &ForestSpec) {
+    let rows = fig.frame;
+    let names: Vec<String> = spec
+        .entries
+        .iter()
+        .map(|e| e.styled(e.label.clone()))
+        .collect();
+    let size = fitted_size(fig, &names, 0.036, (rows.x0 - 24.0).max(80.0));
+    let divider = Stroke::solid(Color(0.75, 0.75, 0.75), fig.canvas.line_unit());
+    for (i, (name, e)) in names.iter().zip(&spec.entries).enumerate() {
+        let y = row_middle(&rows, i);
+        fig.text(name, rows.x0 - 12.0, y, size, 32)
+            .draw(&mut fig.canvas, &fig.pad);
+        if e.divider_above {
+            let y = y - 0.5 * ROW;
+            fig.canvas.line(18.0, y, rows.x0 - 6.0, y, &divider);
+            if spec.show_values {
+                let right = fig.rect.w - 16.0;
+                fig.canvas.line(rows.x1 + 6.0, y, right, y, &divider);
+            }
+        }
+    }
+}
+
+/// The values of the entries right of the frame.
+fn draw_readouts(fig: &mut Figure, spec: &ForestSpec) {
+    let rows = fig.frame;
+    let readouts: Vec<String> = spec
+        .entries
+        .iter()
+        .map(|e| e.readout(spec.precision, &spec.unit))
+        .collect();
+    let room = (fig.rect.w - rows.x1 - 24.0).max(80.0);
+    let size = fitted_size(fig, &readouts, 0.034, room);
+    for (i, readout) in readouts.iter().enumerate() {
+        fig.text(readout, rows.x1 + 14.0, row_middle(&rows, i), size, 12)
+            .draw(&mut fig.canvas, &fig.pad);
+    }
+}
+
 /// Render a horizontal measurement summary / forest plot.
 pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     let meta = &spec.meta;
@@ -332,8 +373,7 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     fig.annotations(true);
     fig.canvas.end_clip();
 
-    let hairline = |gray: f64| Stroke::solid(Color(gray, gray, gray), fig.canvas.line_unit());
-    let (strip_edge, divider) = (hairline(0.82), hairline(0.75));
+    let strip_edge = Stroke::solid(Color(0.82, 0.82, 0.82), fig.canvas.line_unit());
     fig.canvas
         .line(rows.x0, rows.top, rows.x1, rows.top, &strip_edge);
     draw_key(&mut fig, spec, whole.top + 0.5 * KEY);
@@ -345,45 +385,13 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     fig.frame = rows;
     fig.annotations(false);
 
-    let labels: Vec<String> = spec
-        .entries
-        .iter()
-        .map(|e| e.styled(e.label.clone()))
-        .collect();
-    let size = fitted_size(&fig, &labels, 0.036, (whole.x0 - 24.0).max(80.0));
-    for (i, (label, e)) in labels.iter().zip(&spec.entries).enumerate() {
-        let y = row_middle(&rows, i);
-        fig.text(label, whole.x0 - 12.0, y, size, 32)
-            .draw(&mut fig.canvas, &fig.pad);
-        if e.divider_above {
-            let y = y - 0.5 * ROW;
-            fig.canvas.line(18.0, y, whole.x0 - 6.0, y, &divider);
-            if spec.show_values {
-                fig.canvas
-                    .line(whole.x1 + 6.0, y, rect.w - 16.0, y, &divider);
-            }
-        }
-    }
-    if spec.show_values {
-        let readouts: Vec<String> = spec
-            .entries
-            .iter()
-            .map(|e| e.readout(spec.precision, &spec.unit))
-            .collect();
-        let room = (rect.w - whole.x1 - 24.0).max(80.0);
-        let size = fitted_size(&fig, &readouts, 0.034, room);
-        for (i, readout) in readouts.iter().enumerate() {
-            fig.text(readout, whole.x1 + 14.0, row_middle(&rows, i), size, 12)
-                .draw(&mut fig.canvas, &fig.pad);
-        }
-    }
-
+    draw_names(&mut fig, spec);
     // the header reaches from the frame's left edge to the right end of the readouts
-    let right = if spec.show_values {
-        rect.w - 18.0
-    } else {
-        whole.x1
-    };
+    let mut right = whole.x1;
+    if spec.show_values {
+        draw_readouts(&mut fig, spec);
+        right = rect.w - 18.0;
+    }
     for (text, x, size, align) in [
         (&meta.cms_label, whole.x0, 0.042, 11),
         (&meta.lumi_label, right, 0.040, 31),

@@ -74,6 +74,9 @@ pub(super) fn hex(code: &str) -> Color {
     Color::hex(code).expect("a colour constant")
 }
 
+/// The colour of a line, its width in line units and its style.
+pub(super) type Pen = (Color, f64, LineStyle);
+
 /// A marker of a figure: its ROOT code, size, colour and the colour of its outline.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Marker {
@@ -243,19 +246,14 @@ impl<'a> Figure<'a> {
     }
 
     /// A line across the frame at height `y` of the plot.
-    pub fn level(&mut self, y: f64, (color, width, style): (Color, f64, LineStyle)) {
+    pub fn level(&mut self, y: f64, (color, width, style): Pen) {
         let (f, py) = (self.frame, self.py(y));
         let pen = style.stroke(&self.canvas, color, width);
         self.canvas.line(f.x0, py, f.x1, py, &pen);
     }
 
     /// A curve through canvas pixels, which the legend avoids with `weight`.
-    pub fn curve(
-        &mut self,
-        pixels: Vec<(f64, f64)>,
-        (color, width, style): (Color, f64, LineStyle),
-        weight: f64,
-    ) {
+    pub fn curve(&mut self, pixels: Vec<(f64, f64)>, (color, width, style): Pen, weight: f64) {
         let pen = style.stroke(&self.canvas, color, width);
         self.canvas.polyline(&pixels, &pen);
         self.obstacles.push_polyline(pixels, weight);
