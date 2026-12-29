@@ -249,6 +249,11 @@ pub struct Canvas {
     next_id: usize,
 }
 
+/// Whether an XML document may hold `c` at all.
+fn is_xml(c: char) -> bool {
+    !matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -894,6 +899,7 @@ impl Canvas {
     }
 
     /// Text with its baseline starting at (x, y), turned `angle` degrees counter-clockwise about that point.
+    /// Characters an XML document cannot hold are left out.
     #[allow(clippy::too_many_arguments)]
     pub fn text(
         &mut self,
@@ -905,6 +911,7 @@ impl Canvas {
         color: Color,
         angle: f64,
     ) {
+        let text: String = text.chars().filter(|&c| is_xml(c)).collect();
         if text.trim().is_empty() {
             return;
         }
@@ -956,7 +963,7 @@ impl Canvas {
             }
             out
         } else {
-            escape(text)
+            escape(&text)
         };
         let _ = writeln!(
             self.body,

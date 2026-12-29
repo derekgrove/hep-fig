@@ -99,6 +99,35 @@ fn labels_nested_without_end() {
     assert_eq!(scripts.matches("<text").count(), 91);
 }
 
+/// Draw a label and write the figure in every format.
+fn saved(text: &str) -> String {
+    let text = text.to_string();
+    soon(&format!("{text:?}"), move || {
+        let mut c = canvas();
+        Latex::new(&text, 300.0, 200.0, 0.05, 42, 12).draw(&mut c, &PAD);
+        c.to_svg_outlined().unwrap();
+        c.to_pdf().unwrap();
+        c.to_png(30.0).unwrap();
+        c.svg()
+    })
+}
+
+#[test]
+fn characters_xml_does_not_allow_are_left_out() {
+    let plain = saved("ab");
+    let control = (0..0x20).filter(|c| ![9, 10, 13].contains(c));
+    for c in control
+        .chain([0xfffe, 0xffff])
+        .map(|c| char::from_u32(c).unwrap())
+    {
+        assert_eq!(saved(&format!("a{c}b")), plain, "{c:?}");
+        assert!(!saved(&c.to_string()).contains("<text"), "{c:?}");
+    }
+    for kept in ['\u{7f}', '\u{85}', '\u{fffd}', '\u{10ffff}'] {
+        assert!(saved(&format!("a{kept}b")).contains(kept), "{kept:?}");
+    }
+}
+
 #[test]
 fn labels_with_odd_sizes() {
     for text in [
