@@ -10,13 +10,18 @@ use std::ops::RangeInclusive;
 
 use crate::groups::Pattern;
 
+/// The digits `s` starts with.
+pub fn leading_digits(s: &str) -> &str {
+    let end = s.find(|c: char| !c.is_ascii_digit());
+    &s[..end.unwrap_or(s.len())]
+}
+
 /// Every place in `s` where `marker` (which starts with `_`, so two of them never overlap) is directly followed by
 /// at least one digit, left to right: the byte offset of the marker and the whole digit run after it.
-fn tagged<'a>(s: &'a str, marker: &'a str) -> impl Iterator<Item = (usize, &'a str)> + 'a {
+pub fn tagged<'a>(s: &'a str, marker: &'a str) -> impl Iterator<Item = (usize, &'a str)> + 'a {
     s.match_indices(marker).filter_map(move |(at, _)| {
-        let tail = &s[at + marker.len()..];
-        let len = tail.bytes().take_while(u8::is_ascii_digit).count();
-        (len > 0).then(|| (at, &tail[..len]))
+        let digits = leading_digits(&s[at + marker.len()..]);
+        (!digits.is_empty()).then_some((at, digits))
     })
 }
 
@@ -31,7 +36,7 @@ fn r_values(s: &str) -> impl Iterator<Item = i32> + '_ {
 }
 
 /// RISR of a name (section 1): the first two-digit R token, else ten times the first one-digit one.
-fn risr_of(s: &str) -> Option<i64> {
+pub fn risr_of(s: &str) -> Option<i64> {
     let with_len = |len: usize| {
         tagged(s, "_R")
             .map(|(_, d)| d)

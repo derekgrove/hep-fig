@@ -64,6 +64,27 @@ pub(super) fn fitted(s: &str, size: f64, font: u16, room: f64, pad: &Pad) -> f64
     }
 }
 
+/// ROOT's way of writing bin names of size `size`: upright while each is narrower than its bin, `room` pixels, else
+/// tilted down; vertical beyond 50 bins.
+pub(super) fn bin_label_turn(
+    labels: &[String],
+    size: f64,
+    font: u16,
+    room: f64,
+    pad: &Pad,
+) -> Turn {
+    if labels.len() > 50 {
+        VERTICAL
+    } else if labels
+        .iter()
+        .any(|l| text_width(l, size, font, pad) >= room)
+    {
+        TILTED
+    } else {
+        UPRIGHT
+    }
+}
+
 /// ROOT's line style 3: 1 point on, 2 points off.
 pub(super) fn dotted(canvas: &Canvas) -> Stroke {
     let pt = canvas.pt_per_px();
@@ -181,22 +202,6 @@ impl Painter {
         steps.push((self.frame.px(n as f64 + 0.5), y));
         let line = Stroke::solid(HIST_LINE, self.canvas.line_unit());
         self.canvas.polyline(&steps, &line);
-    }
-
-    /// ROOT's choice for bin names of size `size`: upright while each is narrower than its bin, else tilted down;
-    /// vertical beyond 50 bins.
-    pub fn bin_label_turn(&self, labels: &[String], size: f64) -> Turn {
-        let room = (self.frame.x1 - self.frame.x0) / labels.len() as f64;
-        if labels.len() > 50 {
-            VERTICAL
-        } else if labels
-            .iter()
-            .any(|l| text_width(l, size, self.font, &self.text) >= room)
-        {
-            TILTED
-        } else {
-            UPRIGHT
-        }
     }
 
     /// The names of the bins under the frame; bin i is centred on x = i.

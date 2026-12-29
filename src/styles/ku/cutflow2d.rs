@@ -14,19 +14,19 @@
 use crate::cutflow::{Mode, Table};
 use crate::plots::cmap::{luminance, NamedPalette};
 use crate::render::axis::{self, format_g, Side, VerticalAxis};
-use crate::render::{palette, zaxis};
-use crate::render::{Canvas, Color, Latex, Pad, Stroke};
+use crate::render::pad::{Frame, PadRect};
+use crate::render::{zaxis, Canvas, Color, Latex, Pad, Stroke};
+use crate::styles::painter::{
+    bin_label_turn, label, page, theme, Painter, Turn, BIN_LABEL, TILTED, UPRIGHT,
+};
 use crate::styles::Preset;
 
-use super::{pix, thin, Ku, H, PT, W};
-use crate::styles::painter::dotted;
+use super::{pix, Ku, H, PT, W};
 
 const LEFT: f64 = 0.13;
 const RIGHT: f64 = 0.13;
 const BOTTOM: f64 = 0.17;
 const TOP: f64 = 0.06;
-/// ROOT's PDF draws every filled box with a 0.4 pt outline of its own colour.
-const BOX_LINE_PT: f64 = 0.4;
 
 fn z_title(mode: Mode, lumi: i64) -> String {
     let scaled = format!("scaled to {lumi} fb^{{-1}}");
@@ -56,6 +56,14 @@ fn shrunk(size: f32, step: f32, free: usize, floor: f32, bins: usize) -> f64 {
 /// Minimum column width (pixels) when widening dense tables so cell numbers and tilted x-labels never collide.
 pub(super) const MIN_COL_PX: f64 = 56.0;
 
+/// The width of a frame of `nx` columns, at least `base` pixels, and how many of these columns fit in `base`: the
+/// count that sets the text sizes.
+pub(super) fn frame_width(nx: usize, base: f64) -> (f64, usize) {
+    let width = base.max(nx as f64 * MIN_COL_PX);
+    let column = width / nx.max(1) as f64;
+    (width, (base / column).round().max(1.0) as usize)
+}
+
 /// A table entry as printed: two significant digits below 1 in magnitude, three from 1 up.
 pub(super) fn printed(v: f64) -> String {
     let v = if v == 0.0 { 0.0 } else { v };
@@ -67,150 +75,78 @@ pub(super) fn printed(v: f64) -> String {
 pub(super) fn fit_text_size<'a>(
     pad: &Pad,
     texts: impl IntoIterator<Item = &'a str> + Clone,
-    mut size: f64,
+    size: f64,
     font: u16,
-    align: u8,
     max_w: f64,
     max_h: f64,
 ) -> f64 {
-    let min_size = 4.0 / (0.934 * pad.ttf_height.max(1.0));
-    let measure = |s: f64| -> (f64, f64) {
-        texts
-            .clone()
-            .into_iter()
-            .fold((0.0f64, 0.0f64), |(mw, mh), txt| {
-                let ext = Latex::new(txt, 0.0, 0.0, s, font, align).size(pad);
-                (mw.max(ext.width), mh.max(ext.height()))
-            })
+    let px = 0.934 * pad.ttf_height.max(1.0);
+    let least = 4.0 / px;
+    let measure = |size: f64| {
+        let sizes = texts.clone().into_iter().map(|text| {
+            let size = Latex::new(text, 0.0, 0.0, size, font, 11).size(pad);
+            (size.width, size.height())
+        });
+        sizes.fold((0.0f64, 0.0f64), |(w, h), size| {
+            (w.max(size.0), h.max(size.1))
+        })
     };
-    let (mw, mh) = measure(size);
-    if mw <= max_w && mh <= max_h {
+    let fits = |(w, h): (f64, f64)| w <= max_w && h <= max_h;
+    let (w, h) = measure(size);
+    if fits((w, h)) {
         return size;
     }
-    let mut ratio = 1.0f64;
-    if mw > max_w && mw > 0.0 {
-        ratio = ratio.min(max_w / mw);
-    }
-    if mh > max_h && mh > 0.0 {
-        ratio = ratio.min(max_h / mh);
-    }
-    size = (size * ratio).max(min_size);
+    let mut size = (size * (max_w / w).min(max_h / h).min(1.0)).max(least);
     // Whole-pixel rounding inside `Pad::px` can leave the box 1-2 px too large; step down by 1 px until it fits.
-    let one_px = 1.0 / (0.934 * pad.ttf_height.max(1.0));
     for _ in 0..32 {
-        let (mw, mh) = measure(size);
-        if (mw <= max_w && mh <= max_h) || size <= min_size {
+        if size <= least || fits(measure(size)) {
             break;
         }
-        size = (size - one_px).max(min_size);
+        size = (size - 1.0 / px).max(least);
     }
     size
 }
 
-/// Resolved x-axis label `(size, angle_deg, align)` for a table with `nx` columns, shrunk as needed so adjacent
-/// horizontal, tilted, or vertical labels never collide.
-pub(super) fn x_label_layout(look: &Look, nx: usize) -> (f64, f64, u8) {
-    let pad = look.pad();
-    let (x0, x1, _, _) = look.frame();
-    let bin_px = (x1 - x0) / nx.max(1) as f64;
-    let base = look.x_label_size * 0.66666;
-    let angle: f64 = if look.x_labels_down {
-        -20.0
-    } else if nx > 50 {
-        90.0
-    } else if look.x_labels.iter().any(|b| {
-        Latex::new(b, 0.0, 0.0, base, look.font, 12)
-            .size(&pad)
-            .width
-            >= bin_px
-    }) {
-        -20.0
+/// The size of the column labels and how they are turned, shrunk as needed so that neighbours never collide.
+pub(super) fn x_label_layout(look: &Look) -> (f64, Turn) {
+    let (pad, f) = (look.pad(), look.frame());
+    let column = (f.x1 - f.x0) / look.x_labels.len().max(1) as f64;
+    let size = look.x_label_size * BIN_LABEL;
+    let turn = if look.x_labels_down {
+        TILTED
     } else {
-        0.0
+        bin_label_turn(look.x_labels, size, look.font, column, &pad)
     };
-    let align = match angle as i32 {
-        0 => 23,
-        -20 => 12,
-        _ => 32,
-    };
-    let (max_w, max_h) = if angle == 0.0 {
-        (0.90 * bin_px, f64::INFINITY)
+    let (max_w, max_h) = if turn == UPRIGHT {
+        (0.90 * column, f64::INFINITY)
     } else {
-        // Adjacent tilted/vertical baselines are separated perpendicularly by `bin_px * |sin(angle)|`.
-        let perp = bin_px * angle.to_radians().sin().abs();
-        (f64::INFINITY, 0.88 * perp)
+        // tilted baselines are this far apart, measured across them
+        let apart = column * turn.0.to_radians().sin().abs();
+        (f64::INFINITY, 0.88 * apart)
     };
-    let size = fit_text_size(
-        &pad,
-        look.x_labels.iter().map(String::as_str),
-        base,
-        look.font,
-        align,
-        max_w,
-        max_h,
-    );
-    (size, angle, align)
+    let labels = look.x_labels.iter().map(String::as_str);
+    let size = fit_text_size(&pad, labels, size, look.font, max_w, max_h);
+    (size, turn)
 }
 
-/// Exact pixel `(max_x, max_y)` reached by any x-axis label drawn at `x_labels` with `(xsize, angle, align)`.
-pub(super) fn x_label_bounds(
-    look: &Look,
-    nx: usize,
-    xsize: f64,
-    angle: f64,
-    align: u8,
-) -> (f64, f64) {
-    let pad = look.pad();
-    let (x0, x1, top, bottom) = look.frame();
-    let ux = |u: f64| x0 + (u - 0.5) / nx.max(1) as f64 * (x1 - x0);
-    let y_anchor = pix(bottom + 3.0 * 0.005 * (bottom - top));
-    let (sin, cos) = angle.to_radians().sin_cos();
-    let (mut max_x, mut max_y) = (x1, y_anchor);
-    for (i, b) in look.x_labels.iter().enumerate() {
-        if b.is_empty() {
+/// How far column labels of size `size`, tilted down, reach to the right and downwards, in pixels.
+pub(super) fn x_label_bounds(look: &Look, size: f64) -> (f64, f64) {
+    let (pad, f) = (look.pad(), look.frame());
+    let y = pix(f.bottom + 3.0 * 0.005 * (f.bottom - f.top));
+    let (sin, cos) = TILTED.0.to_radians().sin_cos();
+    let mut reach = (f.x1, y);
+    for (i, label) in look.x_labels.iter().enumerate() {
+        if label.is_empty() {
             continue;
         }
-        let ext = Latex::new(b, 0.0, 0.0, xsize, look.font, align).size(&pad);
-        let dx = match align / 10 {
-            2 => -(0.5 * ext.width).floor(),
-            3 => -ext.width,
-            _ => 0.0,
-        };
-        let dy = match align % 10 {
-            0 => -ext.under,
-            2 => 0.5 * (ext.over - ext.under) + 1.0,
-            3 => ext.over,
-            _ => 0.0,
-        };
-        let ax = pix(ux(i as f64 + 1.0)).round();
-        let ay = y_anchor.round();
-        for (lx, ly) in [
-            (0.0, -ext.over),
-            (ext.width, -ext.over),
-            (0.0, ext.under),
-            (ext.width, ext.under),
-        ] {
-            let (u, v) = (lx + dx, ly + dy);
-            let px = ax + u * cos + v * sin;
-            let py = ay - u * sin + v * cos;
-            max_x = max_x.max(px);
-            max_y = max_y.max(py);
-        }
+        let ext = Latex::new(label, 0.0, 0.0, size, look.font, TILTED.1).size(&pad);
+        // the box of a text centred on its anchor's row, one pixel lower
+        let half = 0.5 * ext.height();
+        let x = pix(f.px(i as f64 + 1.0));
+        reach.0 = reach.0.max(x + ext.width * cos + (1.0 - half) * sin);
+        reach.1 = reach.1.max(y - ext.width * sin + (1.0 + half) * cos);
     }
-    (max_x, max_y)
-}
-
-/// A filled box as ROOT's PDF draws it.
-fn cell(c: &mut Canvas, x0: f64, y0: f64, x1: f64, y1: f64, color: Color) {
-    let s = Stroke::solid(color, BOX_LINE_PT / PT);
-    c.rect(
-        x0.min(x1),
-        y0.min(y1),
-        (x1 - x0).abs(),
-        (y1 - y0).abs(),
-        Some(color),
-        Some(&s),
-    );
+    reach
 }
 
 /// What differs between the looks of a table: canvas, margins, labels, text sizes and the colour-axis title.
@@ -236,7 +172,7 @@ pub(super) struct Look<'a> {
     /// ROOT font code (`42` Helvetica sans-serif for KU; `theme.font` for Generic).
     pub font: u16,
     /// Colour lookup table (`None` uses classic `kBird`; `Some` uses the provided palette).
-    pub palette: Option<Vec<Color>>,
+    pub palette: Option<&'a [Color]>,
     /// Choose white/black cell text automatically from cell fill luminance (instead of KU red text).
     pub auto_contrast: bool,
 }
@@ -251,262 +187,179 @@ impl Look<'_> {
         }
     }
 
-    /// The frame (x0, x1, top, bottom) in pixels.
-    pub fn frame(&self) -> (f64, f64, f64, f64) {
+    /// The frame: column i is centred on x = i, row j (from the bottom) on y = j.
+    pub fn frame(&self) -> Frame {
         let (w, h) = self.canvas;
         let (l, r, b, t) = self.margins;
-        (l * w, (1.0 - r) * w, t * h, (1.0 - b) * h)
+        let end = |labels: &[String]| labels.len().max(1) as f64 + 0.5;
+        let (xmax, ymax) = (end(self.x_labels), end(self.y_labels));
+        Frame {
+            top: t * h,
+            ..PadRect::canvas(w, h).frame(l, r, b, t, 0.5, xmax, 0.5, ymax)
+        }
     }
 }
 
 pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
     let rows: Vec<String> = t.rows.iter().map(|r| ku.label(&r.name)).collect();
     let title = z_title(t.mode, lumi);
-    let nx = t.bins.len();
-    let left_px = LEFT * W;
-    let right_px = RIGHT * W;
-    let base_frame_w = W - left_px - right_px;
-    let frame_w = base_frame_w.max(nx as f64 * MIN_COL_PX);
+    let (left_px, right_px) = (LEFT * W, RIGHT * W);
+    let (frame_w, columns) = frame_width(t.bins.len(), W - left_px - right_px);
     let w = left_px + frame_w + right_px;
-    let col_w = frame_w / nx.max(1) as f64;
-    let eff_nx = (base_frame_w / col_w).round().max(1.0) as usize;
     let is_generic = ku.preset == Preset::Generic;
-    let theme = ku.theme();
-    let font = if is_generic { theme.font } else { 42 };
-    let palette = is_generic.then(|| NamedPalette::Viridis.colors(false));
+    let viridis = is_generic.then(|| NamedPalette::Viridis.colors(false));
     let look = Look {
         canvas: (w, H),
         margins: (left_px / w, right_px / w, BOTTOM, TOP),
         x_labels: &t.bins,
         y_labels: &rows,
-        x_label_size: shrunk(0.039, 0.001, 5, 0.015, eff_nx),
+        x_label_size: shrunk(0.039, 0.001, 5, 0.015, columns),
         y_label_size: 0.035f32 as f64,
         x_labels_down: false,
-        text_size: shrunk(0.04, 0.0016, 10, 0.01, eff_nx),
+        text_size: shrunk(0.04, 0.0016, 10, 0.01, columns),
         z_title: &title,
         z_title_size: 0.03,
         z_title_offset: 1.03,
-        font,
-        palette,
+        font: ku.theme().font,
+        palette: viridis.as_deref(),
         auto_contrast: is_generic,
     };
-    let mut c = paint(&look, t)?;
-    let default_stamp = if is_generic {
-        theme.experiment.format_stamp("Preliminary")
-    } else {
-        "#bf{CMS} Preliminary".to_string()
-    };
-    let exp_lbl = ku.exp_label.as_deref().unwrap_or(&default_stamp);
-    if !exp_lbl.is_empty() {
-        Latex::new(
-            exp_lbl,
-            pix(left_px),
-            pix((1.0 - 0.947) * H),
-            0.04,
-            font,
-            11,
-        )
-        .draw(&mut c, &look.pad());
-    }
-    Ok(c)
+    let mut p = paint(&look, t)?;
+    let stamp = ku.stamp("Preliminary", "#bf{CMS} Preliminary");
+    p.write(&stamp, left_px, (1.0 - 0.947) * H, 0.04, 11);
+    Ok(p.canvas)
 }
 
 /// A table drawn as a `TH2D` with option `COLZ` and its numbers written in the cells.
-pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
+pub(super) fn paint(look: &Look, t: &Table) -> Result<Painter, String> {
     let (nx, ny) = (t.bins.len(), t.rows.len());
     if nx == 0 || ny == 0 {
         return Err(format!("{}: nothing to draw", t.group));
     }
     let (w, h) = look.canvas;
-    let metric_w = w.min(W);
-    let pad = look.pad();
-    let font = look.font;
-    let (x0, x1, top, bottom) = look.frame();
-    let bin_px = (x1 - x0) / nx as f64;
-    let row_px = (bottom - top) / ny as f64;
-    let ux = |u: f64| x0 + (u - 0.5) / nx as f64 * (x1 - x0);
-    let uy = |v: f64| bottom - (v - 0.5) / ny as f64 * (bottom - top);
-    let black = thin(Color::BLACK);
-    let colors: Vec<Color> = look
-        .palette
-        .clone()
-        .unwrap_or_else(|| (0..palette::NCOLORS).map(palette::bird).collect());
+    let f = look.frame();
+    let (width, height) = (f.x1 - f.x0, f.bottom - f.top);
+    let (dx, dy) = (width / nx as f64, height / ny as f64);
+    // lengths are fractions of the standard width, so that widened tables keep their proportions
+    let pad = PadRect::canvas(w.min(W), h);
+    let mut p = Painter::new(page(w, h, PT), pad, f, &theme(Preset::Ku, None));
+    (p.text, p.font) = (look.pad(), look.font);
+    p.frame_box();
 
-    let mut c = Canvas::new(w, h, PT);
-    c.set_page((w * PT).ceil(), (h * PT).ceil());
-    cell(&mut c, x0, top, x1, bottom, Color::WHITE);
-    c.rect(x0, top, x1 - x0, bottom - top, None, Some(&black));
-
-    let cell_fills = paint_cells(&mut c, t, (x0, x1, top, bottom), &colors);
+    let bird = NamedPalette::Bird.colors(false);
+    let scale = ColorScale::new(t, look.palette.unwrap_or(&bird));
+    for (j, row) in t.rows.iter().enumerate() {
+        for (i, &v) in row.values.iter().enumerate() {
+            if let Some(fill) = scale.fill(v) {
+                let (left, base) = (f.x0 + i as f64 * dx, f.bottom - j as f64 * dy);
+                p.canvas
+                    .root_box(left, base - dy, left + dx, base, fill, 1.0);
+            }
+        }
+    }
 
     // ---- x axis: bin names, then a tick and a grid line at every bin edge
-    c.line(x0, bottom, x1, bottom, &black);
-    let (xsize, angle, align) = x_label_layout(look, nx);
-    for (i, b) in look.x_labels.iter().enumerate() {
-        let y = bottom + 3.0 * 0.005 * (bottom - top);
-        Latex::new(b, pix(ux(i as f64 + 1.0)), pix(y), xsize, font, align)
-            .angle(angle)
-            .draw(&mut c, &pad);
-    }
-    let xtick = 0.03 * (x1 - x0).min(metric_w) / metric_w * h;
-    for t in axis::label_ticks(nx) {
-        let x = x0 + t.at * (x1 - x0);
-        c.line(
-            x,
-            bottom - xtick * 0.5f64.powi(t.rank as i32),
-            x,
-            bottom,
-            &black,
-        );
-        if t.rank == 0 {
-            c.line(x, top, x, bottom, &dotted(&c));
-        }
-    }
+    p.bottom_line();
+    let (size, turn) = x_label_layout(look);
+    p.bin_labels(look.x_labels, size, turn);
+    p.bin_ticks(nx, 0.03, true);
 
     // ---- y axis: process titles (summary rows bold), then ticks and grid lines at the row edges
-    c.line(x0, bottom, x0, top, &black);
-    let styled_y: Vec<String> = look
-        .y_labels
-        .iter()
-        .zip(&t.rows)
-        .map(|(l, r)| {
-            if r.kind.is_summary() && !l.starts_with("#bf{") {
-                format!("#bf{{{l}}}")
-            } else {
-                l.clone()
-            }
-        })
-        .collect();
-    let y_gap = 3.0 * 0.005 * (x1 - x0).min(metric_w);
-    let y_max_w = (x0 - y_gap - 4.0).max(20.0);
-    let ysize = fit_text_size(
-        &pad,
-        styled_y.iter().map(String::as_str),
-        look.y_label_size * 0.66666,
-        font,
-        32,
-        y_max_w,
-        0.90 * row_px,
-    );
-    for (i, label) in styled_y.iter().enumerate() {
-        let x = x0 - y_gap;
-        Latex::new(label, pix(x), pix(uy(i as f64 + 1.0)), ysize, font, 32).draw(&mut c, &pad);
-    }
-    let ytick = 0.03 * (bottom - top) / h * metric_w;
-    for t in axis::label_ticks(ny) {
-        let y = bottom - t.at * (bottom - top);
-        c.line(x0 + ytick * 0.5f64.powi(t.rank as i32), y, x0, y, &black);
-        if t.rank == 0 {
-            c.line(x1, y, x0, y, &dotted(&c));
+    p.left_line();
+    let titles = look.y_labels.iter().zip(&t.rows).map(|(label, row)| {
+        if row.kind.is_summary() && !label.starts_with("#bf{") {
+            format!("#bf{{{label}}}")
+        } else {
+            label.clone()
         }
-    }
-
-    // ---- the colour bar and its axis (width/offsets anchored to `metric_w` so widened tables never bloat or clip)
-    let (px0, px1) = (x1 + 0.1 * 0.05 * metric_w, x1 + 0.05 * metric_w);
-    paint_palette(
-        &mut c,
-        &pad,
-        t,
-        (metric_w, h),
-        (px0, px1),
-        (top, bottom),
-        &colors,
-        font,
-    );
-    let title_x = px1 + 1.6 * look.z_title_size * look.z_title_offset * metric_w;
-    Latex::new(
-        look.z_title,
-        pix(title_x),
-        pix(0.5 * (top + bottom)),
-        look.z_title_size,
-        font,
-        22,
-    )
-    .angle(90.0)
-    .draw(&mut c, &pad);
-
-    // ---- the numbers: KU uses red, Generic uses auto-contrast white/black based on cell luminance; ratio tables
-    // print anything under 1e-5 as 0. In the Z_bi table the background totals are not significances: their cells
-    // are masked white and the numbers written in black.
-    let counts = matches!(t.mode, Mode::Yield | Mode::Raw);
-    let formatted: Vec<Vec<String>> = t
-        .rows
-        .iter()
-        .map(|row| {
-            row.values
-                .iter()
-                .map(|&v| printed(if !counts && v < 1e-5 { 0.0 } else { v }))
-                .collect()
-        })
-        .collect();
+    });
+    let titles: Vec<String> = titles.collect();
+    let gap = 3.0 * 0.005 * width.min(pad.w);
     let size = fit_text_size(
-        &pad,
-        formatted
-            .iter()
-            .flat_map(|row| row.iter().map(String::as_str)),
-        look.text_size,
-        font,
-        22,
-        0.88 * bin_px,
-        0.80 * row_px,
+        &p.text,
+        titles.iter().map(String::as_str),
+        look.y_label_size * BIN_LABEL,
+        look.font,
+        (f.x0 - gap - 4.0).max(20.0),
+        0.90 * dy,
     );
-    for (iy, (row, texts)) in t.rows.iter().zip(&formatted).enumerate() {
-        let masked = t.mode == Mode::Zbi && row.kind.is_summary();
-        let (below, above) = (iy as f64 + 0.5, iy as f64 + 1.5);
-        for (ix, text) in texts.iter().enumerate() {
-            let (left, right) = (ix as f64 + 0.5, ix as f64 + 1.5);
-            if masked {
-                cell(
-                    &mut c,
-                    ux(left + 0.003),
-                    uy(above - 0.006),
-                    ux(right - 0.003),
-                    uy(below + 0.006),
-                    Color::WHITE,
-                );
+    for (j, title) in titles.iter().enumerate() {
+        p.write(title, f.x0 - gap, f.py(j as f64 + 1.0), size, 32);
+    }
+    let length = 0.03 * height / h * pad.w;
+    for t in axis::label_ticks(ny) {
+        let y = f.bottom - t.at * height;
+        let x = f.x0 + length * 0.5f64.powi(t.rank as i32);
+        p.canvas.line(x, y, f.x0, y, &p.line);
+        if t.rank == 0 {
+            p.canvas.line(f.x1, y, f.x0, y, &p.grid);
+        }
+    }
+
+    // ---- the colour bar with its axis and title
+    let bar = (f.x1 + 0.1 * 0.05 * pad.w, f.x1 + 0.05 * pad.w);
+    scale.draw_bar(&mut p, bar);
+    let x = bar.1 + 1.6 * look.z_title_size * look.z_title_offset * pad.w;
+    let middle = 0.5 * (f.top + f.bottom);
+    p.write_up(look.z_title, x, middle, look.z_title_size, 22);
+
+    draw_numbers(&mut p, look, t, &scale);
+
+    // thick rules above and below every summary row, except along the frame
+    let rule = Stroke::solid(Color::BLACK, 2.5 * p.canvas.line_unit());
+    for (j, _) in t.rows.iter().enumerate().filter(|r| r.1.kind.is_summary()) {
+        for (edge, inside) in [(j as f64 + 1.5, j + 1 < ny), (j as f64 + 0.5, j > 0)] {
+            if inside {
+                let y = f.py(edge);
+                p.canvas.line(f.x0, y, f.x1, y, &rule);
             }
+        }
+    }
+    Ok(p)
+}
+
+/// The numbers in the cells: red, or black or white after the cell's colour with `look.auto_contrast`. Ratio tables
+/// print anything under 1e-5 as 0. In the Z_bi table the background totals are not significances: their cells are
+/// masked white and the numbers written in black.
+fn draw_numbers(p: &mut Painter, look: &Look, t: &Table, scale: &ColorScale) {
+    let f = p.frame;
+    let counts = matches!(t.mode, Mode::Yield | Mode::Raw);
+    let shown = |&v: &f64| printed(if !counts && v < 1e-5 { 0.0 } else { v });
+    let rows = t.rows.iter().map(|r| r.values.iter().map(shown).collect());
+    let texts: Vec<Vec<String>> = rows.collect();
+    let (dx, dy) = (
+        (f.x1 - f.x0) / t.bins.len() as f64,
+        (f.bottom - f.top) / t.rows.len() as f64,
+    );
+    let size = fit_text_size(
+        &p.text,
+        texts.iter().flatten().map(String::as_str),
+        look.text_size,
+        look.font,
+        0.88 * dx,
+        0.80 * dy,
+    );
+    for (j, (row, texts)) in t.rows.iter().zip(&texts).enumerate() {
+        let masked = t.mode == Mode::Zbi && row.kind.is_summary();
+        for (i, (&v, text)) in row.values.iter().zip(texts).enumerate() {
+            let (x, y) = (i as f64 + 1.0, j as f64 + 1.0);
             let ink = if masked {
+                let (x0, x1) = (f.px(x - 0.497), f.px(x + 0.497));
+                let (y0, y1) = (f.py(y + 0.494), f.py(y - 0.494));
+                p.canvas.root_box(x0, y0, x1, y1, Color::WHITE, 1.0);
                 Color::BLACK
-            } else if look.auto_contrast {
-                let bg = cell_fills
-                    .get(iy)
-                    .and_then(|r| r.get(ix))
-                    .copied()
-                    .flatten()
-                    .unwrap_or(Color::WHITE);
-                if luminance(bg) < 0.48 {
-                    Color::WHITE
-                } else {
-                    Color::BLACK
-                }
-            } else {
+            } else if !look.auto_contrast {
                 Color::RED
+            } else if luminance(scale.fill(v).unwrap_or(Color::WHITE)) < 0.48 {
+                Color::WHITE
+            } else {
+                Color::BLACK
             };
-            let (x, y) = (pix(ux(ix as f64 + 1.0)), pix(uy(iy as f64 + 1.0)));
-            Latex::new(text, x, y, size, font, 22)
+            label(text, f.px(x), f.py(y), size, look.font, 22)
                 .color(ink)
-                .draw(&mut c, &pad);
+                .draw(&mut p.canvas, &p.text);
         }
     }
-    // Thick horizontal dividers around every summary row (Total Bkg and custom --sum-row entries),
-    // mirroring the thick vertical Sum-column rule so totals stand out immediately.
-    let divider = Stroke::solid(Color::BLACK, 2.5 * c.line_unit());
-    for (iy, row) in t.rows.iter().enumerate() {
-        if !row.kind.is_summary() {
-            continue;
-        }
-        // Top edge of row iy (separating it from the rows above it)
-        if iy + 1 < ny {
-            let y_top = uy(iy as f64 + 1.5);
-            c.line(x0, y_top, x1, y_top, &divider);
-        }
-        // Bottom edge of row iy (separating it from rows below it, e.g. signals or the next group)
-        if iy > 0 {
-            let y_bot = uy(iy as f64 + 0.5);
-            c.line(x0, y_bot, x1, y_bot, &divider);
-        }
-    }
-    Ok(c)
 }
 
 /// Levels of the colour scale.
@@ -535,100 +388,69 @@ fn z_scale(t: &Table) -> (f64, f64) {
     (lo, hi)
 }
 
-/// The cells' colours: the table's colour scale (logarithmic for `t.mode.log()`) in 20 levels of `colors`,
-/// each cell a box drawn with [`cell`]; `frame` is (x0, x1, top, bottom) in canvas pixels. Returns the painted fill
-/// colour per `(row, col)` (or `None` for uncoloured white cells) so auto-contrast text picks white vs black cleanly.
-fn paint_cells(
-    c: &mut Canvas,
-    t: &Table,
-    (x0, x1, top, bottom): (f64, f64, f64, f64),
-    colors: &[Color],
-) -> Vec<Vec<Option<Color>>> {
-    let mut fills = vec![vec![None; t.bins.len()]; t.rows.len()];
-    let (lo, hi) = z_scale(t);
-    let log = t.mode.log();
-    if !(lo.is_finite() && hi.is_finite()) || (log && lo <= 0.0) || colors.is_empty() {
-        return fills;
-    }
-    let (dx, dy) = (
-        (x1 - x0) / t.bins.len() as f64,
-        (bottom - top) / t.rows.len() as f64,
-    );
-    for (j, row) in t.rows.iter().enumerate() {
-        for (i, &v) in row.values.iter().enumerate() {
-            if !v.is_finite() {
-                continue;
-            }
-            let level = if v == 0.0 && (lo >= 0.0 || log) {
-                continue;
-            } else if log && v < 0.0 {
-                0
-            } else if v < lo {
-                continue;
-            } else {
-                zaxis::level_of(v, lo, hi, log, LEVELS)
-            };
-            let fill = colors[zaxis::level_index(level, LEVELS, colors.len())];
-            fills[j][i] = Some(fill);
-            let (left, base) = (x0 + i as f64 * dx, bottom - j as f64 * dy);
-            cell(c, left, base - dy, left + dx, base, fill);
-        }
-    }
-    fills
+/// The colours of a table: its scale (logarithmic for `t.mode.log()`) in 20 levels of a palette.
+struct ColorScale<'a> {
+    lo: f64,
+    hi: f64,
+    log: bool,
+    colors: &'a [Color],
 }
 
-/// The colour bar right of the frame: boxes from `x` = (left, right) over the frame's height `y` = (top, bottom),
-/// its axis (labels on the right, size 0.03) and, on a linear scale, the power of ten of its labels; `(w, h)` is the
-/// canvas.
-#[allow(clippy::too_many_arguments)]
-fn paint_palette(
-    c: &mut Canvas,
-    pad: &Pad,
-    t: &Table,
-    (w, h): (f64, f64),
-    x: (f64, f64),
-    (top, bottom): (f64, f64),
-    colours: &[Color],
-    font: u16,
-) {
-    let log = t.mode.log();
-    let (lo, hi) = z_scale(t);
-    let Some((lo, hi)) = zaxis::scale(lo, hi, log) else {
-        return;
-    };
-    zaxis::paint_boxes(c, x, (bottom, top), colours, LEVELS);
-    let divisions = if log {
-        axis::log(lo, hi, 10, (bottom - top) / h)
-    } else {
-        axis::linear(lo, hi, 10)
-    };
-    let black = thin(Color::BLACK);
-    VerticalAxis {
-        x: x.1,
-        bottom,
-        top,
-        canvas: (w, h),
-        side: Side::Right,
-        divisions: &divisions,
-        log,
-        tick_size: 0.03,
-        label_size: 0.03,
-        label_offset: 0.005,
-        font,
-        grid_to: None,
+impl ColorScale<'_> {
+    fn new<'a>(t: &Table, colors: &'a [Color]) -> ColorScale<'a> {
+        let (lo, hi) = z_scale(t);
+        let log = t.mode.log();
+        ColorScale {
+            lo,
+            hi,
+            log,
+            colors,
+        }
     }
-    .draw(c, pad, &black, &black);
-    if !log && divisions.exponent != 0 {
-        let text = format!("#times10^{{{}}}", divisions.exponent);
-        Latex::new(
-            &text,
-            pix(x.1 + 0.005 * w),
-            pix(top - 0.003 * h),
-            0.03,
-            font,
-            11,
-        )
-        .draw(c, pad);
+
+    /// The colour of a cell, or none when it stays white: below the scale, or 0 where that means empty. On a log
+    /// scale a negative value takes the lowest colour.
+    fn fill(&self, v: f64) -> Option<Color> {
+        let (lo, hi, log) = (self.lo, self.hi, self.log);
+        let usable = lo.is_finite() && hi.is_finite() && !(log && lo <= 0.0);
+        let empty = v == 0.0 && (lo >= 0.0 || log);
+        if !usable || !v.is_finite() || empty {
+            return None;
+        }
+        let level = if v >= lo {
+            zaxis::level_of(v, lo, hi, log, LEVELS)
+        } else if log && v < 0.0 {
+            0
+        } else {
+            return None;
+        };
+        Some(self.colors[zaxis::level_index(level, LEVELS, self.colors.len())])
+    }
+
+    /// The colour bar over the frame's height between the columns `x`, its axis on the right and, on a linear scale,
+    /// the power of ten of its labels.
+    fn draw_bar(&self, p: &mut Painter, x: (f64, f64)) {
+        let Some((lo, hi)) = zaxis::scale(self.lo, self.hi, self.log) else {
+            return;
+        };
+        let f = p.frame;
+        zaxis::paint_boxes(&mut p.canvas, x, (f.bottom, f.top), self.colors, LEVELS);
+        let divisions = if self.log {
+            axis::log(lo, hi, 10, (f.bottom - f.top) / p.pad.h)
+        } else {
+            axis::linear(lo, hi, 10)
+        };
+        p.draw_left_axis(&VerticalAxis {
+            x: x.1,
+            side: Side::Right,
+            log: self.log,
+            ..p.left_axis(&divisions, 0.03)
+        });
+        if !self.log && divisions.exponent != 0 {
+            let power = format!("#times10^{{{}}}", divisions.exponent);
+            let (x, y) = (x.1 + 0.005 * p.pad.w, f.top - 0.003 * p.pad.h);
+            p.write(&power, x, y, 0.03, 11);
+        }
     }
 }
 

@@ -13,7 +13,7 @@ use crate::render::axis;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color};
 use crate::significance::Set;
-use crate::styles::painter::{page, Painter, BIN_LABEL};
+use crate::styles::painter::{bin_label_turn, page, Painter, BIN_LABEL};
 use crate::styles::Preset;
 
 use super::{Ku, H, PT, W};
@@ -74,7 +74,8 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
         })
         .collect();
     let label_size = (0.035f32 as f64) * BIN_LABEL;
-    let turn = p.bin_label_turn(&labels, label_size);
+    let room = (f.x1 - f.x0) / n as f64;
+    let turn = bin_label_turn(&labels, label_size, p.font, room, &p.text);
     p.bin_labels(&labels, label_size, turn);
     p.bin_ticks(n, 0.03, false);
     p.draw_left_axis(&p.left_axis(&ydiv, 0.035));

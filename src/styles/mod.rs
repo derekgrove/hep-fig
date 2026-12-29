@@ -15,8 +15,8 @@ use serde_json::Value;
 
 use crate::groups::Pattern;
 use crate::json::Fields;
-use crate::plots::Experiment;
-use crate::render::Canvas;
+use crate::plots::{Experiment, NamedPalette};
+use crate::render::{Canvas, Color};
 use crate::stack::StackData;
 
 pub mod combine;
@@ -175,6 +175,17 @@ impl StackLabels {
 fn read<T>(path: &Path, parse: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The colours of a `--palette`.
+fn palette_named(name: &str) -> Result<Vec<Color>, String> {
+    let Some((palette, reversed)) = NamedPalette::parse_strict(name) else {
+        return Err(format!(
+            "unknown --palette '{name}' (available: {}, optionally with _r suffix)",
+            NamedPalette::ALL_NAMES.join(", ")
+        ));
+    };
+    Ok(palette.colors(reversed))
 }
 
 /// One stack figure to draw.

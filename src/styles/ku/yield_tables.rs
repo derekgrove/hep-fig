@@ -22,12 +22,14 @@ use serde_json::Value;
 use crate::cutflow::{self, Mode, SumRow, Summation, Table, Yields};
 use crate::groups::Groups;
 use crate::json::Fields as _;
-use crate::plots::{Experiment, NamedPalette, Theme};
+use crate::plots::{Experiment, NamedPalette};
 use crate::render::axis::format_g;
-use crate::render::{Canvas, Color, Latex, Stroke};
-use crate::styles::{Figure, Preset};
+use crate::render::{Canvas, Color, Stroke};
+use crate::styles::painter::{f32v, text_width, theme};
+use crate::styles::{palette_named, read, Figure, Preset};
 
-use super::cutflow2d::{fit_text_size, paint, x_label_bounds, x_label_layout, Look, MIN_COL_PX};
+use super::bins::{leading_digits, risr_of, tagged};
+use super::cutflow2d::{fit_text_size, frame_width, paint, x_label_bounds, x_label_layout, Look};
 use super::{pix, W};
 
 /// The drawing area of a 1200x900 TCanvas.
@@ -59,73 +61,61 @@ impl TableLabels {
     /// {..}, "sum_rows": [{"name": .., "include": [..], "after": ..}]}`, each optional.
     pub fn from_json(text: &str) -> Result<TableLabels, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-        let section = |key: &str| {
-            v.get(key)
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default()
+        let texts = |key: &str| {
+            let text = |x: &Value| x.as_str().map(str::to_string);
+            section(&v, key, "a string", text)
         };
-        let texts = |key: &str| -> Result<HashMap<String, String>, String> {
-            section(key)
-                .into_iter()
-                .map(|(k, x)| {
-                    x.as_str()
-                        .map(|s| (k.clone(), s.to_string()))
-                        .ok_or(format!("{key}.{k}: not a string"))
-                })
-                .collect()
-        };
-        let risr_upper = section("risr_upper")
-            .into_iter()
-            .map(|(k, x)| {
-                x.as_f64()
-                    .map(|f| (k.clone(), f))
-                    .ok_or(format!("risr_upper.{k}: not a number"))
-            })
-            .collect::<Result<_, _>>()?;
-        let mut sum_rows = Vec::new();
-        if let Some(arr) = v.array_at("sum_rows") {
-            for (i, item) in arr.iter().enumerate() {
-                if let Some(spec) = item.as_str() {
-                    sum_rows.push(SumRow::parse(spec)?);
-                    continue;
-                }
-                let obj = item
-                    .as_object()
-                    .ok_or(format!("sum_rows[{i}]: expected object or string"))?;
-                let name = obj
-                    .str_at("name")
-                    .ok_or(format!("sum_rows[{i}]: missing string \"name\""))?
-                    .to_string();
-                let include: Vec<String> = obj
-                    .array_at("include")
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let after = obj.str_at("after").map(String::from);
-                sum_rows.push(SumRow {
-                    name,
-                    include,
-                    after,
-                });
+        let sum_row = |(i, item): (usize, &Value)| {
+            if let Some(spec) = item.as_str() {
+                return SumRow::parse(spec);
             }
-        }
+            if !item.is_object() {
+                return Err(format!("sum_rows[{i}]: expected object or string"));
+            }
+            let name = item
+                .str_at("name")
+                .ok_or(format!("sum_rows[{i}]: missing string \"name\""))?;
+            let include = item.array_at("include").into_iter().flatten();
+            Ok(SumRow {
+                name: name.to_string(),
+                include: include
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect(),
+                after: item.str_at("after").map(String::from),
+            })
+        };
+        let sum_rows = v.array_at("sum_rows").into_iter().flatten().enumerate();
         Ok(TableLabels {
+            risr_upper: section(&v, "risr_upper", "a number", Value::as_f64)?,
+            sum_rows: sum_rows.map(sum_row).collect::<Result<_, _>>()?,
             process_labels: texts("process_labels")?,
             bin_labels: texts("bin_labels")?,
-            risr_upper,
             group_titles: texts("group_titles")?,
-            sum_rows,
         })
     }
 
     pub fn load(path: &Path) -> Result<TableLabels, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        TableLabels::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+        read(path, TableLabels::from_json)
     }
+}
+
+/// The object at `key`, if any, with every entry read by `read`; one it cannot read is an error.
+fn section<T>(
+    v: &Value,
+    key: &str,
+    what: &str,
+    read: impl Fn(&Value) -> Option<T>,
+) -> Result<HashMap<String, T>, String> {
+    let entries = v
+        .field(key)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten();
+    let entry = |(k, x): (&String, &Value)| {
+        let x = read(x).ok_or(format!("{key}.{k}: not {what}"))?;
+        Ok((k.clone(), x))
+    };
+    entries.map(entry).collect()
 }
 
 /// The yield tables of every table in `tables` that has bins in `yields`, one figure per table and mode
@@ -203,48 +193,30 @@ pub fn yield_tables_with_preset(
     experiment: Option<Experiment>,
     palette: Option<&str>,
 ) -> Result<Vec<Figure>, String> {
-    let palette_colors = match palette {
-        Some(name) => {
-            let (kind, rev) = NamedPalette::parse_strict(name).ok_or_else(|| {
-                format!(
-                    "unknown --palette '{name}' (available: {}, optionally with _r suffix)",
-                    NamedPalette::ALL_NAMES.join(", ")
-                )
-            })?;
-            Some(kind.colors(rev))
-        }
+    let palette = match palette {
+        Some(name) => Some(palette_named(name)?),
         None if preset == Preset::Generic => Some(NamedPalette::Viridis.colors(false)),
         None => None,
     };
     let mut sum_rows = labels.sum_rows.clone();
     sum_rows.extend_from_slice(extra_sum_rows);
+    let summation = Summation::Compensated;
     let mut out = Vec::new();
     for g in cutflow::group(yields, tables) {
-        let g = g.with_sum(Summation::Compensated);
+        let g = g.with_sum(summation);
         for &mode in modes {
-            if let Some(t) = g.table_with_options(
-                mode,
-                yields.has_data,
-                Summation::Compensated,
-                signals,
-                &sum_rows,
-            ) {
-                let key = file_key(&t.group);
-                let name = PathBuf::from(format!("{key}_Cutflow2D_{}", mode.name()));
-                let page = draw_with_preset(
-                    &t,
-                    labels,
-                    lumi,
-                    cms_label,
-                    preset,
-                    experiment,
-                    palette_colors.clone(),
-                )?;
-                out.push(Figure {
-                    name,
-                    pages: vec![page],
-                });
-            }
+            let has_data = yields.has_data;
+            let Some(t) = g.table_with_options(mode, has_data, summation, signals, &sum_rows)
+            else {
+                continue;
+            };
+            let name = format!("{}_Cutflow2D_{}", file_key(&t.group), mode.name());
+            let palette = palette.clone();
+            let page = draw_with_preset(&t, labels, lumi, cms_label, preset, experiment, palette)?;
+            out.push(Figure {
+                name: name.into(),
+                pages: vec![page],
+            });
         }
     }
     Ok(out)
@@ -289,47 +261,22 @@ fn draw_with_preset(
     palette: Option<Vec<Color>>,
 ) -> Result<Canvas, String> {
     let is_generic = preset == Preset::Generic;
-    let theme = Theme::for_experiment(
-        experiment.unwrap_or(Experiment::Cms),
-        None,
-        None,
-        None,
-        None,
-    );
-    let font = if is_generic { theme.font } else { 42 };
+    let font = theme(preset, experiment).font;
     let (nx, ny) = (t.bins.len(), t.rows.len());
     let wide = nx > 6;
-    let x_labels: Vec<String> = t
-        .bins
-        .iter()
-        .map(|b| match b.as_str() {
-            "Sum" => "#bf{Sum}".to_string(),
-            _ => labels.bin_labels.get(b).cloned().unwrap_or_else(|| {
-                if is_generic {
-                    b.clone()
-                } else {
-                    short_label(b)
-                }
-            }),
-        })
-        .collect();
-    let y_labels: Vec<String> = t
-        .rows
-        .iter()
-        .map(|r| {
-            labels
-                .process_labels
-                .get(&r.name)
-                .cloned()
-                .unwrap_or_else(|| {
-                    if is_generic {
-                        r.name.clone()
-                    } else {
-                        row_label(&r.name)
-                    }
-                })
-        })
-        .collect();
+    let column = |b: &String| match labels.bin_labels.get(b) {
+        _ if b == "Sum" => "#bf{Sum}".to_string(),
+        Some(given) => given.clone(),
+        None if is_generic => b.clone(),
+        None => short_label(b),
+    };
+    let row = |name: &String| match labels.process_labels.get(name) {
+        Some(given) => given.clone(),
+        None if is_generic => name.clone(),
+        None => row_label(name),
+    };
+    let x_labels: Vec<String> = t.bins.iter().map(column).collect();
+    let y_labels: Vec<String> = t.rows.iter().map(|r| row(&r.name)).collect();
     let z_title = match t.mode {
         Mode::Yield => format!("N_{{events}}, {} fb^{{-1}}", format_g(lumi, 6)),
         Mode::Raw => "raw MC events".into(),
@@ -338,62 +285,44 @@ fn draw_with_preset(
         Mode::Zbi => "Z_{bi}".into(),
         Mode::Effective => "yield^{2} / err^{2}".into(),
     };
-    let m = |v: f32| v as f64;
-    let left_px = m(LEFT) * W;
-    let mut right_px = m(RIGHT) * W;
-    let base_frame_w = W - left_px - right_px;
-    // Widen dense tables (beyond ~14 columns) so every column stays at least MIN_COL_PX wide and
-    // 8-9 character scientific strings + tilted x-axis labels stay crisp with zero overlap.
-    let frame_w = base_frame_w.max(nx as f64 * MIN_COL_PX);
-    let col_w = frame_w / nx.max(1) as f64;
-    let eff_nx = (base_frame_w / col_w).round().max(1.0) as usize;
+    let left_px = LEFT as f64 * W;
+    let mut right_px = RIGHT as f64 * W;
+    let (frame_w, columns) = frame_width(nx, W - left_px - right_px);
+    let top_px = TOP as f64 * H;
+    let frame_h = (1.0 - BOTTOM as f64 - TOP as f64) * H;
+
+    // the nominal size of the numbers; `paint` fits them to the cells
+    let by_columns = 0.04 - 0.0016 * columns.saturating_sub(10) as f64;
+    let by_height = 0.75 * frame_h / (ny.max(1) as f64 * H);
+    let by_width = 0.34 * (frame_w / nx.max(1) as f64) / W;
+    let text_size = by_columns.min(by_height).min(by_width).max(0.004);
+
+    let margins = |w: f64, h: f64, right_px: f64| {
+        let bottom = (h - top_px - frame_h) / h;
+        (left_px / w, right_px / w, bottom, top_px / h)
+    };
     let mut w = left_px + frame_w + right_px;
-    let mut h = H;
-    let top_px = m(TOP) * H;
-    let frame_h = (1.0 - m(BOTTOM) - m(TOP)) * H;
-
-    // Nominal number size from the effective column density and row count (exact cell bounding-box
-    // fitting inside `cutflow2d::paint` guarantees no cell text can ever overflow its column).
-    let mut ts = 0.04;
-    if eff_nx > 10 {
-        ts -= 0.0016 * (eff_nx - 10) as f64;
-    }
-    ts = ts
-        .min(0.75 * frame_h / (ny.max(1) as f64 * H))
-        .min(0.34 * col_w / W);
-    let x_label_size = m(if wide { 0.022 } else { 0.032 });
-    let y_label_size = m(if ny > 12 { 0.03 } else { 0.035 });
-    let text_size = m(ts.max(0.004) as f32);
-
-    let make_look = |w: f64, h: f64, right_px: f64, pal: Option<Vec<Color>>| Look {
-        canvas: (w, h),
-        margins: (
-            left_px / w,
-            right_px / w,
-            (h - top_px - frame_h) / h,
-            top_px / h,
-        ),
+    let mut look = Look {
+        canvas: (w, H),
+        margins: margins(w, H, right_px),
         x_labels: &x_labels,
         y_labels: &y_labels,
-        x_label_size,
-        y_label_size,
+        x_label_size: f32v(if wide { 0.022 } else { 0.032 }),
+        y_label_size: f32v(if ny > 12 { 0.03 } else { 0.035 }),
         x_labels_down: true,
-        text_size,
+        text_size: f32v(text_size),
         z_title: &z_title,
         z_title_size: 0.032,
         z_title_offset: 1.25,
         font,
-        palette: pal,
+        palette: palette.as_deref(),
         auto_contrast: is_generic,
     };
-
-    // Check tilted x-axis label bounds so neither the rightmost label clips the canvas edge nor
-    // long tilted labels collide with the R_ISR brackets below them.
-    let probe = make_look(w, h, right_px, None);
-    let (xsize, xangle, xalign) = x_label_layout(&probe, nx);
-    let (max_lx, max_ly) = x_label_bounds(&probe, nx, xsize, xangle, xalign);
-    if max_lx + 6.0 > w {
-        right_px += max_lx + 6.0 - w;
+    // the page grows to the right and downwards until the tilted column labels fit, and the brackets under them
+    let (x_size, _) = x_label_layout(&look);
+    let (labels_right, labels_bottom) = x_label_bounds(&look, x_size);
+    if labels_right + 6.0 > w {
+        right_px += labels_right + 6.0 - w;
         w = left_px + frame_w + right_px;
     }
     let blocks = if !is_generic || !labels.risr_upper.is_empty() {
@@ -401,144 +330,89 @@ fn draw_with_preset(
     } else {
         Vec::new()
     };
-    let base_yl = if wide { 0.215 } else { 0.19 };
-    let bracket_y = ((1.0 - base_yl) * H).max(max_ly + 10.0);
+    let bracket_y = if wide { 0.215 } else { 0.19 };
+    let bracket_y = ((1.0 - bracket_y) * H).max(labels_bottom + 10.0);
     let needed_h = if blocks.is_empty() {
-        (max_ly + 12.0).max(H)
+        labels_bottom + 12.0
     } else {
-        (bracket_y + 0.03 * H + 24.0).max(H)
+        bracket_y + 0.03 * H + 24.0
     };
-    if needed_h > h {
-        h = needed_h.ceil();
-    }
+    let h = needed_h.max(H).ceil();
+    look.canvas = (w, h);
+    look.margins = margins(w, h, right_px);
 
-    let look = make_look(w, h, right_px, palette);
-    let mut c = paint(&look, t)?;
-    let pad = look.pad();
-    let (x0, x1, top, bottom) = look.frame();
+    let mut p = paint(&look, t)?;
+    let f = p.frame;
+    let header_y = (1.0 - 0.965) * H;
+    p.write(cms_label, f.x0, header_y, 0.04, 11);
 
-    let header_y = pix((1.0 - 0.965) * H);
-    if !cms_label.is_empty() {
-        Latex::new(cms_label, pix(x0), header_y, 0.04, font, 11).draw(&mut c, &pad);
-    }
-
-    // the title at the top right (anchored to the frame's right edge)
+    // the title at the top right, in the room the label leaves
     let key = file_key(&t.group);
-    let mut title = labels
-        .group_titles
-        .get(&key)
-        .cloned()
-        .unwrap_or_else(|| key.replace('_', " "));
-    if !is_generic {
-        title = title
+    let title = match labels.group_titles.get(&key) {
+        Some(given) => given.clone(),
+        None => key.replace('_', " "),
+    };
+    let title = if is_generic {
+        title
+    } else {
+        title
             .replace("PTISR", "p_{T}^{ISR}")
-            .replace("RISR", "R_{ISR}");
-        title = title
+            .replace("RISR", "R_{ISR}")
             .replace("TauSjet p", "TauSjet, p")
-            .replace("} R_", "}, R_");
-    }
-    let size = if title.chars().count() < 16 {
-        0.04
-    } else {
-        0.032
+            .replace("} R_", "}, R_")
     };
-    let tx = pix(x1 + 0.01 * W);
-    let cms_end = if cms_label.is_empty() {
-        pix(x0)
-    } else {
-        pix(x0)
-            + Latex::new(cms_label, 0.0, 0.0, 0.04, font, 11)
-                .size(&pad)
-                .width
-    };
-    let title_avail = (tx - cms_end - 12.0).max(40.0);
-    let title_size = fit_text_size(
-        &pad,
-        [title.as_str()],
-        size,
-        font,
-        31,
-        title_avail,
-        f64::INFINITY,
-    );
-    Latex::new(&title, tx, header_y, title_size, font, 31).draw(&mut c, &pad);
+    let long = title.chars().count() >= 16;
+    let size = if long { 0.032 } else { 0.04 };
+    let x = pix(f.x1 + 0.01 * W);
+    let label_end = pix(f.x0) + text_width(cms_label, 0.04, font, &p.text);
+    let room = (x - label_end - 12.0).max(40.0);
+    let size = fit_text_size(&p.text, [&title[..]], size, font, room, f64::INFINITY);
+    p.write(&title, x, header_y, size, 31);
 
     // a thick line between the Sum column and the bins
+    let unit = p.canvas.line_unit();
     if t.bins.first().is_some_and(|b| b == "Sum") {
-        let x = x0 + (x1 - x0) / nx as f64;
-        c.line(
-            x,
-            bottom,
-            x,
-            top,
-            &Stroke::solid(Color::BLACK, 3.0 * c.line_unit()),
-        );
+        let rule = Stroke::solid(Color::BLACK, 3.0 * unit);
+        let x = f.px(1.5);
+        p.canvas.line(x, f.bottom, x, f.top, &rule);
     }
-
     // the R_ISR bins under the column labels: a line over each run of columns with the same R_ISR, its range under it
-    let col_px = (x1 - x0) / nx as f64;
-    let inset = (0.004 * W).min(0.15 * col_px);
-    for (c0, c1, label) in blocks {
-        let (xa, xb) = (x0 + (c0 - 1) as f64 * col_px, x0 + c1 as f64 * col_px);
-        c.line(
-            xa + inset,
-            bracket_y,
-            xb - inset,
-            bracket_y,
-            &Stroke::solid(Color::BLACK, 2.0 * c.line_unit()),
-        );
-        let (lx, ly) = (pix(0.5 * (xa + xb)), pix(bracket_y + 0.03 * H));
-        let lbl_avail = (xb - xa - 4.0).max(16.0);
-        let lbl_size = fit_text_size(
-            &pad,
-            [label.as_str()],
-            0.03,
-            font,
-            22,
-            lbl_avail,
-            f64::INFINITY,
-        );
-        Latex::new(&label, lx, ly, lbl_size, font, 22).draw(&mut c, &pad);
+    let column = (f.x1 - f.x0) / nx as f64;
+    let inset = (0.004 * W).min(0.15 * column);
+    let rule = Stroke::solid(Color::BLACK, 2.0 * unit);
+    for (first, last, label) in blocks {
+        let x0 = f.x0 + (first - 1) as f64 * column;
+        let x1 = f.x0 + last as f64 * column;
+        p.canvas
+            .line(x0 + inset, bracket_y, x1 - inset, bracket_y, &rule);
+        let room = (x1 - x0 - 4.0).max(16.0);
+        let size = fit_text_size(&p.text, [&label[..]], 0.03, font, room, f64::INFINITY);
+        p.write(&label, 0.5 * (x0 + x1), bracket_y + 0.03 * H, size, 22);
     }
-    c.crop_to_ink(CROP_MARGIN)?;
-    Ok(c)
+    p.canvas.crop_to_ink(CROP_MARGIN)?;
+    Ok(p.canvas)
 }
 
 /// The runs of columns (first, last, counting from 1) whose bins have the same R_ISR, with their labels; none when
 /// the table has only one R_ISR. The Sum column belongs to no run.
 fn risr_blocks(bins: &[String], labels: &TableLabels) -> Vec<(usize, usize, String)> {
-    let real: Vec<(usize, f64)> = bins
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| *b != "Sum")
-        .map(|(i, b)| (i + 1, risr(b)))
-        .collect();
-    let mut distinct: Vec<f64> = real.iter().map(|r| r.1).collect();
-    distinct.sort_by(f64::total_cmp);
-    distinct.dedup();
-    if distinct.len() < 2 {
+    let columns = (1..).zip(bins).filter(|(_, b)| *b != "Sum");
+    let columns: Vec<(usize, f64)> = columns.map(|(i, b)| (i, risr(b))).collect();
+    let runs = columns.chunk_by(|a, b| a.1 == b.1);
+    if runs.clone().count() < 2 {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let mut start = 0;
-    for i in 1..=real.len() {
-        if i == real.len() || real[i].1 != real[start].1 {
-            let (first, r) = real[start];
-            let upper = labels
-                .risr_upper
-                .get(&bins[first - 1])
-                .or_else(|| labels.risr_upper.get(&python_str(r)))
-                .copied()
-                .unwrap_or_else(|| format!("{:.2}", r + 0.1).parse().unwrap_or(r + 0.1));
-            out.push((
-                first,
-                real[i - 1].0,
-                format!("R_{{ISR}} {}-{}", format_g(r, 6), format_g(upper, 6)),
-            ));
-            start = i;
-        }
-    }
-    out
+    let block = |run: &[(usize, f64)]| {
+        let ((first, lower), (last, _)) = (run[0], run[run.len() - 1]);
+        let given = labels.risr_upper.get(&bins[first - 1]);
+        let upper = given
+            .or_else(|| labels.risr_upper.get(&python_str(lower)))
+            .copied()
+            .unwrap_or_else(|| ((lower + 0.1) * 100.0).round() / 100.0);
+        let (lower, upper) = (format_g(lower, 6), format_g(upper, 6));
+        (first, last, format!("R_{{ISR}} {lower}-{upper}"))
+    };
+    runs.map(block).collect()
 }
 
 /// A float as Python's `str()` prints it (`0.8`, `1.0`).
@@ -551,36 +425,9 @@ fn python_str(v: f64) -> String {
     }
 }
 
-/// The digit run starting at byte `i` of `s`.
-fn digits_at(s: &str, i: usize) -> &str {
-    let rest = &s[i..];
-    &rest[..rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len())]
-}
-
-/// The digit runs after each `prefix` in `s`, with what follows each run.
-fn runs_after<'a>(s: &'a str, prefix: &str) -> Vec<(&'a str, &'a str)> {
-    s.match_indices(prefix)
-        .map(|(i, _)| {
-            let d = digits_at(s, i + prefix.len());
-            (d, &s[i + prefix.len() + d.len()..])
-        })
-        .filter(|(d, _)| !d.is_empty())
-        .collect()
-}
-
-/// The R_ISR lower edge of a bin name: the first `_R` with exactly two digits (`R75`: 0.75), else the first with
-/// one (`R7`: 0.7), else 9.99.
+/// The R_ISR lower edge of a bin name ([`risr_of`] in percent), 9.99 without one.
 fn risr(b: &str) -> f64 {
-    let runs = runs_after(b, "_R");
-    if let Some((d, _)) = runs.iter().find(|(d, _)| d.len() == 2) {
-        return d.parse::<u32>().unwrap_or(0) as f64 / 100.0;
-    }
-    if let Some((d, _)) = runs.iter().find(|(d, _)| d.len() == 1) {
-        return d.parse::<u32>().unwrap_or(0) as f64 / 10.0;
-    }
-    9.99
+    risr_of(b).map_or(9.99, |percent| percent as f64 / 100.0)
 }
 
 /// A column label from a bin name: the M-perp range, the S-jet pT cut and the lepton pair, e.g.
@@ -588,43 +435,34 @@ fn risr(b: &str) -> f64 {
 /// none is found.
 fn short_label(b: &str) -> String {
     const PERP: &str = "M_{#font[122]{^}}";
-    let mut parts = Vec::new();
-    let range = runs_after(b, "_M").into_iter().find_map(|(lo, rest)| {
-        let hi = rest
-            .strip_prefix('_')
-            .map(|r| digits_at(r, 0))
-            .filter(|d| !d.is_empty())?;
-        rest[1 + hi.len()..].starts_with('_').then_some((lo, hi))
-    });
-    let ending = |prefix: &str| {
-        runs_after(b, prefix)
-            .into_iter()
-            .find(|(_, rest)| rest.starts_with('_'))
-            .map(|r| r.0)
-    };
-    if let Some((lo, hi)) = range {
-        parts.push(if lo != "0" {
-            format!("{lo} #leq {PERP} < {hi}")
-        } else {
-            format!("{PERP} < {hi}")
-        });
-    } else if let Some(n) = ending("_Mge") {
-        parts.push(format!("{PERP} #geq {n}"));
-    } else if let Some(n) = ending("_Mlt") {
-        parts.push(format!("{PERP} < {n}"));
+    // the digits at the start of `s`, when a `_` follows them
+    fn ended(s: &str) -> Option<&str> {
+        let digits = leading_digits(s);
+        (!digits.is_empty() && s[digits.len()..].starts_with('_')).then_some(digits)
     }
-    let sj = b.match_indices("_SJ").find_map(|(i, _)| {
-        let rest = &b[i + 3..];
-        let (sign, rest) = match rest.strip_prefix("lt") {
-            Some(r) => ("<", r),
+    let after = |marker: &str| {
+        let mut places = b.match_indices(marker);
+        places.find_map(|(at, _)| ended(&b[at + marker.len()..]))
+    };
+    let range = tagged(b, "_M").find_map(|(at, lo)| {
+        let rest = &b[at + 2 + lo.len()..];
+        Some((lo, ended(rest.strip_prefix('_')?)?))
+    });
+    let mperp = match range {
+        Some(("0", hi)) => Some(format!("{PERP} < {hi}")),
+        Some((lo, hi)) => Some(format!("{lo} #leq {PERP} < {hi}")),
+        None => after("_Mge")
+            .map(|n| format!("{PERP} #geq {n}"))
+            .or_else(|| after("_Mlt").map(|n| format!("{PERP} < {n}"))),
+    };
+    let sjet = b.match_indices("_SJ").find_map(|(at, _)| {
+        let rest = &b[at + 3..];
+        let (sign, n) = match rest.strip_prefix("lt") {
+            Some(n) => ("<", n),
             None => ("#geq", rest.strip_prefix("ge")?),
         };
-        let n = digits_at(rest, 0);
-        (!n.is_empty() && rest[n.len()..].starts_with('_')).then_some((sign, n))
+        Some(format!("p_{{T}}^{{SJ}} {sign} {}", ended(n)?))
     });
-    if let Some((sign, n)) = sj {
-        parts.push(format!("p_{{T}}^{{SJ}} {sign} {n}"));
-    }
     let pairs = [
         ("OS_OF", "OS e#mu"),
         ("OS_emu", "OS e#mu"),
@@ -632,9 +470,9 @@ fn short_label(b: &str) -> String {
         ("OS_SF", "OSSF"),
         ("SS", "SS"),
     ];
-    if let Some((_, label)) = pairs.iter().find(|(tok, _)| b.contains(tok)) {
-        parts.push(label.to_string());
-    }
+    let pair = pairs.iter().find(|(token, _)| b.contains(token));
+    let pair = pair.map(|(_, label)| label.to_string());
+    let parts: Vec<String> = [mperp, sjet, pair].into_iter().flatten().collect();
     if parts.is_empty() {
         b.to_string()
     } else {
@@ -652,7 +490,9 @@ fn row_label(p: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cutflow2d::MIN_COL_PX;
     use super::*;
+    use crate::render::Latex;
 
     #[test]
     fn bin_name_rules() {
@@ -810,7 +650,6 @@ mod tests {
             ["-1.12e+03", "1.12e+03"],
             look.text_size,
             42,
-            22,
             0.88 * bin_px,
             100.0,
         );
@@ -822,7 +661,7 @@ mod tests {
             "cell text width {cell_w} must be strictly < column width {bin_px}"
         );
 
-        let (xsize, angle, align) = x_label_layout(&look, nx);
+        let (xsize, (angle, align)) = x_label_layout(&look);
         let perp_pitch = bin_px * angle.to_radians().sin().abs();
         let max_xh = x_labels
             .iter()
