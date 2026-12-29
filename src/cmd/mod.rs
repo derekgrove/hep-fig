@@ -182,17 +182,9 @@ impl Stamp {
         Ok(true)
     }
 
-    /// Formats the experiment stamp if any stamp option was set (`Experiment::None` omits `default_status`).
+    /// Formats the experiment stamp if any stamp option was set; `Experiment::None` omits
+    /// `default_status` unless `--status` was passed explicitly.
     pub fn text(&self, default_status: &str) -> Option<String> {
-        let default_status = match self.experiment {
-            Some(Experiment::None) => "",
-            _ => default_status,
-        };
-        self.text_with_status(default_status)
-    }
-
-    /// Formats the experiment stamp, keeping `default_status` even for `Experiment::None`.
-    pub fn text_with_status(&self, default_status: &str) -> Option<String> {
         if self.label.is_some() {
             return self.label.clone();
         }
@@ -200,6 +192,11 @@ impl Stamp {
             return None;
         }
         let experiment = self.experiment.unwrap_or(Experiment::Cms);
+        let default_status = if experiment == Experiment::None {
+            ""
+        } else {
+            default_status
+        };
         Some(experiment.format_stamp(self.status.as_deref().unwrap_or(default_status)))
     }
 
@@ -550,6 +547,81 @@ mod tests {
             tab_pages[0]
                 .save(&dir.join("workflow_tables_atlas_generic.png"), 160.0)
                 .unwrap();
+        }
+    }
+
+    #[test]
+    fn experiment_none_omits_default_status_for_files_and_memory() {
+        let (shapes, labels) = (input("diagnostics.json"), input("stack_labels.json"));
+        let (yields, groups) = (input("yields.json"), input("cutflow_groups.toml"));
+        let significance = input("significance.json");
+        let commands: [(&str, &[&str]); 3] = [
+            ("stack", &[&shapes, "--labels", &labels, "--fit", "fit_b"]),
+            ("significance", &[&significance]),
+            (
+                "cutflow2d",
+                &[
+                    &yields, "--groups", &groups, "--lumi", "138", "--mode", "yield",
+                ],
+            ),
+        ];
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir =
+            TempDir(std::env::temp_dir().join(format!("hep_fig_none_{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        for (command, base_args) in commands {
+            let mut args = s(base_args);
+            args.extend(s(&["--experiment", "none", "--preset", "generic"]));
+
+            let file = dir.0.join(format!("{command}.svg"));
+            let mut file_args = args.clone();
+            file_args.extend(["--out".into(), file.to_string_lossy().into_owned()]);
+            workflow_command(command).unwrap()(&file_args, &mut Target::files(true)).unwrap();
+            let written = std::fs::read_to_string(&file).unwrap();
+            let in_memory = &render_workflow(command, &args).unwrap()[0];
+            let svg = in_memory.svg();
+            assert!(
+                !svg.contains("Preliminary") && !svg.contains("Simulation"),
+                "{command} unexpectedly included default status with --experiment none"
+            );
+            // Saved SVGs outline glyphs to paths, so verify exact parity against the in-memory
+            // outlined SVG rather than searching the file for raw text.
+            assert_eq!(
+                written,
+                in_memory.to_svg_outlined().unwrap(),
+                "{command} file output diverged from in-memory output with --experiment none"
+            );
+
+            // Explicit --status must still be rendered for both disk and in-memory targets.
+            let mut explicit_args = args;
+            explicit_args.extend(s(&["--status", "CustomStatus"]));
+            let explicit_file = dir.0.join(format!("{command}_explicit.svg"));
+            let mut explicit_file_args = explicit_args.clone();
+            explicit_file_args
+                .extend(["--out".into(), explicit_file.to_string_lossy().into_owned()]);
+            workflow_command(command).unwrap()(&explicit_file_args, &mut Target::files(true))
+                .unwrap();
+            let explicit_written = std::fs::read_to_string(&explicit_file).unwrap();
+            let explicit_in_memory = &render_workflow(command, &explicit_args).unwrap()[0];
+            assert!(
+                explicit_in_memory.svg().contains("CustomStatus"),
+                "{command} dropped explicit --status with --experiment none"
+            );
+            assert_eq!(
+                explicit_written,
+                explicit_in_memory.to_svg_outlined().unwrap(),
+                "{command} file output diverged from in-memory output with explicit --status"
+            );
+            assert_ne!(
+                written, explicit_written,
+                "{command} file output did not reflect explicit --status"
+            );
         }
     }
 }

@@ -137,13 +137,9 @@ impl Args {
     }
 
     /// Builds the configured style with CLI stamp and process table overrides.
-    /// When writing files, `--experiment none` retains `default_status` for backwards compatibility.
-    fn style(&self, default_status: &str, target: &Target) -> Result<Box<dyn Style>, String> {
+    fn style(&self, default_status: &str) -> Result<Box<dyn Style>, String> {
         let mut style = self.stamp.style(&self.output, "ku")?;
-        style.set_exp_label(match target {
-            Target::Files { .. } => self.stamp.text_with_status(default_status),
-            Target::Memory(_) => self.stamp.text(default_status),
-        });
+        style.set_exp_label(self.stamp.text(default_status));
         if let Some(path) = &self.processes {
             style.add_processes(path)?;
         }
@@ -217,7 +213,7 @@ pub fn significance(args: &[String], target: &mut Target) -> Result<(), String> 
         }
         return Ok(());
     }
-    let style = opts.style("Simulation Preliminary", target)?;
+    let style = opts.style("Simulation Preliminary")?;
     let count = selected.len();
     let figures = format_args!("{count} figures");
     target.check_count(count, figures, &opts.output.path(), "pick one with --set")?;
@@ -256,7 +252,7 @@ pub fn cutflow2d(args: &[String], target: &mut Target) -> Result<(), String> {
             opts.input.display()
         )
     })?;
-    let style = opts.style("Preliminary", target)?;
+    let style = opts.style("Preliminary")?;
     let mut tables = Vec::new();
     for group in &selected {
         tables.extend(opts.modes.iter().filter_map(|&mode| {
@@ -300,7 +296,7 @@ pub fn stack(args: &[String], target: &mut Target) -> Result<(), String> {
         (None, Some(path)) => (groups_of(&labels), path.clone()),
         (None, None) => return Err(opts.no_groups()),
     };
-    let style = opts.style("Preliminary", target)?;
+    let style = opts.style("Preliminary")?;
     let shapes = shapes::load(&source, &opts.fits)?;
     let mut selected = groups.assign(&shapes.channels);
     selected.retain(|(group, _)| is_wanted(&opts.only, &group.name));
