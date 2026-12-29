@@ -8,11 +8,11 @@ use super::canvas::{Canvas, Color, Stroke};
 /// Half the extent of a marker of size 1, in pixels.
 const HALF: f64 = 4.0;
 
-/// The corners of a regular star with `n` points of radius `outer` (inner radius `inner`), one point straight up.
-fn star(x: f64, y: f64, n: usize, outer: f64, inner: f64) -> Vec<(f64, f64)> {
-    (0..2 * n)
+/// The corners of a five-pointed star with points of radius `outer` (inner radius `inner`), one point straight up.
+fn star(x: f64, y: f64, outer: f64, inner: f64) -> Vec<(f64, f64)> {
+    (0..10)
         .map(|k| {
-            let a = std::f64::consts::PI * k as f64 / n as f64;
+            let a = std::f64::consts::PI * k as f64 / 5.0;
             let r = if k % 2 == 0 { outer } else { inner };
             (x + r * a.sin(), y - r * a.cos())
         })
@@ -55,58 +55,48 @@ pub fn draw(c: &mut Canvas, style: i32, x: f64, y: f64, size: f64, color: Color)
         return;
     }
     let r = HALF * size;
-    // the arms of a cross reach as far from the centre as those of a plus
-    let d = 0.7 * r;
-    let plus = |c: &mut Canvas| {
-        c.line(x - r, y, x + r, y, &pen);
-        c.line(x, y - r, x, y + r, &pen);
-    };
-    let cross = |c: &mut Canvas| {
-        c.line(x - d, y - d, x + d, y + d, &pen);
-        c.line(x - d, y + d, x + d, y - d, &pen);
-    };
-    let shape = |c: &mut Canvas, pts: Vec<(f64, f64)>, filled: bool| {
-        if filled {
-            c.fill(&pts, color);
-        } else {
-            c.polygon(&pts, &pen);
+    let outline = match style {
+        21 | 25 => vec![
+            (x - r, y - r),
+            (x + r, y - r),
+            (x + r, y + r),
+            (x - r, y + r),
+        ],
+        22 | 26 => vec![(x - r, y + r), (x + r, y + r), (x, y - r)],
+        23 | 32 => vec![(x - r, y - r), (x + r, y - r), (x, y + r)],
+        27 | 33 => {
+            let w = r * 2.0 / 3.0;
+            vec![(x, y - r), (x + w, y), (x, y + r), (x - w, y)]
         }
-    };
-    let square = vec![
-        (x - r, y - r),
-        (x + r, y - r),
-        (x + r, y + r),
-        (x - r, y + r),
-    ];
-    let up = vec![(x - r, y + r), (x + r, y + r), (x, y - r)];
-    let down = vec![(x - r, y - r), (x + r, y - r), (x, y + r)];
-    let w = r * 2.0 / 3.0;
-    let diamond = vec![(x, y - r), (x + w, y), (x, y + r), (x - w, y)];
-    match style {
-        20 => c.circle(x, y, r, color),
+        28 | 34 => thick_plus(x, y, r, r / 3.0),
+        29 | 30 => star(x, y, r, 0.382 * r),
+        20 => return c.circle(x, y, r, color),
         24 => {
             // two half circles
             let arc = format!("A{r:.4} {r:.4} 0 1 0");
-            let d = format!(
-                "M{:.4} {y:.4}{arc} {:.4} {y:.4}{arc} {:.4} {y:.4}Z",
-                x - r,
-                x + r,
-                x - r
-            );
-            c.path(&d, None, Some(&pen));
+            let (left, right) = (x - r, x + r);
+            let d = format!("M{left:.4} {y:.4}{arc} {right:.4} {y:.4}{arc} {left:.4} {y:.4}Z");
+            return c.path(&d, None, Some(&pen));
         }
-        21 | 25 => shape(c, square, style == 21),
-        22 | 26 => shape(c, up, style == 22),
-        23 | 32 => shape(c, down, style == 23),
-        33 | 27 => shape(c, diamond, style == 33),
-        34 | 28 => shape(c, thick_plus(x, y, r, r / 3.0), style == 34),
-        29 | 30 => shape(c, star(x, y, 5, r, 0.382 * r), style == 29),
-        5 => cross(c),
-        3 | 31 => {
-            plus(c);
-            cross(c);
+        _ => {
+            // a plus, a cross or both
+            if style != 5 {
+                c.line(x - r, y, x + r, y, &pen);
+                c.line(x, y - r, x, y + r, &pen);
+            }
+            if matches!(style, 3 | 5 | 31) {
+                // its arms reach as far from the centre as those of a plus
+                let d = 0.7 * r;
+                c.line(x - d, y - d, x + d, y + d, &pen);
+                c.line(x - d, y + d, x + d, y - d, &pen);
+            }
+            return;
         }
-        _ => plus(c),
+    };
+    if matches!(style, 21 | 22 | 23 | 29 | 33 | 34) {
+        c.fill(&outline, color);
+    } else {
+        c.polygon(&outline, &pen);
     }
 }
 
@@ -133,8 +123,7 @@ pub fn error_gap(style: i32, size: f64) -> (f64, f64) {
         22 | 23 | 26 | 32 => (0.5, 1.0),
         29 | 30 | 46..=48 => (0.5, 0.5),
         27 | 33 => (0.6, 1.0),
-        40 | 41 => (0.0, 0.0),
-        20..=49 => (1.0, 1.0),
+        20..=39 | 42..=49 => (1.0, 1.0),
         _ => (0.0, 0.0),
     };
     let half = HALF * size;
