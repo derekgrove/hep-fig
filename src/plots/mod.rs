@@ -15,6 +15,7 @@ pub mod massfit;
 pub mod matrix;
 pub mod nll;
 pub mod overlay;
+mod pads;
 pub mod roc;
 pub mod spectrum;
 pub mod theme;

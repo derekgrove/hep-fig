@@ -6,16 +6,13 @@
 
 use std::path::Path;
 
-use serde_json::Value;
-
 use crate::json::Fields as _;
-use crate::render::pad::PadRect;
-use crate::render::{Canvas, Color};
+use crate::render::Color;
 
+use super::pads::{self, extremes, hex, page, row, Figure, Marker};
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
-    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color,
-    LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
+    json_f64_vec, json_opt_f64_vec, parse_marker, Canvas, LegendPos, LineStyle, Meta,
+    RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -108,443 +105,256 @@ pub struct BrazilSpec {
 
 impl BrazilSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let v = pads::parse_json(text)?;
         let x = json_f64_vec(&v, "x")?;
         if x.len() < 2 {
             return Err("brazil plot needs at least 2 points in \"x\"".into());
         }
-        let n = x.len();
-        let check = |name: &str, vec: &Vec<f64>| -> Result<(), String> {
-            if vec.len() != n {
-                return Err(format!(
-                    "\"{name}\" has {} points, expected {n} to match \"x\"",
-                    vec.len()
-                ));
-            }
-            Ok(())
+        let check = |name: &str, column: Option<&Vec<f64>>| match column {
+            Some(c) if c.len() != x.len() => Err(format!(
+                "\"{name}\" has {} points, expected {} to match \"x\"",
+                c.len(),
+                x.len()
+            )),
+            _ => Ok(()),
         };
         let exp = json_f64_vec(&v, "exp")?;
         let exp_m1 = json_f64_vec(&v, "exp_m1")?;
         let exp_p1 = json_f64_vec(&v, "exp_p1")?;
-        check("exp", &exp)?;
-        check("exp_m1", &exp_m1)?;
-        check("exp_p1", &exp_p1)?;
+        check("exp", Some(&exp))?;
+        check("exp_m1", Some(&exp_m1))?;
+        check("exp_p1", Some(&exp_p1))?;
         let exp_m2 = json_opt_f64_vec(&v, "exp_m2")?;
         let exp_p2 = json_opt_f64_vec(&v, "exp_p2")?;
-        if let Some(a) = &exp_m2 {
-            check("exp_m2", a)?;
-        }
-        if let Some(a) = &exp_p2 {
-            check("exp_p2", a)?;
-        }
+        check("exp_m2", exp_m2.as_ref())?;
+        check("exp_p2", exp_p2.as_ref())?;
         let obs = json_opt_f64_vec(&v, "obs")?;
-        if let Some(a) = &obs {
-            check("obs", a)?;
-        }
+        check("obs", obs.as_ref())?;
         let theory = json_opt_f64_vec(&v, "theory")?;
         let theory_down = json_opt_f64_vec(&v, "theory_down")?;
         let theory_up = json_opt_f64_vec(&v, "theory_up")?;
-        if let Some(a) = &theory {
-            check("theory", a)?;
-        }
-        if let Some(a) = &theory_down {
-            check("theory_down", a)?;
-        }
-        if let Some(a) = &theory_up {
-            check("theory_up", a)?;
-        }
+        check("theory", theory.as_ref())?;
+        check("theory_down", theory_down.as_ref())?;
+        check("theory_up", theory_up.as_ref())?;
+
         let meta = Meta::from_json(&v, "m [GeV]", "95% CL upper limit", true);
-        let theme = meta.theme;
-        let band_1s_color = v
-            .color_at("band_1s_color", theme)
-            .unwrap_or_else(|| Color::hex("#58C458").unwrap());
-        let band_2s_color = v
-            .color_at("band_2s_color", theme)
-            .unwrap_or_else(|| Color::hex("#F7D138").unwrap());
-        let explicit_theory_color = v.color_at("theory_color", theme);
-        let theory_color = explicit_theory_color.unwrap_or_else(|| Color::hex("#BD1F01").unwrap());
-        let theory_style = LineStyle::parse(v.str_at("theory_style"), LineStyle::Solid);
-        let theory_band_color = v.color_at("theory_band_color", theme).unwrap_or_else(|| {
-            explicit_theory_color.unwrap_or_else(|| Color::hex("#F49C93").unwrap())
-        });
-        let obs_label = v.str_at("obs_label").unwrap_or("Observed").to_string();
-        let exp_label = v
-            .str_at("exp_label")
-            .unwrap_or("Median expected")
-            .to_string();
-        let band_1s_label = v
-            .str_at("band_1s_label")
-            .unwrap_or("68% expected")
-            .to_string();
-        let band_2s_label = v
-            .str_at("band_2s_label")
-            .unwrap_or("95% expected")
-            .to_string();
-        let theory_label = v.str_at("theory_label").unwrap_or("Theory").to_string();
-        let legend_title = v
-            .str_at("legend_title")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        let ref_line = v.f64_at("ref_line");
-        let obs_marker = parse_marker(v.first_of(&["obs_marker", "marker"]), Some(20));
-        let obs_marker_size = v
-            .first_of(&["obs_marker_size", "marker_size"])
-            .and_then(Value::as_f64)
-            .unwrap_or(0.9)
-            .clamp(0.2, 4.0);
-        let obs_marker_edge_color = v
-            .first_of(&["obs_marker_edge_color", "marker_edge_color"])
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)));
-        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
+        let color = |key: &str| v.color_at(key, meta.theme);
+        let text = |key: &str, default: &str| v.str_at(key).unwrap_or(default).to_string();
+        let theory_color = color("theory_color");
         Ok(BrazilSpec {
-            meta,
-            x,
             exp,
             exp_m1,
             exp_p1,
             exp_m2,
             exp_p2,
-            band_1s_color,
-            band_2s_color,
+            band_1s_color: color("band_1s_color").unwrap_or(hex("#58C458")),
+            band_2s_color: color("band_2s_color").unwrap_or(hex("#F7D138")),
             obs,
-            obs_label,
-            exp_label,
-            band_1s_label,
-            band_2s_label,
-            obs_marker,
-            obs_marker_size,
-            obs_marker_edge_color,
+            obs_label: text("obs_label", "Observed"),
+            exp_label: text("exp_label", "Median expected"),
+            band_1s_label: text("band_1s_label", "68% expected"),
+            band_2s_label: text("band_2s_label", "95% expected"),
+            obs_marker: parse_marker(v.first_of(&["obs_marker", "marker"]), Some(20)),
+            obs_marker_size: v
+                .f64_of(&["obs_marker_size", "marker_size"])
+                .unwrap_or(0.9)
+                .clamp(0.2, 4.0),
+            obs_marker_edge_color: v
+                .color_of(&["obs_marker_edge_color", "marker_edge_color"], meta.theme),
             theory,
             theory_down,
             theory_up,
-            theory_color,
-            theory_style,
-            theory_band_color,
-            theory_label,
-            legend_title,
-            ref_line,
-            legend_pos,
+            theory_color: theory_color.unwrap_or(hex("#BD1F01")),
+            theory_style: LineStyle::parse(v.str_at("theory_style"), LineStyle::Solid),
+            theory_band_color: color("theory_band_color")
+                .or(theory_color)
+                .unwrap_or(hex("#F49C93")),
+            theory_label: text("theory_label", "Theory"),
+            legend_title: v
+                .str_at("legend_title")
+                .map(|title| title.trim().to_string())
+                .filter(|title| !title.is_empty()),
+            ref_line: v.f64_at("ref_line"),
+            legend_pos: LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight),
+            meta,
+            x,
         })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+        pads::load(path, Self::from_json)
     }
+
+    /// The spec with its points in rising order of x, so that no band folds back.
+    fn sorted(&self) -> Self {
+        let order = pads::rising_order(&self.x);
+        let sort = |column: &Vec<f64>| order.iter().map(|&i| column[i]).collect::<Vec<f64>>();
+        BrazilSpec {
+            x: sort(&self.x),
+            exp: sort(&self.exp),
+            exp_m1: sort(&self.exp_m1),
+            exp_p1: sort(&self.exp_p1),
+            exp_m2: self.exp_m2.as_ref().map(sort),
+            exp_p2: self.exp_p2.as_ref().map(sort),
+            obs: self.obs.as_ref().map(sort),
+            theory: self.theory.as_ref().map(sort),
+            theory_down: self.theory_down.as_ref().map(sort),
+            theory_up: self.theory_up.as_ref().map(sort),
+            ..self.clone()
+        }
+    }
+
+    /// The y range that shows every curve and band, with room for header and legend above them.
+    fn y_range(&self) -> (f64, f64) {
+        let optional = [
+            &self.exp_m2,
+            &self.exp_p2,
+            &self.obs,
+            &self.theory,
+            &self.theory_down,
+            &self.theory_up,
+        ];
+        let log = self.meta.log_y;
+        let values = [&self.exp, &self.exp_m1, &self.exp_p1]
+            .into_iter()
+            .chain(optional.into_iter().flatten())
+            .flatten()
+            .chain(&self.ref_line)
+            .copied()
+            .filter(|&y| !log || y > 0.0);
+        let (lowest, highest) = extremes(values).unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
+        let inside = self.meta.theme.label_loc.is_inside();
+        if log {
+            let lo = (lowest * 0.5).max(1e-6);
+            let hi = (highest * if inside { 45.0 } else { 8.0 }).max(lo * 10.0);
+            (lo, hi)
+        } else {
+            let lo = (lowest * 0.85).min(0.0);
+            let hi = highest * if inside { 1.55 } else { 1.40 };
+            (lo, if hi > lo { hi } else { lo + 1.0 })
+        }
+    }
+
+    /// The legend rows of what is drawn; an empty label leaves its row out.
+    fn legend_rows(&self) -> Vec<RichLegendItem> {
+        let band = |label: &str, color: Color| RichLegendItem {
+            fill: Some((color, 1.0)),
+            ..row(label)
+        };
+        let mut rows = Vec::new();
+        if self.obs.is_some() {
+            rows.push(RichLegendItem {
+                line: Some((Color::BLACK, 2.5, LineStyle::Solid)),
+                marker: self
+                    .obs_marker
+                    .map(|m| (m, self.obs_marker_size.min(1.0), Color::BLACK)),
+                marker_edge: self.obs_marker_edge_color,
+                ..row(&self.obs_label)
+            });
+        }
+        rows.push(RichLegendItem {
+            line: Some((Color::BLACK, 2.5, LineStyle::Dashed)),
+            ..row(&self.exp_label)
+        });
+        rows.push(band(&self.band_1s_label, self.band_1s_color));
+        if self.exp_m2.is_some() && self.exp_p2.is_some() {
+            rows.push(band(&self.band_2s_label, self.band_2s_color));
+        }
+        if self.theory.is_some() {
+            let has_band = self.theory_down.is_some() && self.theory_up.is_some();
+            let style = self.theory_style;
+            rows.push(RichLegendItem {
+                fill: has_band.then_some((self.theory_band_color, 0.45)),
+                line: (!style.is_none()).then_some((self.theory_color, 2.5, style)),
+                ..row(&self.theory_label)
+            });
+        }
+        rows.retain(|r| !r.label.is_empty());
+        rows
+    }
+}
+
+/// The outline between the curves `lo` and `hi`, in pixels; the legend avoids the band with `weight`.
+fn band(fig: &mut Figure, x: &[f64], lo: &[f64], hi: &[f64], weight: f64) -> Vec<(f64, f64)> {
+    let below: Vec<_> = x.iter().zip(lo).map(|(&x, &y)| fig.at(x, y)).collect();
+    let mut outline: Vec<_> = x.iter().zip(hi).map(|(&x, &y)| fig.at(x, y)).collect();
+    for (b, a) in below.windows(2).zip(outline.windows(2)) {
+        let (top, bottom) = (a[0].1.min(a[1].1), b[0].1.max(b[1].1));
+        fig.obstacles.push_rect(a[0].0, top, a[1].0, bottom, weight);
+    }
+    outline.extend(below.into_iter().rev());
+    outline
 }
 
 /// Render a 1D Brazil-band exclusion limit figure.
 pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
-    let green = spec.band_1s_color;
-    let yellow = spec.band_2s_color;
-    let theory_col = spec.theory_color;
-    let theory_band = spec.theory_band_color;
+    let mut spec = spec.sorted();
+    let mut rows: Vec<RichLegendItem> = spec.legend_title.iter().map(row).collect();
+    // taken out of `meta`, where they would replace the title too
+    match spec.meta.legend_entries.take() {
+        Some(entries) => rows.extend(entries),
+        None => rows.extend(spec.legend_rows()),
+    }
+    let (spec, meta, x) = (&spec, &spec.meta, &spec.x);
 
-    // Sort indices by x ascending so bands never fold
-    let mut order: Vec<usize> = (0..spec.x.len()).collect();
-    order.sort_by(|&a, &b| spec.x[a].total_cmp(&spec.x[b]));
-    let pick = |v: &[f64]| -> Vec<f64> { order.iter().map(|&i| v[i]).collect() };
-    let xs = pick(&spec.x);
-    let exp = pick(&spec.exp);
-    let m1 = pick(&spec.exp_m1);
-    let p1 = pick(&spec.exp_p1);
-    let m2 = spec.exp_m2.as_deref().map(pick);
-    let p2 = spec.exp_p2.as_deref().map(pick);
-    let obs = spec.obs.as_deref().map(pick);
-    let theory = spec.theory.as_deref().map(pick);
-    let th_dn = spec.theory_down.as_deref().map(pick);
-    let th_up = spec.theory_up.as_deref().map(pick);
+    let (canvas, rect) = page(meta, W, H);
+    let (xmin, xmax) = meta.x_range.unwrap_or((x[0], x[x.len() - 1]));
+    let (ymin, ymax) = meta.y_range.unwrap_or_else(|| spec.y_range());
+    let mut frame = rect.frame(0.145, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
+    (frame.logx, frame.logy) = (meta.log_x, meta.log_y);
+    let mut fig = Figure::new(canvas, rect, meta, frame);
+    fig.axes(true);
 
-    let (xmin, xmax) = spec.meta.x_range.unwrap_or((xs[0], *xs.last().unwrap()));
-    let all_y = exp
-        .iter()
-        .chain(&m1)
-        .chain(&p1)
-        .chain(m2.iter().flatten())
-        .chain(p2.iter().flatten())
-        .chain(obs.iter().flatten())
-        .chain(theory.iter().flatten())
-        .chain(th_dn.iter().flatten())
-        .chain(th_up.iter().flatten())
-        .chain(spec.ref_line.iter())
-        .copied()
-        .filter(|v| v.is_finite() && (!spec.meta.log_y || *v > 0.0));
-    let (raw_lo, raw_hi) = all_y.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-        (a.min(v), b.max(v))
-    });
-    let (ymin, ymax) = spec.meta.y_range.unwrap_or_else(|| {
-        let inside = spec.meta.theme.label_loc.is_inside();
-        if spec.meta.log_y {
-            let lo = (raw_lo * 0.5).max(1e-6);
-            let hi = (raw_hi * if inside { 45.0 } else { 8.0 }).max(lo * 10.0);
-            (lo, hi)
-        } else {
-            let lo = (raw_lo * 0.85).min(0.0);
-            let hi = raw_hi * if inside { 1.55 } else { 1.40 };
-            (lo, if hi > lo { hi } else { lo + 1.0 })
-        }
-    });
+    fig.begin_clip();
+    if let (Some(lo), Some(hi)) = (&spec.exp_m2, &spec.exp_p2) {
+        let outline = band(&mut fig, x, lo, hi, 0.50);
+        fig.canvas.fill(&outline, spec.band_2s_color);
+    }
+    let outline = band(&mut fig, x, &spec.exp_m1, &spec.exp_p1, 0.60);
+    fig.canvas.fill(&outline, spec.band_1s_color);
+    if let Some(y) = spec.ref_line {
+        fig.level(y, (Color(0.35, 0.35, 0.35), 1.8, LineStyle::Dotted));
+    }
+    fig.ref_lines();
+    if let (Some(lo), Some(hi)) = (&spec.theory_down, &spec.theory_up) {
+        let outline = band(&mut fig, x, lo, hi, 0.40);
+        fig.canvas
+            .fill_alpha(&outline, spec.theory_band_color, 0.45);
+    }
 
-    let w = spec.meta.width.unwrap_or(W);
-    let h = spec.meta.height.unwrap_or(H);
-    let pt = 566.929_133_858_267_7 / w;
-    let mut c = Canvas::new(w, h, pt);
-    c.set_page((w * pt).ceil(), (h * pt).ceil());
-    let pad_rect = PadRect::canvas(w, h);
-    let pad = pad_rect.text();
-    let mut f = pad_rect.frame(0.145, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
-    f.logx = spec.meta.log_x;
-    f.logy = spec.meta.log_y;
-
-    let theme = spec.meta.theme;
-    c.rect(
-        f.x0,
-        f.top,
-        f.x1 - f.x0,
-        f.bottom - f.top,
-        Some(Color::WHITE),
-        None,
-    );
-    draw_axes_with_grid(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.x_title,
-        &spec.meta.y_title,
-        true,
-        theme,
-        spec.meta.grid,
-    );
-
-    let pt_xy = |x: f64, y: f64| (f.px(f.ux(x)), f.py(f.uy(y)));
-    let band_poly = |lo: &[f64], hi: &[f64]| -> Vec<(f64, f64)> {
-        let mut pts = Vec::with_capacity(2 * xs.len());
-        for (&x, &y) in xs.iter().zip(hi) {
-            pts.push(pt_xy(x, y));
-        }
-        for (&x, &y) in xs.iter().zip(lo).rev() {
-            pts.push(pt_xy(x, y));
-        }
-        pts
+    let curve = |fig: &mut Figure, y: &[f64], color: Color, style: LineStyle| {
+        let pixels = x.iter().zip(y).map(|(&x, &y)| fig.at(x, y)).collect();
+        fig.curve(pixels, (color, 2.5, style), 1.0);
     };
-
-    let mut obstacles = LegendObstacles::default();
-    let mut add_band_obstacles = |lo: &[f64], hi: &[f64], weight: f64| {
-        for i in 0..xs.len().saturating_sub(1) {
-            let p_hi0 = pt_xy(xs[i], hi[i]);
-            let p_hi1 = pt_xy(xs[i + 1], hi[i + 1]);
-            let p_lo0 = pt_xy(xs[i], lo[i]);
-            let p_lo1 = pt_xy(xs[i + 1], lo[i + 1]);
-            obstacles.push_rect(
-                p_hi0.0,
-                p_hi0.1.min(p_hi1.1),
-                p_hi1.0,
-                p_lo0.1.max(p_lo1.1),
-                weight,
-            );
-        }
-    };
-
-    c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
-    if let (Some(lo), Some(hi)) = (&m2, &p2) {
-        c.fill(&band_poly(lo, hi), yellow);
-        add_band_obstacles(lo, hi, 0.50);
+    if let Some(theory) = spec
+        .theory
+        .as_ref()
+        .filter(|_| !spec.theory_style.is_none())
+    {
+        curve(&mut fig, theory, spec.theory_color, spec.theory_style);
     }
-    c.fill(&band_poly(&m1, &p1), green);
-    add_band_obstacles(&m1, &p1, 0.60);
-
-    if let Some(y_ref) = spec.ref_line {
-        let py = f.py(f.uy(y_ref));
-        let s = LineStyle::Dotted.stroke(&c, Color(0.35, 0.35, 0.35), 1.8);
-        c.line(f.x0, py, f.x1, py, &s);
-    }
-    draw_ref_lines(
-        &mut c,
-        &pad,
-        &f,
-        &spec.meta.vlines,
-        &spec.meta.hlines,
-        theme,
-    );
-
-    if let (Some(lo), Some(hi)) = (&th_dn, &th_up) {
-        c.fill_alpha(&band_poly(lo, hi), theory_band, 0.45);
-        add_band_obstacles(lo, hi, 0.40);
-    }
-    if let Some(th) = &theory {
-        if !spec.theory_style.is_none() {
-            let pts: Vec<(f64, f64)> = xs.iter().zip(th).map(|(&x, &y)| pt_xy(x, y)).collect();
-            let s = spec.theory_style.stroke(&c, theory_col, 2.5);
-            c.polyline(&pts, &s);
-            obstacles.push_polyline(pts, 1.0);
-        }
-    }
-
-    let exp_pts: Vec<(f64, f64)> = xs.iter().zip(&exp).map(|(&x, &y)| pt_xy(x, y)).collect();
-    let exp_stroke = LineStyle::Dashed.stroke(&c, Color::BLACK, 2.5);
-    c.polyline(&exp_pts, &exp_stroke);
-    obstacles.push_polyline(exp_pts, 1.0);
-
-    let mut unclipped_obs: Vec<(f64, f64)> = Vec::new();
-    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
-    let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
-    if let Some(ob) = &obs {
-        let obs_pts: Vec<(f64, f64)> = xs.iter().zip(ob).map(|(&x, &y)| pt_xy(x, y)).collect();
-        let obs_stroke = LineStyle::Solid.stroke(&c, Color::BLACK, 2.5);
-        c.polyline(&obs_pts, &obs_stroke);
-        if let Some(m) = spec.obs_marker {
-            for ((&x, &y), &(px, py)) in xs.iter().zip(ob).zip(&obs_pts) {
-                obstacles.push_point(px, py, 1.0);
-                if spec.meta.clip_markers {
-                    draw_marker_with_edge(
-                        &mut c,
-                        m,
-                        px,
-                        py,
-                        spec.obs_marker_size,
-                        Color::BLACK,
-                        spec.obs_marker_edge_color,
-                    );
-                } else if x >= xmin - eps_x
-                    && x <= xmax + eps_x
-                    && y >= ymin - eps_y
-                    && y <= ymax + eps_y
-                {
-                    unclipped_obs.push((px, py));
-                }
+    curve(&mut fig, &spec.exp, Color::BLACK, LineStyle::Dashed);
+    if let Some(obs) = &spec.obs {
+        curve(&mut fig, obs, Color::BLACK, LineStyle::Solid);
+        if let Some(style) = spec.obs_marker {
+            let marker = Marker {
+                style,
+                size: spec.obs_marker_size,
+                color: Color::BLACK,
+                edge: spec.obs_marker_edge_color,
+            };
+            for (&x, &y) in x.iter().zip(obs) {
+                let (px, py) = fig.at(x, y);
+                fig.obstacles.push_point(px, py, 1.0);
+                fig.marker((x, y), marker, meta.clip_markers);
             }
         }
-        obstacles.push_polyline(obs_pts, 1.0);
     }
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        true,
-    );
-    c.end_clip();
+    fig.finish_frame();
 
-    redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    if let Some(m) = spec.obs_marker {
-        for (px, py) in unclipped_obs {
-            draw_marker_with_edge(
-                &mut c,
-                m,
-                px,
-                py,
-                spec.obs_marker_size,
-                Color::BLACK,
-                spec.obs_marker_edge_color,
-            );
-        }
-    }
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        false,
-    );
-    let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
-
-    let mut legend = Vec::new();
-    if let Some(ref title) = spec.legend_title {
-        legend.push(RichLegendItem {
-            label: title.clone(),
-            fill: None,
-            band_lines: None,
-            line: None,
-            marker: None,
-            marker_edge: None,
-        });
-    }
-    if let Some(ref explicit) = spec.meta.legend_entries {
-        legend.extend(explicit.iter().cloned());
-    } else {
-        if obs.is_some() && !spec.obs_label.is_empty() {
-            legend.push(RichLegendItem {
-                label: spec.obs_label.clone(),
-                fill: None,
-                band_lines: None,
-                line: Some((Color::BLACK, 2.5, LineStyle::Solid)),
-                marker: spec
-                    .obs_marker
-                    .map(|m| (m, spec.obs_marker_size.min(1.0), Color::BLACK)),
-                marker_edge: spec.obs_marker_edge_color,
-            });
-        }
-        if !spec.exp_label.is_empty() {
-            legend.push(RichLegendItem {
-                label: spec.exp_label.clone(),
-                fill: None,
-                band_lines: None,
-                line: Some((Color::BLACK, 2.5, LineStyle::Dashed)),
-                marker: None,
-                marker_edge: None,
-            });
-        }
-        if !spec.band_1s_label.is_empty() {
-            legend.push(RichLegendItem {
-                label: spec.band_1s_label.clone(),
-                fill: Some((green, 1.0)),
-                band_lines: None,
-                line: None,
-                marker: None,
-                marker_edge: None,
-            });
-        }
-        if m2.is_some() && p2.is_some() && !spec.band_2s_label.is_empty() {
-            legend.push(RichLegendItem {
-                label: spec.band_2s_label.clone(),
-                fill: Some((yellow, 1.0)),
-                band_lines: None,
-                line: None,
-                marker: None,
-                marker_edge: None,
-            });
-        }
-        if theory.is_some() && !spec.theory_label.is_empty() {
-            let band = if th_dn.is_some() && th_up.is_some() {
-                Some((theory_band, 0.45))
-            } else {
-                None
-            };
-            let line =
-                (!spec.theory_style.is_none()).then_some((theory_col, 2.5, spec.theory_style));
-            legend.push(RichLegendItem {
-                label: spec.theory_label.clone(),
-                fill: band,
-                band_lines: None,
-                line,
-                marker: None,
-                marker_edge: None,
-            });
-        }
-    }
-    let mut leg_meta = spec.meta.clone();
-    leg_meta.legend_entries = None;
-    place_legend(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &leg_meta,
-        header_bot,
-        spec.legend_pos,
-        &legend,
-        0.033,
-        14.0,
-        &obstacles,
-    );
-    Ok(c)
+    let header_bottom = fig.header();
+    fig.legend(spec.legend_pos, &rows, 0.033, 14.0, header_bottom);
+    Ok(fig.canvas)
 }
 
 #[cfg(test)]

@@ -9,14 +9,13 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::json::Fields as _;
-use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
-use crate::render::pad::PadRect;
-use crate::render::{Canvas, Color, Latex, Stroke};
+use crate::render::axis::{self, Side, VerticalAxis};
+use crate::render::{Color, Stroke};
 
+use super::pads::{self, page, row, Figure, Marker};
 use super::{
-    clopper_pearson, dotted_grid, draw_annotations, draw_axes_with_grid, draw_marker_with_edge,
-    draw_meta_header, draw_ref_lines, json_opt_f64_vec, parse_marker, place_legend,
-    redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, TitleAlign, W,
+    clopper_pearson, dotted_grid, draw_ref_lines, json_opt_f64_vec, parse_marker, Canvas,
+    LegendObstacles, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, Theme, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -87,529 +86,336 @@ const DEFAULT_MARKERS: [i32; 6] = [20, 24, 21, 22, 23, 33];
 
 impl EffSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let v = pads::parse_json(text)?;
         let meta = Meta::from_json(&v, "p_{T} [GeV]", "Efficiency", false);
-        let theme = meta.theme;
-        let arr = v.array_at("series").ok_or("missing array \"series\"")?;
-        if arr.is_empty() {
+        let items = v.array_at("series").ok_or("missing array \"series\"")?;
+        if items.is_empty() {
             return Err("\"series\" cannot be empty".into());
         }
-        let mut series = Vec::with_capacity(arr.len());
-        for (i, item) in arr.iter().enumerate() {
-            let label = item.str_at("label").unwrap_or("Series").to_string();
-            let (x, x_lo, x_hi) = if let Some(edges) = json_opt_f64_vec(item, "edges")? {
-                if edges.len() < 2
-                    || edges
-                        .windows(2)
-                        .any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater))
-                {
-                    return Err(format!(
-                        "series[{i}].edges must be strictly increasing with >= 2 values"
-                    ));
-                }
-                let x: Vec<f64> = edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
-                let hw: Vec<f64> = edges.windows(2).map(|w| 0.5 * (w[1] - w[0])).collect();
-                (x, hw.clone(), hw)
-            } else if let Some(xv) = json_opt_f64_vec(item, "x")? {
-                let hw = json_opt_f64_vec(item, "x_err")?.unwrap_or_else(|| vec![0.0; xv.len()]);
-                if hw.len() != xv.len() {
-                    return Err(format!("series[{i}].x_err length mismatch"));
-                }
-                (xv, hw.clone(), hw)
-            } else {
-                return Err(format!("series[{i}] requires either \"edges\" or \"x\""));
-            };
-            let n = x.len();
-            let (eff, err_lo, err_hi) = if let (Some(passed), Some(total)) = (
-                json_opt_f64_vec(item, "passed")?,
-                json_opt_f64_vec(item, "total")?,
-            ) {
-                if passed.len() != n || total.len() != n {
-                    return Err(format!(
-                        "series[{i}] passed/total length must match {n} bins"
-                    ));
-                }
-                let mut ef = Vec::with_capacity(n);
-                let mut elo = Vec::with_capacity(n);
-                let mut ehi = Vec::with_capacity(n);
-                for (k, tot) in passed.into_iter().zip(total) {
-                    let (e, lo, hi) = clopper_pearson(k, tot);
-                    ef.push(e);
-                    elo.push(lo);
-                    ehi.push(hi);
-                }
-                (ef, elo, ehi)
-            } else if let Some(ef) = json_opt_f64_vec(item, "eff")? {
-                if ef.len() != n {
-                    return Err(format!("series[{i}].eff length must match {n} bins"));
-                }
-                let sym = json_opt_f64_vec(item, "err")?;
-                let elo = json_opt_f64_vec(item, "err_lo")?
-                    .or_else(|| sym.clone())
-                    .unwrap_or_else(|| vec![0.0; n]);
-                let ehi = json_opt_f64_vec(item, "err_hi")?
-                    .or(sym)
-                    .unwrap_or_else(|| vec![0.0; n]);
-                if elo.len() != n || ehi.len() != n {
-                    return Err(format!("series[{i}] error array length mismatch"));
-                }
-                (ef, elo, ehi)
-            } else {
-                return Err(format!(
-                    "series[{i}] requires either (passed, total) or \"eff\""
-                ));
-            };
-            let default_col = if i == 0 && arr.len() == 2 {
-                Color::BLACK
-            } else {
-                theme.color(if arr.len() == 2 {
-                    i.saturating_sub(1)
-                } else {
-                    i
-                })
-            };
-            let color = item.color_at("color", theme).unwrap_or(default_col);
-            let marker = parse_marker(
-                item.get("marker"),
-                Some(DEFAULT_MARKERS[i % DEFAULT_MARKERS.len()]),
-            )
-            .unwrap_or(DEFAULT_MARKERS[i % DEFAULT_MARKERS.len()]);
-            let marker_size = item.f64_at("marker_size").unwrap_or(1.25).clamp(0.2, 4.0);
-            let marker_edge_color = item.color_at("marker_edge_color", theme);
-            let clip_markers = item.bool_at("clip_markers");
-            series.push(EffSeries {
-                label,
-                x,
-                x_lo,
-                x_hi,
-                eff,
-                err_lo,
-                err_hi,
-                color,
-                marker,
-                marker_size,
-                marker_edge_color,
-                clip_markers,
-            });
-        }
-        let plateau = match v.get("plateau") {
-            Some(Value::Null) => None,
-            Some(x) => x.as_f64(),
-            None => Some(1.0),
-        };
-        let ratio = v.bool_at("ratio").unwrap_or(series.len() >= 2) && series.len() >= 2;
+        let series = (0..items.len())
+            .map(|i| EffSeries::from_json(items, i, meta.theme))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ratio = v.bool_at("ratio").unwrap_or(true) && series.len() >= 2;
         let ratio_ref = v.get("ratio_ref").and_then(Value::as_u64).unwrap_or(0) as usize;
         if ratio && ratio_ref >= series.len() {
             return Err(format!("ratio_ref {ratio_ref} out of range"));
         }
-        let ratio_title = v.str_at("ratio_title").unwrap_or("Ratio").to_string();
-        let ratio_range = v.array_at("ratio_range").and_then(|a| {
-            let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
-            (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
-        });
-        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::BottomRight);
         Ok(EffSpec {
             meta,
             series,
-            plateau,
+            // an explicit null switches the line off
+            plateau: v.get("plateau").map_or(Some(1.0), Value::as_f64),
             ratio,
             ratio_ref,
-            ratio_title,
-            ratio_range,
-            legend_pos,
+            ratio_title: v.str_at("ratio_title").unwrap_or("Ratio").to_string(),
+            ratio_range: v.range_at("ratio_range"),
+            legend_pos: LegendPos::parse(v.str_at("legend_pos"), LegendPos::BottomRight),
         })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+        pads::load(path, Self::from_json)
     }
+
+    /// The x range from the left end of the first bin to the right end of the last.
+    fn x_range(&self) -> (f64, f64) {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for s in &self.series {
+            for ((x, left), right) in s.x.iter().zip(&s.x_lo).zip(&s.x_hi) {
+                lo = lo.min(x - left);
+                hi = hi.max(x + right);
+            }
+        }
+        (if self.meta.log_x { lo.max(1e-3) } else { lo }, hi)
+    }
+
+    /// Every other series divided by the reference, point by point, where both are above zero.
+    fn ratios(&self) -> Vec<Ratio<'_>> {
+        let reference = &self.series[self.ratio_ref];
+        let mut out = Vec::new();
+        for (k, s) in self.series.iter().enumerate() {
+            if k == self.ratio_ref {
+                continue;
+            }
+            for i in 0..s.eff.len().min(reference.eff.len()) {
+                let (eff, ref_eff) = (s.eff[i], reference.eff[i]);
+                if ref_eff > 0.0 && eff > 0.0 {
+                    let value = eff / ref_eff;
+                    let error =
+                        |of_eff: f64, of_ref: f64| value * (of_eff / eff).hypot(of_ref / ref_eff);
+                    out.push(Ratio {
+                        series: s,
+                        point: i,
+                        value,
+                        lo: value - error(s.err_lo[i], reference.err_hi[i]),
+                        hi: value + error(s.err_hi[i], reference.err_lo[i]),
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A point of the ratio pad: point `point` of `series` over the reference, and the ends of its error bar.
+struct Ratio<'a> {
+    series: &'a EffSeries,
+    point: usize,
+    value: f64,
+    lo: f64,
+    hi: f64,
+}
+
+/// Values with their errors down and up.
+type WithErrors = (Vec<f64>, Vec<f64>, Vec<f64>);
+
+impl EffSeries {
+    /// Series `i` of `items`.
+    fn from_json(items: &[Value], i: usize, theme: Theme) -> Result<Self, String> {
+        let item = &items[i];
+        let (x, x_lo, x_hi) = Self::positions(item, i)?;
+        let (eff, err_lo, err_hi) = Self::efficiencies(item, i, x.len())?;
+        // two series are data in black and simulation in colour
+        let color = match (items.len(), i) {
+            (2, 0) => Color::BLACK,
+            (2, _) => theme.color(0),
+            _ => theme.color(i),
+        };
+        let marker = DEFAULT_MARKERS[i % DEFAULT_MARKERS.len()];
+        Ok(EffSeries {
+            label: item.str_at("label").unwrap_or("Series").to_string(),
+            x,
+            x_lo,
+            x_hi,
+            eff,
+            err_lo,
+            err_hi,
+            color: item.color_at("color", theme).unwrap_or(color),
+            marker: parse_marker(item.get("marker"), Some(marker)).unwrap_or(marker),
+            marker_size: item.clamped_at("marker_size", 1.25, 0.2, 4.0),
+            marker_edge_color: item.color_at("marker_edge_color", theme),
+            clip_markers: item.bool_at("clip_markers"),
+        })
+    }
+
+    /// The points' x and half widths, from bin edges or as given.
+    fn positions(item: &Value, i: usize) -> Result<WithErrors, String> {
+        if let Some(edges) = json_opt_f64_vec(item, "edges")? {
+            if edges.len() < 2 || !edges.is_sorted_by(|a, b| a < b) {
+                return Err(format!(
+                    "series[{i}].edges must be strictly increasing with >= 2 values"
+                ));
+            }
+            let x = edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+            let half: Vec<f64> = edges.windows(2).map(|w| 0.5 * (w[1] - w[0])).collect();
+            return Ok((x, half.clone(), half));
+        }
+        let x = json_opt_f64_vec(item, "x")?
+            .ok_or_else(|| format!("series[{i}] requires either \"edges\" or \"x\""))?;
+        let half = json_opt_f64_vec(item, "x_err")?.unwrap_or_else(|| vec![0.0; x.len()]);
+        if half.len() != x.len() {
+            return Err(format!("series[{i}].x_err length mismatch"));
+        }
+        Ok((x, half.clone(), half))
+    }
+
+    /// The `n` efficiencies with their errors, from counts or as given.
+    fn efficiencies(item: &Value, i: usize, n: usize) -> Result<WithErrors, String> {
+        let passed = json_opt_f64_vec(item, "passed")?;
+        let total = json_opt_f64_vec(item, "total")?;
+        if let (Some(passed), Some(total)) = (passed, total) {
+            if passed.len() != n || total.len() != n {
+                return Err(format!(
+                    "series[{i}] passed/total length must match {n} bins"
+                ));
+            }
+            let mut out = WithErrors::default();
+            for (k, n) in passed.into_iter().zip(total) {
+                let (eff, lo, hi) = clopper_pearson(k, n);
+                out.0.push(eff);
+                out.1.push(lo);
+                out.2.push(hi);
+            }
+            return Ok(out);
+        }
+        let eff = json_opt_f64_vec(item, "eff")?
+            .ok_or_else(|| format!("series[{i}] requires either (passed, total) or \"eff\""))?;
+        if eff.len() != n {
+            return Err(format!("series[{i}].eff length must match {n} bins"));
+        }
+        let symmetric = json_opt_f64_vec(item, "err")?.unwrap_or_else(|| vec![0.0; n]);
+        let lo = json_opt_f64_vec(item, "err_lo")?.unwrap_or_else(|| symmetric.clone());
+        let hi = json_opt_f64_vec(item, "err_hi")?.unwrap_or(symmetric);
+        if lo.len() != n || hi.len() != n {
+            return Err(format!("series[{i}] error array length mismatch"));
+        }
+        Ok((eff, lo, hi))
+    }
+}
+
+/// Point `i` of `s` at height `y`: its bin width, its error bar from `lo` to `hi` and a marker of `size`.
+fn draw_point(fig: &mut Figure, s: &EffSeries, i: usize, y: f64, (lo, hi): (f64, f64), size: f64) {
+    let x = s.x[i];
+    let least = if fig.frame.logx {
+        1e-6
+    } else {
+        f64::NEG_INFINITY
+    };
+    let (px, py) = fig.at(x, y);
+    let (left, _) = fig.at((x - s.x_lo[i]).max(least), y);
+    let (right, _) = fig.at(x + s.x_hi[i], y);
+    let (bottom, top) = (fig.at(x, lo).1, fig.at(x, hi).1);
+    let pen = Stroke::solid(s.color, 1.8 * fig.canvas.line_unit());
+    fig.canvas.line(left, py, right, py, &pen);
+    fig.canvas.line(px, bottom, px, top, &pen);
+    fig.obstacles.push_segment((left, py), (right, py), 0.7);
+    fig.obstacles.push_segment((px, bottom), (px, top), 0.7);
+    fig.obstacles.push_point(px, py, 1.0);
+    let marker = Marker {
+        style: s.marker,
+        size,
+        color: s.color,
+        edge: s.marker_edge_color,
+    };
+    let clip = s.clip_markers.unwrap_or(fig.meta.clip_markers);
+    fig.marker((x, y), marker, clip);
+}
+
+/// The lower pad: every other series divided by the reference.
+fn draw_ratio(fig: &mut Figure, spec: &EffSpec) {
+    let (meta, theme) = (fig.meta, fig.meta.theme);
+    let ratios = spec.ratios();
+    let (ymin, ymax) = spec.ratio_range.unwrap_or_else(|| {
+        let lowest = ratios.iter().map(|r| r.lo).fold(1.0, f64::min);
+        let highest = ratios.iter().map(|r| r.hi).fold(1.0, f64::max);
+        let reach = (1.0 - lowest).max(highest - 1.0).max(0.08);
+        let reach = (reach * 1.25).clamp(0.12, 0.6);
+        ((1.0 - reach).max(0.0), 1.0 + reach)
+    });
+    let (xmin, xmax) = (fig.frame.xmin, fig.frame.xmax);
+    let mut f = fig
+        .rect
+        .frame(0.14, 0.04, 0.12, 0.69, xmin, xmax, ymin, ymax);
+    f.logx = meta.log_x;
+    fig.open_frame(f);
+
+    let xdiv = if f.logx {
+        axis::log(f.xmin, f.xmax, 6, (f.x1 - f.x0) / fig.rect.w)
+    } else {
+        axis::linear(f.xmin, f.xmax, 510)
+    };
+    let ydiv = axis::linear(f.ymin, f.ymax, 505);
+    let pen = fig.frame_pen();
+    fig.x_axis(&xdiv, 0.008, f.top);
+    let grid = dotted_grid(&fig.canvas);
+    VerticalAxis {
+        x: f.x0,
+        bottom: f.bottom,
+        top: f.top,
+        canvas: (fig.rect.w, fig.rect.h),
+        side: Side::Left,
+        divisions: &ydiv,
+        log: false,
+        tick_size: theme.y_tick_size * 0.9,
+        label_size: 0.034,
+        label_offset: 0.008,
+        font: theme.font,
+        grid_to: theme.grid.then_some(f.x1),
+    }
+    .draw(&mut fig.canvas, &fig.pad, &pen, &grid);
+
+    fig.begin_clip();
+    // the vertical lines go on through this pad, without their labels
+    let vlines: Vec<RefLine> = meta
+        .vlines
+        .iter()
+        .map(|line| RefLine {
+            label: String::new(),
+            ..line.clone()
+        })
+        .collect();
+    draw_ref_lines(&mut fig.canvas, &fig.pad, &f, &vlines, &[], theme);
+    fig.level(1.0, (Color(0.35, 0.35, 0.35), 1.4, LineStyle::Dashed));
+    for r in &ratios {
+        let size = (r.series.marker_size * 0.96).max(0.2);
+        draw_point(fig, r.series, r.point, r.value, (r.lo, r.hi), size);
+    }
+    fig.canvas.end_clip();
+
+    fig.x_ticks(&xdiv, 0.020, 1.0);
+    let longest = 0.022 * (f.bottom - f.top) / fig.rect.h * fig.rect.w;
+    for t in &ydiv.ticks {
+        let y = f.bottom - t.at * (f.bottom - f.top);
+        let len = longest * 0.5f64.powi(t.rank as i32);
+        fig.canvas.line(f.x0, y, f.x0 + len, y, &pen);
+        fig.canvas.line(f.x1 - len, y, f.x1, y, &pen);
+    }
+    fig.box_frame(None, Some(&pen));
+    fig.unclipped_markers();
+    fig.x_title();
+    let middle = 0.5 * (f.top + f.bottom);
+    fig.text(&spec.ratio_title, f.x0 - 82.0, middle, 0.036, 22)
+        .angle(90.0)
+        .draw(&mut fig.canvas, &fig.pad);
 }
 
 /// Render efficiency / trigger turn-on curves with optional lower scale-factor ratio pad.
 pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
-    let w = spec.meta.width.unwrap_or(W);
-    let h = spec
-        .meta
-        .height
-        .unwrap_or(if spec.ratio { 780.0 } else { 700.0 });
-    let pt = 566.929_133_858_267_7 / w;
-    let mut c = Canvas::new(w, h, pt);
-    c.set_page((w * pt).ceil(), (h * pt).ceil());
-    let pad_rect = PadRect::canvas(w, h);
-    let pad = pad_rect.text();
-
-    let (xmin, xmax) = spec.meta.x_range.unwrap_or_else(|| {
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for s in &spec.series {
-            for i in 0..s.x.len() {
-                lo = lo.min(s.x[i] - s.x_lo[i]);
-                hi = hi.max(s.x[i] + s.x_hi[i]);
-            }
-        }
-        if spec.meta.log_x {
-            (lo.max(1e-3), hi)
-        } else {
-            (lo, hi)
-        }
-    });
-    let theme = spec.meta.theme;
-    let (ymin, ymax) = spec.meta.y_range.unwrap_or((
-        0.0,
-        if theme.label_loc.is_inside() {
-            1.32
-        } else {
-            1.15
-        },
-    ));
-
-    let bottom_margin = if spec.ratio { 0.34 } else { 0.13 };
-    let mut f = pad_rect.frame(0.14, 0.04, bottom_margin, 0.08, xmin, xmax, ymin, ymax);
-    f.logx = spec.meta.log_x;
-    f.logy = spec.meta.log_y;
-
-    c.rect(
-        f.x0,
-        f.top,
-        f.x1 - f.x0,
-        f.bottom - f.top,
-        Some(Color::WHITE),
-        None,
-    );
-    draw_axes_with_grid(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.x_title,
-        &spec.meta.y_title,
-        !spec.ratio,
-        theme,
-        spec.meta.grid,
-    );
-
-    let mut obstacles = LegendObstacles::with_prefer(&[
+    let meta = &spec.meta;
+    let (height, bottom_margin) = if spec.ratio { (780.0, 0.34) } else { (H, 0.13) };
+    let (canvas, rect) = page(meta, W, height);
+    let (xmin, xmax) = meta.x_range.unwrap_or_else(|| spec.x_range());
+    let highest = if meta.theme.label_loc.is_inside() {
+        1.32
+    } else {
+        1.15
+    };
+    let (ymin, ymax) = meta.y_range.unwrap_or((0.0, highest));
+    let mut frame = rect.frame(0.14, 0.04, bottom_margin, 0.08, xmin, xmax, ymin, ymax);
+    (frame.logx, frame.logy) = (meta.log_x, meta.log_y);
+    let mut fig = Figure::new(canvas, rect, meta, frame);
+    fig.obstacles = LegendObstacles::with_prefer(&[
         LegendPos::BottomRight,
         LegendPos::TopLeft,
         LegendPos::TopRight,
         LegendPos::BottomLeft,
     ]);
-    let mut unclipped_markers: Vec<(i32, f64, f64, f64, Color, Option<Color>)> = Vec::new();
-    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
-    let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
+    fig.axes(!spec.ratio);
 
-    c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
-
-    if let Some(pl) = spec.plateau {
-        let pen = LineStyle::Dashed.stroke(&c, Color(0.45, 0.45, 0.45), 1.5);
-        let py = f.py(f.uy(pl));
-        c.line(f.x0, py, f.x1, py, &pen);
+    fig.begin_clip();
+    if let Some(y) = spec.plateau {
+        fig.level(y, (Color(0.45, 0.45, 0.45), 1.5, LineStyle::Dashed));
     }
-    draw_ref_lines(
-        &mut c,
-        &pad,
-        &f,
-        &spec.meta.vlines,
-        &spec.meta.hlines,
-        theme,
-    );
-
-    // Draw series in reverse order so series[0] (typically Data) renders cleanly on top
+    fig.ref_lines();
+    // the first series, usually data, ends up on top
     for s in spec.series.iter().rev() {
-        let pen = Stroke::solid(s.color, 1.8 * c.line_unit());
-        let cm = s.clip_markers.unwrap_or(spec.meta.clip_markers);
         for i in 0..s.x.len() {
-            let cx = f.px(f.ux(s.x[i]));
-            let cy = f.py(f.uy(s.eff[i]));
-            let xl =
-                f.px(f.ux((s.x[i] - s.x_lo[i]).max(if f.logx { 1e-6 } else { f64::NEG_INFINITY })));
-            let xr = f.px(f.ux(s.x[i] + s.x_hi[i]));
-            let y_top = f.py(f.uy((s.eff[i] + s.err_hi[i]).min(1.0)));
-            let y_bot = f.py(f.uy((s.eff[i] - s.err_lo[i]).max(0.0)));
-            c.line(xl, cy, xr, cy, &pen);
-            c.line(cx, y_bot, cx, y_top, &pen);
-            obstacles.push_segment((xl, cy), (xr, cy), 0.7);
-            obstacles.push_segment((cx, y_bot), (cx, y_top), 0.7);
-            obstacles.push_point(cx, cy, 1.0);
-            if cm {
-                draw_marker_with_edge(
-                    &mut c,
-                    s.marker,
-                    cx,
-                    cy,
-                    s.marker_size,
-                    s.color,
-                    s.marker_edge_color,
-                );
-            } else if s.x[i] >= xmin - eps_x
-                && s.x[i] <= xmax + eps_x
-                && s.eff[i] >= ymin - eps_y
-                && s.eff[i] <= ymax + eps_y
-            {
-                unclipped_markers.push((
-                    s.marker,
-                    cx,
-                    cy,
-                    s.marker_size,
-                    s.color,
-                    s.marker_edge_color,
-                ));
-            }
+            let ends = (
+                (s.eff[i] - s.err_lo[i]).max(0.0),
+                (s.eff[i] + s.err_hi[i]).min(1.0),
+            );
+            draw_point(&mut fig, s, i, s.eff[i], ends, s.marker_size);
         }
     }
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        true,
-    );
-    c.end_clip();
-    redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    for (m, cx, cy, msz, col, edge) in unclipped_markers {
-        draw_marker_with_edge(&mut c, m, cx, cy, msz, col, edge);
-    }
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        false,
-    );
+    fig.finish_frame();
+    let header_bottom = fig.header();
 
-    let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
-
-    // Legend box
-    let items: Vec<RichLegendItem> = spec
+    let rows: Vec<RichLegendItem> = spec
         .series
         .iter()
         .map(|s| RichLegendItem {
-            label: s.label.clone(),
-            fill: None,
-            band_lines: None,
             line: Some((s.color, 1.8, LineStyle::Solid)),
             marker: Some((s.marker, s.marker_size.min(1.2), s.color)),
             marker_edge: s.marker_edge_color,
+            ..row(&s.label)
         })
         .collect();
-    place_legend(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta,
-        header_bot,
-        spec.legend_pos,
-        &items,
-        0.032,
-        18.0,
-        &obstacles,
-    );
-
-    // Optional lower scale-factor ratio pad
+    fig.legend(spec.legend_pos, &rows, 0.032, 18.0, header_bottom);
     if spec.ratio {
-        let ref_s = &spec.series[spec.ratio_ref];
-        let mut rmin = 1.0f64;
-        let mut rmax = 1.0f64;
-        for (idx, s) in spec.series.iter().enumerate() {
-            if idx == spec.ratio_ref {
-                continue;
-            }
-            let n = s.eff.len().min(ref_s.eff.len());
-            for i in 0..n {
-                if ref_s.eff[i] > 0.0 && s.eff[i] > 0.0 {
-                    let r = s.eff[i] / ref_s.eff[i];
-                    let dlo = r * (s.err_lo[i] / s.eff[i]).hypot(ref_s.err_hi[i] / ref_s.eff[i]);
-                    let dhi = r * (s.err_hi[i] / s.eff[i]).hypot(ref_s.err_lo[i] / ref_s.eff[i]);
-                    rmin = rmin.min(r - dlo);
-                    rmax = rmax.max(r + dhi);
-                }
-            }
-        }
-        let (ry_lo, ry_hi) = spec.ratio_range.unwrap_or_else(|| {
-            let dev = (1.0 - rmin).max(rmax - 1.0).max(0.08);
-            let pad_dev = (dev * 1.25).clamp(0.12, 0.6);
-            ((1.0 - pad_dev).max(0.0), 1.0 + pad_dev)
-        });
-
-        let mut rf = pad_rect.frame(0.14, 0.04, 0.12, 0.69, xmin, xmax, ry_lo, ry_hi);
-        rf.logx = spec.meta.log_x;
-        let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
-        let grid = dotted_grid(&c);
-        c.rect(
-            rf.x0,
-            rf.top,
-            rf.x1 - rf.x0,
-            rf.bottom - rf.top,
-            Some(Color::WHITE),
-            None,
-        );
-
-        let xdiv = if rf.logx {
-            axis::log(rf.xmin, rf.xmax, 6, (rf.x1 - rf.x0) / pad_rect.w)
-        } else {
-            axis::linear(rf.xmin, rf.xmax, 510)
-        };
-        let ydiv = axis::linear(rf.ymin, rf.ymax, 505);
-
-        HorizontalAxis {
-            y: rf.bottom,
-            left: rf.x0,
-            right: rf.x1,
-            pad_w: pad_rect.w,
-            pad_h: pad_rect.h,
-            divisions: &xdiv,
-            tick_size: theme.x_tick_size,
-            down: false,
-            labels: true,
-            label_size: 0.036,
-            label_offset: 0.008,
-            font: theme.font,
-            grid_to: theme.grid.then_some(rf.top),
-        }
-        .draw(&mut c, &pad, &black, &grid);
-
-        VerticalAxis {
-            x: rf.x0,
-            bottom: rf.bottom,
-            top: rf.top,
-            canvas: (pad_rect.w, pad_rect.h),
-            side: Side::Left,
-            divisions: &ydiv,
-            log: false,
-            tick_size: theme.y_tick_size * 0.9,
-            label_size: 0.034,
-            label_offset: 0.008,
-            font: theme.font,
-            grid_to: theme.grid.then_some(rf.x1),
-        }
-        .draw(&mut c, &pad, &black, &grid);
-
-        let mut unclipped_ratio: Vec<(i32, f64, f64, f64, Color, Option<Color>)> = Vec::new();
-        let eps_ry = (ry_hi - ry_lo).abs() * 1e-6 + 1e-9;
-
-        c.begin_clip(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top);
-        for rl in &spec.meta.vlines {
-            if rf.logx && rl.pos <= 0.0 {
-                continue;
-            }
-            let u = rf.ux(rl.pos);
-            if u >= rf.ux_min() && u <= rf.ux_max() && !rl.style.is_none() {
-                let x = rf.px(u);
-                let pen = rl.style.stroke(&c, rl.color, rl.width);
-                c.line(x, rf.top, x, rf.bottom, &pen);
-            }
-        }
-        let unity = LineStyle::Dashed.stroke(&c, Color(0.35, 0.35, 0.35), 1.4);
-        let y1 = rf.py(1.0);
-        c.line(rf.x0, y1, rf.x1, y1, &unity);
-
-        for (idx, s) in spec.series.iter().enumerate() {
-            if idx == spec.ratio_ref {
-                continue;
-            }
-            let pen = Stroke::solid(s.color, 1.8 * c.line_unit());
-            let cm = s.clip_markers.unwrap_or(spec.meta.clip_markers);
-            let n = s.eff.len().min(ref_s.eff.len());
-            for i in 0..n {
-                if ref_s.eff[i] > 0.0 && s.eff[i] > 0.0 {
-                    let r = s.eff[i] / ref_s.eff[i];
-                    let dlo = r * (s.err_lo[i] / s.eff[i]).hypot(ref_s.err_hi[i] / ref_s.eff[i]);
-                    let dhi = r * (s.err_hi[i] / s.eff[i]).hypot(ref_s.err_lo[i] / ref_s.eff[i]);
-                    let cx = rf.px(rf.ux(s.x[i]));
-                    let cy = rf.py(r);
-                    let xl = rf.px(rf.ux((s.x[i] - s.x_lo[i]).max(if rf.logx {
-                        1e-6
-                    } else {
-                        f64::NEG_INFINITY
-                    })));
-                    let xr = rf.px(rf.ux(s.x[i] + s.x_hi[i]));
-                    c.line(xl, cy, xr, cy, &pen);
-                    c.line(cx, rf.py(r - dlo), cx, rf.py(r + dhi), &pen);
-                    let msz = (s.marker_size * 0.96).clamp(0.2, 4.0);
-                    if cm {
-                        draw_marker_with_edge(
-                            &mut c,
-                            s.marker,
-                            cx,
-                            cy,
-                            msz,
-                            s.color,
-                            s.marker_edge_color,
-                        );
-                    } else if s.x[i] >= xmin - eps_x
-                        && s.x[i] <= xmax + eps_x
-                        && r >= ry_lo - eps_ry
-                        && r <= ry_hi + eps_ry
-                    {
-                        unclipped_ratio.push((s.marker, cx, cy, msz, s.color, s.marker_edge_color));
-                    }
-                }
-            }
-        }
-        c.end_clip();
-
-        let xt = 0.020 * (rf.x1 - rf.x0) / pad_rect.w * pad_rect.h;
-        for t in &xdiv.ticks {
-            let x = rf.x0 + t.at * (rf.x1 - rf.x0);
-            let len = xt * 0.5f64.powi(t.rank as i32);
-            c.line(x, rf.bottom - len, x, rf.bottom, &black);
-            c.line(x, rf.top, x, rf.top + len, &black);
-        }
-        let yt = 0.022 * (rf.bottom - rf.top) / pad_rect.h * pad_rect.w;
-        for t in &ydiv.ticks {
-            let y = rf.bottom - t.at * (rf.bottom - rf.top);
-            let len = yt * 0.5f64.powi(t.rank as i32);
-            c.line(rf.x0, y, rf.x0 + len, y, &black);
-            c.line(rf.x1 - len, y, rf.x1, y, &black);
-        }
-        c.rect(
-            rf.x0,
-            rf.top,
-            rf.x1 - rf.x0,
-            rf.bottom - rf.top,
-            None,
-            Some(&black),
-        );
-        for (m, cx, cy, msz, col, edge) in unclipped_ratio {
-            draw_marker_with_edge(&mut c, m, cx, cy, msz, col, edge);
-        }
-
-        if !spec.meta.x_title.is_empty() {
-            let (tx, align) = match theme.title_align {
-                TitleAlign::Center => (0.5 * (rf.x0 + rf.x1), 22),
-                TitleAlign::End => (rf.x1, 32),
-            };
-            Latex::new(
-                &spec.meta.x_title,
-                pix(tx),
-                pix(rf.bottom + 54.0),
-                0.042,
-                theme.font,
-                align,
-            )
-            .draw(&mut c, &pad);
-        }
-        if !spec.ratio_title.is_empty() {
-            Latex::new(
-                &spec.ratio_title,
-                pix(rf.x0 - 82.0),
-                pix(0.5 * (rf.top + rf.bottom)),
-                0.036,
-                theme.font,
-                22,
-            )
-            .angle(90.0)
-            .draw(&mut c, &pad);
-        }
+        draw_ratio(&mut fig, spec);
     }
-
-    Ok(c)
+    Ok(fig.canvas)
 }
 
 #[cfg(test)]

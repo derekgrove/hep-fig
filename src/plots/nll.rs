@@ -6,17 +6,13 @@
 
 use std::path::Path;
 
-use serde_json::Value;
-
 use crate::json::Fields as _;
-use crate::render::axis::pixel as pix;
-use crate::render::pad::PadRect;
-use crate::render::{Canvas, Color, Latex};
+use crate::render::Color;
 
+use super::pads::{self, extremes, page, row, Figure};
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_header_above, draw_ref_lines, json_f64_vec,
-    place_legend, redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem,
-    H, W,
+    draw_header_above, json_f64_vec, Canvas, LegendObstacles, LegendPos, LineStyle, Meta,
+    RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r#"{
@@ -58,23 +54,24 @@ pub struct NllSpec {
     pub legend_pos: LegendPos,
 }
 
+/// The line styles of curves that name none, in turn.
+const STYLES: [LineStyle; 4] = [
+    LineStyle::Solid,
+    LineStyle::Dashed,
+    LineStyle::Dotted,
+    LineStyle::DashDot,
+];
+
 impl NllSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let v = pads::parse_json(text)?;
         let meta = Meta::from_json(&v, "#mu", "#minus2 #Delta ln L", false);
-        let theme = meta.theme;
-        let arr = v.array_at("curves").ok_or("missing \"curves\" array")?;
-        if arr.is_empty() {
+        let items = v.array_at("curves").ok_or("missing \"curves\" array")?;
+        if items.is_empty() {
             return Err("\"curves\" must contain at least one curve".into());
         }
-        let default_styles = [
-            LineStyle::Solid,
-            LineStyle::Dashed,
-            LineStyle::Dotted,
-            LineStyle::DashDot,
-        ];
-        let mut curves = Vec::new();
-        for (i, item) in arr.iter().enumerate() {
+        let mut curves = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
             let label = item.str_at("label").unwrap_or("Scan").to_string();
             let x = json_f64_vec(item, "x")?;
             let y = json_f64_vec(item, "y")?;
@@ -83,15 +80,14 @@ impl NllSpec {
                     "curve \"{label}\": x and y must have equal length >= 2"
                 ));
             }
+            // black, then the colours of the theme
             let color = if i == 0 && item.get("color").is_none() {
                 Color::BLACK
             } else {
-                theme.parse_color(item.str_at("color"), i.saturating_sub(1))
+                let index = i.saturating_sub(1);
+                meta.theme.parse_color(item.str_at("color"), index)
             };
-            let style = LineStyle::parse(
-                item.str_at("style"),
-                default_styles[i % default_styles.len()],
-            );
+            let style = LineStyle::parse(item.str_at("style"), STYLES[i % STYLES.len()]);
             curves.push(NllCurve {
                 label,
                 x,
@@ -100,177 +96,86 @@ impl NllSpec {
                 style,
             });
         }
-        let show_cl_lines = v.bool_at("show_cl_lines").unwrap_or(true);
-        let best_fit_label = v.str_at("best_fit_label").map(String::from);
-        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopCenter);
         Ok(NllSpec {
             meta,
             curves,
-            show_cl_lines,
-            best_fit_label,
-            legend_pos,
+            show_cl_lines: v.bool_at("show_cl_lines").unwrap_or(true),
+            best_fit_label: v.str_at("best_fit_label").map(String::from),
+            legend_pos: LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopCenter),
         })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+        pads::load(path, Self::from_json)
     }
 }
 
 /// Render a 1D profile-likelihood scan figure.
 pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
-    let (xmin, xmax) = spec.meta.x_range.unwrap_or_else(|| {
-        spec.curves
-            .iter()
-            .flat_map(|c| c.x.iter().copied())
-            .filter(|v| v.is_finite())
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-                (a.min(v), b.max(v))
-            })
+    let meta = &spec.meta;
+    let (canvas, rect) = page(meta, W, H);
+    let (xmin, xmax) = meta.x_range.unwrap_or_else(|| {
+        extremes(spec.curves.iter().flat_map(|c| c.x.iter().copied()))
+            .unwrap_or((f64::INFINITY, f64::NEG_INFINITY))
     });
-    let (ymin, ymax) = spec.meta.y_range.unwrap_or_else(|| {
-        let raw_hi = spec
-            .curves
-            .iter()
-            .flat_map(|c| c.y.iter().copied())
-            .filter(|v| v.is_finite())
-            .fold(0.0f64, f64::max);
-        let hi = raw_hi
-            .min(10.0)
-            .max(if spec.show_cl_lines { 6.5 } else { 1.0 });
-        (0.0, hi)
+    let (ymin, ymax) = meta.y_range.unwrap_or_else(|| {
+        let values = spec.curves.iter().flat_map(|c| c.y.iter().copied());
+        let highest = extremes(values).map_or(0.0, |(_, hi)| hi);
+        let least = if spec.show_cl_lines { 6.5 } else { 1.0 };
+        (0.0, highest.min(10.0).max(least))
     });
-
-    let w = spec.meta.width.unwrap_or(W);
-    let h = spec.meta.height.unwrap_or(H);
-    let pt = 566.929_133_858_267_7 / w;
-    let mut c = Canvas::new(w, h, pt);
-    c.set_page((w * pt).ceil(), (h * pt).ceil());
-    let pad_rect = PadRect::canvas(w, h);
-    let pad = pad_rect.text();
-    let f = pad_rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
-
-    let theme = spec.meta.theme;
-    c.rect(
-        f.x0,
-        f.top,
-        f.x1 - f.x0,
-        f.bottom - f.top,
-        Some(Color::WHITE),
-        None,
-    );
-    draw_axes_with_grid(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.x_title,
-        &spec.meta.y_title,
-        true,
-        theme,
-        spec.meta.grid,
-    );
-
-    let mut obstacles = LegendObstacles::with_prefer(&[
+    let frame = rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
+    let mut fig = Figure::new(canvas, rect, meta, frame);
+    fig.obstacles = LegendObstacles::with_prefer(&[
         LegendPos::TopCenter,
         LegendPos::TopRight,
         LegendPos::TopLeft,
         LegendPos::BottomRight,
         LegendPos::BottomLeft,
     ]);
+    fig.axes(true);
 
-    c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
+    fig.begin_clip();
     if spec.show_cl_lines {
-        let cl_stroke = LineStyle::Dashed.stroke(&c, Color(0.45, 0.45, 0.45), 1.6);
-        for (level, tag) in [(1.0, "68% CL"), (3.841, "95% CL")] {
-            if level > ymin && level < ymax {
-                let py = f.py(level);
-                c.line(f.x0, py, f.x1, py, &cl_stroke);
-                Latex::new(tag, pix(f.x1 - 24.0), pix(py - 7.0), 0.030, theme.font, 31)
+        for (level, name) in [(1.0, "68% CL"), (3.841, "95% CL")] {
+            let f = fig.frame;
+            if level > f.ymin && level < f.ymax {
+                fig.level(level, (Color(0.45, 0.45, 0.45), 1.6, LineStyle::Dashed));
+                let (x, y) = (f.x1 - 24.0, f.py(level) - 7.0);
+                fig.text(name, x, y, 0.030, 31)
                     .color(Color(0.35, 0.35, 0.35))
-                    .draw(&mut c, &pad);
+                    .draw(&mut fig.canvas, &fig.pad);
             }
         }
     }
-    draw_ref_lines(
-        &mut c,
-        &pad,
-        &f,
-        &spec.meta.vlines,
-        &spec.meta.hlines,
-        theme,
-    );
-
-    for curve in &spec.curves {
-        let mut order: Vec<usize> = (0..curve.x.len()).collect();
-        order.sort_by(|&a, &b| curve.x[a].total_cmp(&curve.x[b]));
-        let pts: Vec<(f64, f64)> = order
-            .iter()
-            .map(|&i| (f.px(curve.x[i]), f.py(curve.y[i])))
-            .collect();
-        let s = curve.style.stroke(&c, curve.color, 2.8);
-        c.polyline(&pts, &s);
-        obstacles.push_polyline(pts, 1.0);
+    fig.ref_lines();
+    for c in &spec.curves {
+        let order = pads::rising_order(&c.x);
+        let pixels = order.iter().map(|&i| fig.at(c.x[i], c.y[i])).collect();
+        fig.curve(pixels, (c.color, 2.8, c.style), 1.0);
     }
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        true,
-    );
-    c.end_clip();
+    fig.finish_frame();
+    draw_header_above(&mut fig.canvas, &fig.pad, &fig.frame, meta, 0.042);
 
-    redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        false,
-    );
-    draw_header_above(&mut c, &pad, &f, &spec.meta, 0.042);
-
-    let items: Vec<RichLegendItem> = spec
+    let rows: Vec<RichLegendItem> = spec
         .curves
         .iter()
-        .map(|cv| RichLegendItem {
-            label: cv.label.clone(),
-            fill: None,
-            band_lines: None,
-            line: Some((cv.color, 2.6, cv.style)),
-            marker: None,
-            marker_edge: None,
+        .map(|c| RichLegendItem {
+            line: Some((c.color, 2.6, c.style)),
+            ..row(&c.label)
         })
         .collect();
-    let placed = place_legend(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta,
-        f.top,
-        spec.legend_pos,
-        &items,
-        0.033,
-        16.0,
-        &obstacles,
-    );
-
-    if let Some(bf) = &spec.best_fit_label {
-        let cx = 0.5 * (f.x0 + f.x1);
-        let y_bf = match placed {
-            Some((LegendPos::TopCenter, rect)) => rect.3 + 22.0,
+    let f = fig.frame;
+    let placed = fig.legend(spec.legend_pos, &rows, 0.033, 16.0, f.top);
+    if let Some(label) = &spec.best_fit_label {
+        let y = match placed {
+            Some((LegendPos::TopCenter, legend)) => legend.3 + 22.0,
             _ => f.top + 30.0,
         };
-        Latex::new(bf, pix(cx), pix(y_bf), 0.038, theme.font, 22).draw(&mut c, &pad);
+        fig.text(label, 0.5 * (f.x0 + f.x1), y, 0.038, 22)
+            .draw(&mut fig.canvas, &fig.pad);
     }
-    Ok(c)
+    Ok(fig.canvas)
 }
 
 #[cfg(test)]

@@ -9,14 +9,12 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::json::Fields as _;
-use crate::render::axis::pixel as pix;
-use crate::render::pad::PadRect;
-use crate::render::{Canvas, Color, Latex};
+use crate::render::Color;
 
+use super::pads::{self, extremes, page, row, Figure, Marker};
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
-    json_f64_vec, parse_marker, place_legend, redraw_frame_ticks, LegendObstacles, LegendPos,
-    LineStyle, Meta, RichLegendItem, H, W,
+    json_f64_vec, parse_marker, Canvas, LegendObstacles, LegendPos, LineStyle, Meta,
+    RichLegendItem, Theme, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -84,22 +82,23 @@ pub struct RocSpec {
 
 impl RocSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let v = pads::parse_json(text)?;
         let rejection = v.bool_at("rejection").unwrap_or(false);
-        let default_y = if rejection {
-            "Background rejection (1 / #varepsilon_{B})"
+        let (y_title, legend_pos) = if rejection {
+            (
+                "Background rejection (1 / #varepsilon_{B})",
+                LegendPos::TopRight,
+            )
         } else {
-            "Background efficiency #varepsilon_{B}"
+            ("Background efficiency #varepsilon_{B}", LegendPos::TopLeft)
         };
-        let meta = Meta::from_json(&v, "Signal efficiency #varepsilon_{S}", default_y, true);
-        let theme = meta.theme;
-        let arr = v.array_at("curves").ok_or("missing array \"curves\"")?;
-        if arr.is_empty() {
+        let meta = Meta::from_json(&v, "Signal efficiency #varepsilon_{S}", y_title, true);
+        let items = v.array_at("curves").ok_or("missing array \"curves\"")?;
+        if items.is_empty() {
             return Err("\"curves\" cannot be empty".into());
         }
-        let mut curves = Vec::with_capacity(arr.len());
-        for (i, item) in arr.iter().enumerate() {
-            let label = item.str_at("label").unwrap_or("Classifier").to_string();
+        let mut curves = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
             let sig_eff = json_f64_vec(item, "sig_eff")?;
             let bkg_eff = json_f64_vec(item, "bkg_eff")?;
             if sig_eff.len() < 2 || sig_eff.len() != bkg_eff.len() {
@@ -107,55 +106,70 @@ impl RocSpec {
                     "curves[{i}] requires matching \"sig_eff\" and \"bkg_eff\" (>= 2 points)"
                 ));
             }
-            let color = theme.parse_color(item.str_at("color"), i);
-            let style = LineStyle::parse(item.str_at("style"), LineStyle::Solid);
-            let mut working_points = Vec::new();
-            if let Some(wps) = item.array_at("working_points") {
-                for wp in wps {
-                    let (Some(se), Some(be)) = (wp.f64_at("sig_eff"), wp.f64_at("bkg_eff")) else {
-                        continue;
-                    };
-                    working_points.push(WorkingPoint {
-                        label: wp.string_at("label"),
-                        sig_eff: se,
-                        bkg_eff: be,
-                        marker: parse_marker(wp.get("marker"), Some(20)).unwrap_or(20),
-                        marker_size: wp.f64_at("marker_size").unwrap_or(1.45).clamp(0.2, 4.0),
-                        marker_edge_color: wp.color_at("marker_edge_color", theme),
-                        clip_markers: wp.bool_at("clip_markers"),
-                    });
-                }
-            }
             curves.push(RocCurve {
-                label,
+                label: item.str_at("label").unwrap_or("Classifier").to_string(),
                 sig_eff,
                 bkg_eff,
-                color,
-                style,
-                working_points,
+                color: meta.theme.parse_color(item.str_at("color"), i),
+                style: LineStyle::parse(item.str_at("style"), LineStyle::Solid),
+                working_points: item
+                    .array_at("working_points")
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|wp| WorkingPoint::from_json(wp, meta.theme))
+                    .collect(),
             });
         }
-        let show_auc = v.bool_at("show_auc").unwrap_or(true);
-        let show_random = v.bool_at("show_random").unwrap_or(true);
-        let default_leg = if rejection {
-            LegendPos::TopRight
-        } else {
-            LegendPos::TopLeft
-        };
-        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), default_leg);
         Ok(RocSpec {
             meta,
             curves,
             rejection,
-            show_auc,
-            show_random,
-            legend_pos,
+            show_auc: v.bool_at("show_auc").unwrap_or(true),
+            show_random: v.bool_at("show_random").unwrap_or(true),
+            legend_pos: LegendPos::parse(v.str_at("legend_pos"), legend_pos),
         })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+        pads::load(path, Self::from_json)
+    }
+
+    /// What the y axis shows for a background efficiency.
+    fn y_of(&self, bkg_eff: f64) -> f64 {
+        if self.rejection {
+            1.0 / bkg_eff
+        } else {
+            bkg_eff
+        }
+    }
+
+    /// The y range in whole decades around the curves, or 0 to 1 on a linear axis.
+    fn y_range(&self) -> (f64, f64) {
+        let values = self.curves.iter().flat_map(|c| &c.bkg_eff);
+        let shown = values.filter(|&&b| b > 0.0).map(|&b| self.y_of(b));
+        let (lo, hi) = extremes(shown).unwrap_or((0.1, 10.0));
+        if self.rejection {
+            (1.0, 10f64.powf((hi.max(10.0) * 2.5).log10().ceil()))
+        } else if self.meta.log_y {
+            (10f64.powf(lo.clamp(1e-5, 0.1).log10().floor()), 1.0)
+        } else {
+            (0.0, 1.0)
+        }
+    }
+}
+
+impl WorkingPoint {
+    /// `None` without both efficiencies.
+    fn from_json(v: &Value, theme: Theme) -> Option<Self> {
+        Some(WorkingPoint {
+            label: v.string_at("label"),
+            sig_eff: v.f64_at("sig_eff")?,
+            bkg_eff: v.f64_at("bkg_eff")?,
+            marker: parse_marker(v.get("marker"), Some(20)).unwrap_or(20),
+            marker_size: v.clamped_at("marker_size", 1.45, 0.2, 4.0),
+            marker_edge_color: v.color_at("marker_edge_color", theme),
+            clip_markers: v.bool_at("clip_markers"),
+        })
     }
 }
 
@@ -167,10 +181,10 @@ pub fn trapezoidal_auc(sig_eff: &[f64], bkg_eff: &[f64]) -> f64 {
         .map(|(&s, &b)| (s.clamp(0.0, 1.0), b.clamp(0.0, 1.0)))
         .collect();
     pts.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    if pts.first().map(|p| p.0 > 0.0).unwrap_or(true) {
+    if pts.first().is_none_or(|p| p.0 > 0.0) {
         pts.insert(0, (0.0, 0.0));
     }
-    if pts.last().map(|p| p.0 < 1.0).unwrap_or(true) {
+    if pts.last().is_none_or(|p| p.0 < 1.0) {
         pts.push((1.0, 1.0));
     }
     pts.windows(2)
@@ -179,65 +193,44 @@ pub fn trapezoidal_auc(sig_eff: &[f64], bkg_eff: &[f64]) -> f64 {
         .clamp(0.0, 1.0)
 }
 
+/// A working point's marker, and its label on the side that has room for it.
+fn draw_working_point(fig: &mut Figure, wp: &WorkingPoint, y: f64, color: Color) {
+    let marker = Marker {
+        style: wp.marker,
+        size: wp.marker_size,
+        color,
+        edge: wp.marker_edge_color,
+    };
+    let clip = wp.clip_markers.unwrap_or(fig.meta.clip_markers);
+    let (px, py) = fig.at(wp.sig_eff, y);
+    fig.obstacles.push_point(px, py, 1.2);
+    fig.marker((wp.sig_eff, y), marker, clip);
+    if wp.label.is_empty() {
+        return;
+    }
+    let width = fig.text_width(&wp.label, 0.028);
+    let (x, y, align, left) = if px + 10.0 + width < fig.frame.x1 - 10.0 {
+        (px + 10.0, py + 4.0, 12, px + 10.0)
+    } else {
+        (px - 10.0, py + 14.0, 32, px - 10.0 - width)
+    };
+    fig.text(&wp.label, x, y, 0.028, align)
+        .color(color)
+        .draw(&mut fig.canvas, &fig.pad);
+    fig.obstacles
+        .push_rect(left, y - 10.0, left + width, y + 10.0, 0.9);
+}
+
 /// Render ROC / classifier performance curves.
 pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
-    let w = spec.meta.width.unwrap_or(W);
-    let h = spec.meta.height.unwrap_or(H);
-    let pt = 566.929_133_858_267_7 / w;
-    let mut c = Canvas::new(w, h, pt);
-    c.set_page((w * pt).ceil(), (h * pt).ceil());
-    let pad_rect = PadRect::canvas(w, h);
-    let pad = pad_rect.text();
-
-    let (xmin, xmax) = spec.meta.x_range.unwrap_or((0.0, 1.0));
-    let (ymin, ymax) = spec.meta.y_range.unwrap_or_else(|| {
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for cv in &spec.curves {
-            for &b in &cv.bkg_eff {
-                if b > 0.0 && b.is_finite() {
-                    let y = if spec.rejection { 1.0 / b } else { b };
-                    lo = lo.min(y);
-                    hi = hi.max(y);
-                }
-            }
-        }
-        if spec.rejection {
-            (1.0, 10f64.powf((hi.max(10.0) * 2.5).log10().ceil()))
-        } else if spec.meta.log_y {
-            let dec_lo = 10f64.powf(lo.clamp(1e-5, 0.1).log10().floor());
-            (dec_lo, 1.0)
-        } else {
-            (0.0, 1.0)
-        }
-    });
-
-    let theme = spec.meta.theme;
-    let mut f = pad_rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
-    f.logx = spec.meta.log_x;
-    f.logy = spec.meta.log_y;
-
-    c.rect(
-        f.x0,
-        f.top,
-        f.x1 - f.x0,
-        f.bottom - f.top,
-        Some(Color::WHITE),
-        None,
-    );
-    draw_axes_with_grid(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.x_title,
-        &spec.meta.y_title,
-        true,
-        theme,
-        spec.meta.grid,
-    );
-
-    let prefer = if spec.rejection {
+    let meta = &spec.meta;
+    let (canvas, rect) = page(meta, W, H);
+    let (xmin, xmax) = meta.x_range.unwrap_or((0.0, 1.0));
+    let (ymin, ymax) = meta.y_range.unwrap_or_else(|| spec.y_range());
+    let mut frame = rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
+    (frame.logx, frame.logy) = (meta.log_x, meta.log_y);
+    let mut fig = Figure::new(canvas, rect, meta, frame);
+    fig.obstacles = LegendObstacles::with_prefer(&if spec.rejection {
         [
             LegendPos::TopRight,
             LegendPos::BottomLeft,
@@ -251,189 +244,56 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
             LegendPos::TopRight,
             LegendPos::BottomLeft,
         ]
-    };
-    let mut obstacles = LegendObstacles::with_prefer(&prefer);
-    let mut unclipped_wps: Vec<(i32, f64, f64, f64, Color, Option<Color>)> = Vec::new();
-    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
-    let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
+    });
+    fig.axes(true);
 
-    c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
-
-    draw_ref_lines(
-        &mut c,
-        &pad,
-        &f,
-        &spec.meta.vlines,
-        &spec.meta.hlines,
-        theme,
-    );
-
-    // Optional random-guess baseline (ε_B = ε_S)
-    let rand_col = Color(0.55, 0.55, 0.55);
+    fig.begin_clip();
+    fig.ref_lines();
+    // a random guess passes signal and background alike
+    let random_line = (Color(0.55, 0.55, 0.55), 1.6, LineStyle::Dashed);
     if spec.show_random {
-        let pts: Vec<(f64, f64)> = (1..=200)
+        let f = fig.frame;
+        let start = f.xmin.max(1e-4);
+        let pixels = (1..=200)
             .map(|i| {
-                let s = xmin.max(1e-4) + (xmax - xmin.max(1e-4)) * i as f64 / 200.0;
-                let y = if spec.rejection { 1.0 / s } else { s };
-                (f.px(f.ux(s)), f.py(f.uy(y.max(f.ymin * 0.5))))
+                let eff = start + (f.xmax - start) * i as f64 / 200.0;
+                fig.at(eff, spec.y_of(eff).max(f.ymin * 0.5))
             })
             .collect();
-        let rpen = LineStyle::Dashed.stroke(&c, rand_col, 1.6);
-        c.polyline(&pts, &rpen);
-        obstacles.push_polyline(pts, 0.65);
+        fig.curve(pixels, random_line, 0.65);
     }
-
-    // Classifier curves + working points
-    for cv in &spec.curves {
-        let pts: Vec<(f64, f64)> = cv
-            .sig_eff
-            .iter()
-            .zip(&cv.bkg_eff)
-            .filter(|(_, &b)| b > 0.0)
-            .map(|(&s, &b)| {
-                let y = if spec.rejection { 1.0 / b } else { b };
-                (f.px(f.ux(s)), f.py(f.uy(y)))
-            })
-            .collect();
-        let pen = cv.style.stroke(&c, cv.color, 2.6);
-        c.polyline(&pts, &pen);
-        obstacles.push_polyline(pts, 1.0);
-
-        for wp in &cv.working_points {
-            if wp.bkg_eff > 0.0 {
-                let wy_val = if spec.rejection {
-                    1.0 / wp.bkg_eff
-                } else {
-                    wp.bkg_eff
-                };
-                let wx = f.px(f.ux(wp.sig_eff));
-                let wy = f.py(f.uy(wy_val));
-                let cm = wp.clip_markers.unwrap_or(spec.meta.clip_markers);
-                obstacles.push_point(wx, wy, 1.2);
-                if cm {
-                    draw_marker_with_edge(
-                        &mut c,
-                        wp.marker,
-                        wx,
-                        wy,
-                        wp.marker_size,
-                        cv.color,
-                        wp.marker_edge_color,
-                    );
-                } else if wp.sig_eff >= xmin - eps_x
-                    && wp.sig_eff <= xmax + eps_x
-                    && wy_val >= ymin - eps_y
-                    && wy_val <= ymax + eps_y
-                {
-                    unclipped_wps.push((
-                        wp.marker,
-                        wx,
-                        wy,
-                        wp.marker_size,
-                        cv.color,
-                        wp.marker_edge_color,
-                    ));
-                }
-                if !wp.label.is_empty() {
-                    let tw = Latex::new(&wp.label, 0.0, 0.0, 0.028, theme.font, 12)
-                        .size(&pad)
-                        .width;
-                    let (dx, dy, align) = if wx + 10.0 + tw < f.x1 - 10.0 {
-                        (10.0, 4.0, 12)
-                    } else {
-                        (-10.0, 14.0, 32)
-                    };
-                    Latex::new(
-                        &wp.label,
-                        pix(wx + dx),
-                        pix(wy + dy),
-                        0.028,
-                        theme.font,
-                        align,
-                    )
-                    .color(cv.color)
-                    .draw(&mut c, &pad);
-                    let lx0 = if align == 12 { wx + dx } else { wx + dx - tw };
-                    obstacles.push_rect(lx0, wy + dy - 10.0, lx0 + tw, wy + dy + 10.0, 0.9);
-                }
-            }
+    for c in &spec.curves {
+        let points = c.sig_eff.iter().zip(&c.bkg_eff).filter(|(_, &b)| b > 0.0);
+        let pixels = points.map(|(&s, &b)| fig.at(s, spec.y_of(b))).collect();
+        fig.curve(pixels, (c.color, 2.6, c.style), 1.0);
+        for wp in c.working_points.iter().filter(|wp| wp.bkg_eff > 0.0) {
+            draw_working_point(&mut fig, wp, spec.y_of(wp.bkg_eff), c.color);
         }
     }
+    fig.finish_frame();
+    let header_bottom = fig.header();
 
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        true,
-    );
-    c.end_clip();
-    redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    for (m, wx, wy, msz, col, edge) in unclipped_wps {
-        draw_marker_with_edge(&mut c, m, wx, wy, msz, col, edge);
-    }
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        false,
-    );
-
-    let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
-
-    let mut items: Vec<RichLegendItem> = spec
-        .curves
-        .iter()
-        .map(|cv| {
-            let lbl = if spec.show_auc {
-                format!(
-                    "{}  (AUC = {:.3})",
-                    cv.label,
-                    trapezoidal_auc(&cv.sig_eff, &cv.bkg_eff)
-                )
-            } else {
-                cv.label.clone()
-            };
-            RichLegendItem {
-                label: lbl,
-                fill: None,
-                band_lines: None,
-                line: Some((cv.color, 2.6, cv.style)),
-                marker: None,
-                marker_edge: None,
-            }
-        })
-        .collect();
-    if spec.show_random {
-        items.push(RichLegendItem {
-            label: "Random classifier".into(),
-            fill: None,
-            band_lines: None,
-            line: Some((rand_col, 1.6, LineStyle::Dashed)),
-            marker: None,
-            marker_edge: None,
+    let mut rows: Vec<RichLegendItem> = Vec::with_capacity(spec.curves.len() + 1);
+    for c in &spec.curves {
+        let label = if spec.show_auc {
+            let auc = trapezoidal_auc(&c.sig_eff, &c.bkg_eff);
+            format!("{}  (AUC = {auc:.3})", c.label)
+        } else {
+            c.label.clone()
+        };
+        rows.push(RichLegendItem {
+            line: Some((c.color, 2.6, c.style)),
+            ..row(label)
         });
     }
-
-    place_legend(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta,
-        header_bot,
-        spec.legend_pos,
-        &items,
-        0.032,
-        18.0,
-        &obstacles,
-    );
-    Ok(c)
+    if spec.show_random {
+        rows.push(RichLegendItem {
+            line: Some(random_line),
+            ..row("Random classifier")
+        });
+    }
+    fig.legend(spec.legend_pos, &rows, 0.032, 18.0, header_bottom);
+    Ok(fig.canvas)
 }
 
 #[cfg(test)]
