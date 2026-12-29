@@ -763,14 +763,25 @@ fn width(markup: &str, Style(size, font, _): Style) -> f64 {
 
 /// `text` as markup, cut with "…" where it is wider than `room` pixels.
 fn fit(text: &str, room: f64, style: Style) -> String {
-    let mut markup = plain(text);
-    let mut keep = text.chars().count();
-    while keep > 1 && width(&markup, style) > room {
-        keep -= 1;
+    let all = text.chars().count();
+    let cut = |keep: usize| {
+        if keep == all {
+            return plain(text);
+        }
         let start: String = text.chars().take(keep).collect();
-        markup = plain(&format!("{}…", start.trim_end()));
+        plain(&format!("{}…", start.trim_end()))
+    };
+    // Counting down from the end of a text of many pages would take hours, so the count starts at
+    // twice a length that is too wide.
+    let mut long = 64;
+    while long < all && width(&cut(long), style) <= room {
+        long *= 2;
     }
-    markup
+    let mut keep = all.min(2 * long);
+    while keep > 1 && width(&cut(keep), style) > room {
+        keep -= 1;
+    }
+    cut(keep)
 }
 
 /// Markup that shows exactly `text`. An empty group behind `#`, `^`, `_` and `{` takes their
