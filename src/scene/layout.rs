@@ -4,7 +4,9 @@
 
 use crate::plots::theme::LabelLoc;
 use crate::plots::LegendPlacement;
-use crate::render::axis::{bracket_tiers_height_with_font, format_g, CategoricalAxis, TickDir};
+use crate::render::axis::{
+    bracket_tiers_height_with_font, format_g, pixel, CategoricalAxis, TickDir,
+};
 use crate::render::latex::FormSize;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Latex, Pad};
@@ -82,6 +84,11 @@ impl Lettering {
     pub fn widest<'t>(self, texts: impl IntoIterator<Item = &'t String>, size: f64) -> f64 {
         let widths = texts.into_iter().map(|t| self.measure(t, size).width);
         widths.fold(0.0, f64::max)
+    }
+
+    /// A text anchored at whole pixels.
+    pub fn label<'t>(self, text: &'t str, x: f64, y: f64, size: f64, align: u8) -> Latex<'t> {
+        Latex::new(text, pixel(x), pixel(y), size, self.font, align)
     }
 
     /// The height kept for a title, at least `least`; `None` without a title.
