@@ -681,14 +681,20 @@ pub fn draw_hatch_rect(
     spacing: f64,
     alpha: f64,
 ) {
-    let (left, right) = (x1.min(x2), x1.max(x2));
-    let (top, bottom) = (y1.min(y2), y1.max(y2));
+    const MOST_LINES: f64 = 20_000.0;
+    let (mut left, mut right) = (x1.min(x2), x1.max(x2));
+    let (mut top, mut bottom) = (y1.min(y2), y1.max(y2));
+    let step = spacing.max(4.0);
+    if (right - left) + (bottom - top) > MOST_LINES * step {
+        // an error far beyond the axis makes a very long box, of which only the part on the page shows
+        (left, right) = (left.max(0.0), right.min(c.width()));
+        (top, bottom) = (top.max(0.0), bottom.min(c.height()));
+    }
     let (w, h) = (right - left, bottom - top);
     if hatch.is_none() || w <= 0.5 || h <= 0.5 {
         return;
     }
-    // An error far beyond the axis makes a very long box: still a bounded number of lines.
-    let step = spacing.max(4.0).max((w + h) / 20_000.0);
+    let step = step.max((w + h) / MOST_LINES);
     let pen = Stroke::solid(color, 1.0 * c.line_unit());
     c.begin_clip(left, top, w, h);
     let rises = matches!(hatch, HatchStyle::Slash | HatchStyle::Cross);

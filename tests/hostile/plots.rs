@@ -465,13 +465,22 @@ fn any_single_extreme_number_gives_a_figure_or_a_message() {
 
 #[test]
 fn an_error_far_beyond_the_axis_is_hatched_with_a_bounded_number_of_lines() {
-    let spec = json!({
-        "edges": [0, 1, 2],
-        "y_range": [0.0, 100.0],
-        "histograms": [{"values": [50, 70], "errors": [10, 1e9], "error_style": "hatch"}]
-    });
-    let svg = draw("hist", &spec.to_string()).unwrap();
-    assert!(svg.len() < 20_000_000, "{} bytes", svg.len());
+    let hatched = |error: f64| {
+        let spec = json!({
+            "edges": [0, 1, 2],
+            "y_range": [0.0, 100.0],
+            "histograms": [{"values": [50, 70], "errors": [10, error], "error_style": "hatch"}]
+        });
+        draw("hist", &spec.to_string()).unwrap()
+    };
+    let far = hatched(1e9);
+    assert!(far.len() < 200_000, "{} bytes", far.len());
+    // the hatch on the page is the same, however far the error goes beyond it
+    assert_eq!(hatched(1e12), far);
+    assert_eq!(hatched(1e300), far);
+    let lines = |svg: &str| svg.matches("<line").count();
+    assert!(lines(&far) <= lines(&hatched(100.0)) + 200);
+    assert!(lines(&far) > lines(&hatched(0.0)) + 50);
 }
 
 #[test]
