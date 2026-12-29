@@ -418,4 +418,14 @@ mod tests {
             "5^{#plus16}_{#minus5}"
         );
     }
+
+    #[test]
+    fn a_file_without_a_poi_is_an_error() {
+        let file = impacts::Impacts {
+            pois: Vec::new(),
+            ..impacts::parse(SAMPLE).unwrap()
+        };
+        let error = draw(&file, &ImpactsOptions::default()).err();
+        assert_eq!(error.unwrap(), "the impacts file has no POI");
+    }
 }

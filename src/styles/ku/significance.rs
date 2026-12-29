@@ -13,7 +13,7 @@ use crate::render::axis;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color};
 use crate::significance::Set;
-use crate::styles::painter::{bin_label_turn, page, Painter, BIN_LABEL};
+use crate::styles::painter::{bin_label_turn, drawable, page, Painter, BIN_LABEL};
 use crate::styles::Preset;
 
 use super::{Ku, H, PT, W};
@@ -36,7 +36,7 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
         .points
         .iter()
         .map(|p| p.z)
-        .filter(|z| z.is_finite())
+        .filter(|&z| drawable(z))
         .fold(0.0f64, f64::max);
     let ymax = if ku.preset == Preset::Generic && highest > 4.2 {
         (highest * 1.25).ceil()
@@ -81,7 +81,10 @@ pub(super) fn draw(ku: &Ku, set: &Set) -> Result<Canvas, String> {
     p.draw_left_axis(&p.left_axis(&ydiv, 0.035));
     p.y_title("Exp. Significance", 0.035, 1.03);
 
-    let points = || (1..).zip(set.points.iter().map(|point| point.z));
+    let points = || {
+        let values = (1..).zip(set.points.iter().map(|point| point.z));
+        values.filter(|&(_, z)| drawable(z))
+    };
     for (i, z) in points() {
         if z >= 0.0 && z <= ymax {
             p.canvas

@@ -20,7 +20,7 @@ use crate::render::legend::{Entry, Legend};
 use crate::render::pad::PadRect;
 use crate::render::{colors, marker};
 use crate::render::{Canvas, Color};
-use crate::styles::painter::{label, theme, Painter, BIN_LABEL, PAGE_WIDTH, TILTED};
+use crate::styles::painter::{drawable, label, theme, Painter, BIN_LABEL, PAGE_WIDTH, TILTED};
 use crate::styles::Preset;
 
 /// The drawing area of a 1600x700 TCanvas, and points per pixel.
@@ -97,7 +97,7 @@ pub fn points_with_theme(
     let highest = series
         .iter()
         .flat_map(|s| sigs.iter().filter_map(|sig| value(s, sig)))
-        .filter(|v| v.is_finite())
+        .filter(|&v| drawable(v))
         .fold(f64::NEG_INFINITY, f64::max);
     let ymax = if highest > 0.0 { 1.45 * highest } else { 1.0 };
 
@@ -138,6 +138,7 @@ pub fn points_with_theme(
             .iter()
             .enumerate()
             .filter_map(|(i, sig)| Some((f.px(i as f64 + 1.0 + dx), value(s, sig)?)))
+            .filter(|&(_, z)| drawable(z))
             .collect();
         for &(x, z) in &points {
             marker::draw(&mut p.canvas, style, x, f.py(z), 1.5, color);
@@ -226,5 +227,16 @@ mod tests {
         let zero = [series("", &[("a", Some(0.0))])];
         let svg = points("t", &zero, &signals, &HashMap::new()).unwrap().svg();
         assert!(!svg.contains("NaN") && !svg.contains("inf"));
+    }
+
+    #[test]
+    fn a_value_that_is_no_number_leaves_its_place_empty() {
+        let signals = ["a", "b"].map(String::from);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let fit = [series("", &[("a", Some(1.25)), ("b", Some(bad))])];
+            let svg = points("t", &fit, &signals, &HashMap::new()).unwrap().svg();
+            assert!(svg.contains(">1.25<") && svg.contains(">b<"));
+            assert!(!svg.contains("NaN") && !svg.contains("inf"));
+        }
     }
 }

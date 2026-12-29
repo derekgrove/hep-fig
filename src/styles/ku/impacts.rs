@@ -26,7 +26,9 @@ use crate::render::axis::{linear, VerticalAxis};
 use crate::render::graph::{self, Look, Point};
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Stroke};
-use crate::styles::painter::{f32v, label, theme, Painter, BIN_LABEL, PAGE_WIDTH, VERTICAL};
+use crate::styles::painter::{
+    drawable, f32v, label, theme, Painter, BIN_LABEL, PAGE_WIDTH, VERTICAL,
+};
 use crate::styles::{read, Figure, ImpactsOptions, Preset};
 
 /// The nuisance groups, one figure each in this order: name, the substrings that select a parameter (none: every
@@ -518,10 +520,10 @@ fn group_entries(
 }
 
 /// The y range of a group figure (`custom_impacts.md` section 6): the points with their errors, widened by 12% of
-/// the span each side, or by 0.2 |top| + 0.5 when the span is nil. Ends too large for an axis do not count.
+/// the span each side, or by 0.2 |top| + 0.5 when the span is nil. Ends no axis can show do not count.
 fn y_range(entries: &[Plotted]) -> (f64, f64) {
     let ends = entries.iter().flat_map(|e| [e.y - e.below, e.y + e.above]);
-    let ends = ends.filter(|v| v.abs() < 1e307);
+    let ends = ends.filter(|&v| drawable(v));
     let (lo, hi) = ends
         .map(|v| (v, v))
         .reduce(|(lo, hi), (v, _)| (lo.min(v), hi.max(v)))
@@ -1082,5 +1084,22 @@ scale_x rateParam b1 p 1 [0,5]
             y_range(&[pt(1.0, 0.0, 0.0), pt(1.0000000001, 0.0, 0.0)]),
             (0.29999999998, 1.70000000012)
         ));
+    }
+
+    #[test]
+    fn values_too_large_for_an_axis_do_not_set_its_range() {
+        let point = |y: f64, below: f64, above: f64| Plotted {
+            name: "p".into(),
+            y,
+            below,
+            above,
+            reading: Reading::Factor,
+        };
+        let ordinary = [point(0.0, 1.0, 1.0)];
+        let huge = [f64::INFINITY, f64::NAN, 1e308, -1e308];
+        let mixed = huge.map(|v| point(v, 0.0, 0.0));
+        let mixed = [&ordinary[..], &mixed].concat();
+        assert_eq!(y_range(&mixed), y_range(&ordinary));
+        assert_eq!(y_range(&mixed[1..]), (-0.5, 0.5));
     }
 }

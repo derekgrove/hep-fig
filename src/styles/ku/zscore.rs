@@ -24,7 +24,7 @@ use crate::render::hist::{self, Bin, ErrorLook};
 use crate::render::legend::{Entry, Legend};
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Stroke};
-use crate::styles::painter::{f32v, Painter, HIST_LINE, PAGE_WIDTH};
+use crate::styles::painter::{drawable, f32v, Painter, HIST_LINE, PAGE_WIDTH};
 use crate::styles::{Figure, Preset};
 use crate::zscore::Histogram;
 
@@ -45,6 +45,14 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     if h.bins() == 0 {
         return Err(format!("{}: no bins", h.name));
     }
+    // a bin that no axis can show counts as empty
+    let mut h = h.clone();
+    for v in h.contents.iter_mut().chain(&mut h.sumw2) {
+        if !drawable(*v) {
+            *v = 0.0;
+        }
+    }
+    let h = &h;
     // the model: a normal density with the histogram's mean and spread, scaled to its area (events x bin width)
     let (centre, spread) = (h.mean(), h.std_dev());
     let height = h.integral() * h.width(1) / (spread * (2.0 * PI).sqrt());
@@ -70,7 +78,8 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     // THistPainter: equal limits become 0..1
     let ymax = if 0.0 >= largest { 1.0 } else { largest * 1.25 };
     let (xmin, xmax) = (h.low_edge(first), h.low_edge(last) + h.width(last));
-    if xmin > xmax {
+    let widths = [xmax - xmin, h.xaxis.max - h.xaxis.min];
+    if xmin >= xmax || !h.edges.iter().chain(&widths).all(|v| v.is_finite()) {
         return Err(format!("{}: the bin edges do not rise", h.name));
     }
     let margin = f32v(0.1);
@@ -256,4 +265,68 @@ fn draw_pulls(p: &mut Painter, half_width: f64, pulls: &[Point]) {
     // RedrawAxis: ticks again, no labels
     axes(p, 0.0);
     p.canvas.end_clip();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zscore::Axis;
+
+    fn histogram(contents: [f64; 5]) -> Histogram {
+        let axis = Axis {
+            ndivisions: 510,
+            label_font: 42,
+            label_offset: 0.005,
+            label_size: 0.035,
+            tick_length: 0.03,
+            title_offset: 1.0,
+            title_size: 0.035,
+            title_font: 42,
+            bins: 3,
+            min: -1.5,
+            max: 1.5,
+        };
+        Histogram {
+            name: "h".into(),
+            title: String::new(),
+            xaxis: axis,
+            yaxis: axis,
+            edges: vec![],
+            entries: 5.0,
+            tsumw: 0.0,
+            tsumw2: 0.0,
+            tsumwx: 0.0,
+            tsumwx2: 0.0,
+            contents: contents.into(),
+            sumw2: vec![],
+        }
+    }
+
+    fn svg(h: &Histogram) -> String {
+        draw(&Ku::new(), h).unwrap()[0].pages[0].svg()
+    }
+
+    #[test]
+    fn a_bin_that_holds_no_number_is_empty() {
+        let want = svg(&histogram([0.0, 1.0, 3.0, 0.0, 0.0]));
+        assert!(!want.contains("NaN"));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+            assert_eq!(svg(&histogram([0.0, 1.0, 3.0, bad, 0.0])), want, "{bad}");
+        }
+    }
+
+    #[test]
+    fn edges_that_do_not_rise_are_an_error() {
+        let edges = |edges: [f64; 4]| Histogram {
+            edges: edges.into(),
+            ..histogram([0.0, 1.0, 0.0, 0.0, 0.0])
+        };
+        // edges far below the range of the axis: the first bin shown would start right of the last one
+        let mut apart = edges([0.0, 1.0, 2.0, 3.0]);
+        (apart.xaxis.min, apart.xaxis.max) = (100.0, 103.0);
+        for h in [edges([0.0; 4]), edges([-1.0, f64::NAN, 0.5, 1.0]), apart] {
+            let error = draw(&Ku::new(), &h).err();
+            assert_eq!(error.unwrap(), "h: the bin edges do not rise");
+        }
+    }
 }

@@ -21,6 +21,11 @@ pub(super) fn f32v(v: f64) -> f64 {
     v as f32 as f64
 }
 
+/// Whether an axis can show a value: a number small enough to compute a range from.
+pub(super) fn drawable(v: f64) -> bool {
+    v.abs() < 1e307
+}
+
 /// How the names of bins are written under their axis: the angle in degrees and the alignment.
 pub(super) type Turn = (f64, u8);
 pub(super) const UPRIGHT: Turn = (0.0, 23);

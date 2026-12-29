@@ -107,6 +107,13 @@ impl Table {
         }
         Ok(table)
     }
+
+    /// Add another table, whose entries win.
+    fn extend(&mut self, other: Table) {
+        self.labels.extend(other.labels);
+        self.colors.extend(other.colors);
+        self.fallback = other.fallback.or(self.fallback.take());
+    }
 }
 
 /// The KU style (with opt-in [`Preset::Generic`] theme-aware rendering isolation).
@@ -422,10 +429,7 @@ impl Style for Ku {
     }
 
     fn add_processes(&mut self, path: &Path) -> Result<(), String> {
-        let mine = read(path, Table::parse)?;
-        self.user.labels.extend(mine.labels);
-        self.user.colors.extend(mine.colors);
-        self.user.fallback = mine.fallback.or(self.user.fallback.take());
+        self.user.extend(read(path, Table::parse)?);
         Ok(())
     }
 
@@ -691,5 +695,38 @@ mod tests {
             v.len() == 4 && near(v[0], p.0) && near(v[1], p.1) && near(v[2], q.0) && near(v[3], q.1)
         });
         assert!(found, "{}", c.svg());
+    }
+
+    #[test]
+    fn later_process_files_win() {
+        let mut ku = Ku::new();
+        let mut add = |text: &str| ku.user.extend(Table::parse(text).unwrap());
+        add("fallback = [\"#010101\"]\n[process.a]\nlabel = \"A\"\ncolor = \"#ff0000\"\n[process.b]\nlabel = \"B\"");
+        add("fallback = [\"#020202\", \"#030303\"]\n[process.a]\nlabel = \"A2\"");
+        add("[process.c]\nlabel = \"C\"");
+        assert_eq!(
+            ["a", "b", "c", "d"].map(|p| ku.label(p)),
+            ["A2", "B", "C", "d"]
+        );
+        // a process keeps the first fallback colour it was given; they start again when they run out
+        let shades = ["x", "y", "x", "z", "a"].map(|p| ku.color(p));
+        let hex = |s: &str| Color::hex(s).unwrap();
+        let want = ["#020202", "#030303", "#020202", "#020202", "#ff0000"].map(hex);
+        assert_eq!(shades, want);
+        let bad = Table::parse("[process.a]\ncolor = \"red\"").err();
+        assert_eq!(bad.unwrap(), "process a: color 'red' is not #rrggbb");
+    }
+
+    #[test]
+    fn stamps() {
+        let mut ku = Ku::new();
+        assert_eq!(ku.stamp("Preliminary", "classic"), "classic");
+        ku.set_experiment(Some(Experiment::Atlas));
+        assert_eq!(
+            ku.stamp("Preliminary", "classic"),
+            Experiment::Atlas.format_stamp("Preliminary")
+        );
+        ku.set_exp_label(Some("mine".into()));
+        assert_eq!(ku.stamp("Preliminary", "classic"), "mine");
     }
 }
