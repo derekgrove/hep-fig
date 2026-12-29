@@ -119,16 +119,23 @@ fn parts(step: f64, n: i32) -> i64 {
         .unwrap_or(1)
 }
 
+/// `s` without the zeros at the end of its decimals.
+fn drop_zeros(s: &str) -> &str {
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        s
+    }
+}
+
 /// A number as an axis label: `decimals` places, trailing zeros dropped, a real minus sign.
 fn label_text(v: f64, decimals: usize) -> String {
-    let mut s = format!("{v:.decimals$}");
-    if s.contains('.') {
-        s = s.trim_end_matches('0').trim_end_matches('.').to_string();
-    }
+    let s = format!("{v:.decimals$}");
+    let s = drop_zeros(&s);
     match s.strip_prefix('-') {
         Some("0") => "0".into(),
         Some(rest) => format!("#minus{rest}"),
-        None => s,
+        None => s.into(),
     }
 }
 
@@ -153,14 +160,12 @@ pub fn linear(wmin: f64, wmax: f64, ndiv: i32) -> Divisions {
     let at = |v: f64| (v - wmin) / span;
 
     // ticks: walk the finest spacing over the whole axis, ranking each by what it divides
-    let (sub2, sub3) = (
-        parts(step, n2),
-        if n2 > 1 {
-            parts(step / parts(step, n2) as f64, n3)
-        } else {
-            1
-        },
-    );
+    let sub2 = parts(step, n2);
+    let sub3 = if n2 > 1 {
+        parts(step / sub2 as f64, n3)
+    } else {
+        1
+    };
     let per_major = sub2 * sub3;
     let fine = step / per_major as f64;
     let j0 = ((wmin - first) / fine - INSIDE).ceil() as i64;
@@ -227,14 +232,16 @@ pub fn label_ticks(nbins: usize) -> Vec<Tick> {
         .collect()
 }
 
+/// A power of ten as markup, with a real minus sign.
+pub(super) fn ten_to(exp: i32) -> String {
+    let sign = if exp < 0 { "#minus" } else { "" };
+    format!("10^{{{sign}{}}}", exp.unsigned_abs())
+}
+
 /// Format a non-zero linear axis exponent (from [`Divisions::exponent`]) as TLatex markup
 /// (`#times10^{3}`, `#times10^{#minus3}`).
 pub fn exponent_text(exp: i32) -> String {
-    if exp < 0 {
-        format!("#times10^{{#minus{}}}", -exp)
-    } else {
-        format!("#times10^{{{exp}}}")
-    }
+    format!("#times{}", ten_to(exp))
 }
 
 /// A power of ten as a label: "1", "10", then "10^{n}".
@@ -242,8 +249,7 @@ fn decade_text(d: i32) -> String {
     match d {
         0 => "1".into(),
         1 => "10".into(),
-        _ if d < 0 => format!("10^{{#minus{}}}", -d),
-        _ => format!("10^{{{d}}}"),
+        _ => ten_to(d),
     }
 }
 
@@ -256,7 +262,11 @@ pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
     let (l0, l1) = (wmin.log10(), wmax.log10());
     let at = |v: f64| (v.log10() - l0) / (l1 - l0);
     let tol = 1e-4 / length.max(1e-3);
-    let inside = |a: f64| (-tol..=1.0 + tol).contains(&a);
+    // where a value is drawn, if it is on the axis
+    let place = |v: f64| {
+        let a = at(v);
+        (-tol..=1.0 + tol).contains(&a).then(|| a.clamp(0.0, 1.0))
+    };
     let n1 = n1.max(1);
     let dense = l1 - l0 <= 2.0 * n1 as f64;
 
@@ -265,18 +275,13 @@ pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
     let mut decades = Vec::new();
     for d in d0..=d1 {
         let p = 10f64.powi(d);
-        for m in 1..=9 {
-            if m > 1 && !dense && m != 5 {
-                continue;
-            }
-            let a = at(m as f64 * p);
-            if inside(a) {
-                ticks.push(Tick {
-                    at: a.clamp(0.0, 1.0),
-                    rank: if m == 1 { 0 } else { 1 },
-                });
+        for m in (1..=9).filter(|&m| dense || m == 1 || m == 5) {
+            if let Some(at) = place(m as f64 * p) {
+                let rank = if m == 1 { 0 } else { 1 };
+                ticks.push(Tick { at, rank });
                 if m == 1 {
-                    decades.push((d, a.clamp(0.0, 1.0)));
+                    let text = decade_text(d);
+                    decades.push(Label { at, text });
                 }
             }
         }
@@ -285,50 +290,34 @@ pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
     let every = (decades.len() as i32 / n1).max(1) as usize;
     let last = decades.len().saturating_sub(1);
     let mut labels: Vec<Label> = decades
-        .iter()
+        .into_iter()
         .enumerate()
         .filter(|(i, _)| i % every == 0 || *i == last)
-        .map(|(_, &(d, a))| Label {
-            at: a,
-            text: decade_text(d),
-        })
+        .map(|(_, label)| label)
         .collect();
     // Narrow log spans (< 2 whole decades inside [wmin, wmax], e.g. [2, 8] or [1.5, 25]):
     // also label the 2x and 5x multiples so the axis is never unlabelled.
     if labels.len() < 2 {
-        let mut sub_labels: Vec<(f64, Label)> = labels.into_iter().map(|l| (l.at, l)).collect();
         for d in d0..=d1 {
             let p = 10f64.powi(d);
             for m in [2, 5] {
                 let v = m as f64 * p;
-                let a = at(v);
-                if inside(a) {
-                    let ac = a.clamp(0.0, 1.0);
-                    let txt = if (-3..=4).contains(&d) {
+                if let Some(at) = place(v) {
+                    let text = if (-3..=4).contains(&d) {
                         label_text(v, (-d).max(0) as usize)
                     } else {
-                        format!(
-                            "{m}#times10^{{{}}}",
-                            if d < 0 {
-                                format!("#minus{}", -d)
-                            } else {
-                                d.to_string()
-                            }
-                        )
+                        format!("{m}{}", exponent_text(d))
                     };
-                    sub_labels.push((ac, Label { at: ac, text: txt }));
+                    labels.push(Label { at, text });
                 }
             }
         }
-        sub_labels.sort_by(|a, b| a.0.total_cmp(&b.0));
-        labels = sub_labels.into_iter().map(|(_, l)| l).collect();
+        labels.sort_by(|a, b| a.at.total_cmp(&b.at));
     }
     Divisions {
         ticks,
         labels,
-        exponent: 0,
-        low: 0.0,
-        high: 0.0,
+        ..Divisions::default()
     }
 }
 
@@ -421,18 +410,63 @@ pub struct VerticalAxis<'a> {
     pub grid_to: Option<f64>,
 }
 
-/// The length of a tick of `rank` when a major one is `major` long.
-fn tick_length(major: f64, rank: u8) -> f64 {
-    major * 0.5f64.powi(rank as i32)
+/// The ends of a tick relative to the axis line, for one that reaches `length` into the frame when it points inward
+/// (negative: to the left or up).
+fn tick_span(dir: TickDir, length: f64) -> (f64, f64) {
+    match dir {
+        TickDir::In => (0.0, length),
+        TickDir::Out => (0.0, -length),
+        TickDir::Both => (-0.5 * length, 0.5 * length),
+    }
 }
 
-/// Signed endpoints `(d0, d1)` of a tick of length `len` relative to the axis spine, given unit
-/// `inward` direction (`+1.0` or `-1.0`) and [`TickDir`].
-fn tick_span(dir: TickDir, inward: f64, len: f64) -> (f64, f64) {
-    match dir {
-        TickDir::In => (0.0, inward * len),
-        TickDir::Out => (0.0, -inward * len),
-        TickDir::Both => (-0.5 * inward * len, 0.5 * inward * len),
+/// How far the ticks stick out of the axis line on the side of its labels (1: right or below, -1: left or above).
+fn clearance(dir: TickDir, length: f64, side: f64) -> f64 {
+    let (a, b) = tick_span(dir, length);
+    (side * a).max(side * b).max(0.0)
+}
+
+/// The size of a text, wherever it is drawn.
+fn measure(text: &str, size: f64, font: u16, align: u8, pad: &Pad) -> FormSize {
+    Latex::new(text, 0.0, 0.0, size, font, align).size(pad)
+}
+
+/// An axis of either direction, for its line, ticks and grid lines.
+struct Spine<'a> {
+    divisions: &'a Divisions,
+    /// Its x if it is vertical, its y if it is horizontal.
+    position: f64,
+    /// The length of a major tick, as [`tick_span`] takes it.
+    tick: f64,
+    grid_to: Option<f64>,
+}
+
+impl Spine<'_> {
+    /// Draw the axis from one end to the other. `point` gives the canvas point at a tick's place along the axis and
+    /// at an x (or y) across it.
+    fn draw(
+        &self,
+        c: &mut Canvas,
+        (line, grid): (&Stroke, &Stroke),
+        opts: &AxisOptions,
+        ends: [(f64, f64); 2],
+        point: impl Fn(f64, f64) -> (f64, f64),
+    ) {
+        let line = &Stroke {
+            color: opts.color.unwrap_or(line.color),
+            ..line.clone()
+        };
+        let mut draw = |a: (f64, f64), b: (f64, f64), pen| c.line(a.0, a.1, b.0, b.1, pen);
+        draw(ends[0], ends[1], line);
+        for t in &self.divisions.ticks {
+            let (a, b) = tick_span(opts.tick_dir, self.tick * 0.5f64.powi(t.rank as i32));
+            let (a, b) = (self.position + a, self.position + b);
+            draw(point(t.at, a), point(t.at, b), line);
+            // grid lines run from the far side to the axis
+            if let (0, Some(to)) = (t.rank, self.grid_to) {
+                draw(point(t.at, to), point(t.at, self.position), grid);
+            }
+        }
     }
 }
 
@@ -451,13 +485,34 @@ impl VerticalAxis<'_> {
         grid: &Stroke,
         tick_dir: TickDir,
     ) {
-        self.draw_with_options(
-            c,
-            pad,
-            line,
-            grid,
-            AxisOptions::default().tick_dir(tick_dir),
-        );
+        self.draw_with_options(c, pad, line, grid, AxisOptions::new().tick_dir(tick_dir));
+    }
+
+    /// The side the labels are on (-1 left, 1 right) and their alignment.
+    fn label_side(&self) -> (f64, u8) {
+        match self.side {
+            Side::Left => (-1.0, 32),
+            Side::Right => (1.0, 12),
+        }
+    }
+
+    /// The length of a major tick, as [`tick_span`] takes it: a fraction of the axis, measured across the canvas so
+    /// both axes' ticks match.
+    fn tick(&self) -> f64 {
+        let (w, h) = self.canvas;
+        let major = self.tick_size * (self.bottom - self.top) / h * w;
+        -self.label_side().0 * major
+    }
+
+    /// The room between the axis line and the labels.
+    fn label_gap(&self, opts: &AxisOptions) -> f64 {
+        let w = self.canvas.0;
+        let clear = clearance(opts.tick_dir, self.tick(), self.label_side().0);
+        let mut gap = self.label_offset * w + clear;
+        if self.log {
+            gap += 0.15 * self.label_size * w;
+        }
+        gap
     }
 
     /// Draw the axis line, ticks, optional grid lines, and tick labels with [`AxisOptions`]
@@ -470,73 +525,37 @@ impl VerticalAxis<'_> {
         grid: &Stroke,
         opts: AxisOptions,
     ) {
-        let (w, h) = self.canvas;
         let len = self.bottom - self.top;
-        // the tick length is a fraction of the axis, measured across the canvas so both axes' ticks match
-        let major = self.tick_size * len / h * w;
-        let inward = if self.side == Side::Left { 1.0 } else { -1.0 };
         let y_of = |at: f64| self.bottom - at * len;
-        let colored_line;
-        let axis_line = if let Some(col) = opts.color {
-            colored_line = Stroke {
-                color: col,
-                width: line.width,
-                dash: line.dash.clone(),
-            };
-            &colored_line
-        } else {
-            line
+        let spine = Spine {
+            divisions: self.divisions,
+            position: self.x,
+            tick: self.tick(),
+            grid_to: self.grid_to,
         };
-        c.line(self.x, self.bottom, self.x, self.top, axis_line);
-        // grid lines run from the far side to the axis
-        for t in &self.divisions.ticks {
-            let y = y_of(t.at);
-            let (dx0, dx1) = tick_span(opts.tick_dir, inward, tick_length(major, t.rank));
-            c.line(self.x + dx0, y, self.x + dx1, y, axis_line);
-            if let (0, Some(to)) = (t.rank, self.grid_to) {
-                c.line(to, y, self.x, y, grid);
-            }
-        }
+        let ends = [(self.x, self.bottom), (self.x, self.top)];
+        spine.draw(c, (line, grid), &opts, ends, |at, x| (x, y_of(at)));
         if self.label_size <= 0.0 {
             return;
         }
-        let (m0, m1) = tick_span(opts.tick_dir, inward, major);
-        let tick_clearance = match self.side {
-            Side::Left => (-m0.min(m1)).max(0.0),
-            Side::Right => m0.max(m1).max(0.0),
-        };
-        let mut gap = self.label_offset * w + tick_clearance;
-        if self.log {
-            gap += 0.15 * self.label_size * w;
-        }
-        let (x, align) = match self.side {
-            Side::Left => (self.x - gap, 32),
-            Side::Right => (self.x + gap, 12),
-        };
+        let (side, align) = self.label_side();
+        let x = self.x + side * self.label_gap(&opts);
         for l in &self.divisions.labels {
             let mut y = y_of(l.at);
             // Keep bottom-left y-tick labels from hanging below the x-axis line and colliding
             // with the leftmost x-tick label at the frame corner.
             if self.side == Side::Left {
-                let sz = Latex::new(&l.text, 0.0, 0.0, self.label_size, self.font, align).size(pad);
+                let sz = measure(&l.text, self.label_size, self.font, align, pad);
                 let ink_bottom = y + 0.5 * (sz.over + sz.under) + 1.0;
                 let limit = self.bottom + 2.0;
                 if ink_bottom > limit {
                     y -= (ink_bottom - limit).min(0.5 * sz.over);
                 }
             }
-            let mut ltx = Latex::new(
-                &l.text,
-                pixel(x),
-                pixel(y),
-                self.label_size,
-                self.font,
-                align,
-            );
-            if let Some(col) = opts.color {
-                ltx = ltx.color(col);
-            }
-            ltx.draw(c, pad);
+            let (x, y) = (pixel(x), pixel(y));
+            Latex::new(&l.text, x, y, self.label_size, self.font, align)
+                .color(opts.color.unwrap_or(Color::BLACK))
+                .draw(c, pad);
         }
     }
 
@@ -555,52 +574,26 @@ impl VerticalAxis<'_> {
         if title.is_empty() || title_size <= 0.0 {
             return;
         }
-        let (w, h) = self.canvas;
-        let len = self.bottom - self.top;
-        let major = self.tick_size * len / h * w;
-        let inward = if self.side == Side::Left { 1.0 } else { -1.0 };
-        let (m0, m1) = tick_span(opts.tick_dir, inward, major);
-        let tick_clearance = match self.side {
-            Side::Left => (-m0.min(m1)).max(0.0),
-            Side::Right => m0.max(m1).max(0.0),
-        };
-        let mut gap = self.label_offset * w + tick_clearance;
-        if self.log {
-            gap += 0.15 * self.label_size * w;
+        let (side, align) = self.label_side();
+        let mut widest = 0.0f64;
+        if self.label_size > 0.0 {
+            for l in &self.divisions.labels {
+                widest = widest.max(measure(&l.text, self.label_size, self.font, align, pad).width);
+            }
         }
-        let align = if self.side == Side::Left { 32 } else { 12 };
-        let max_label_w = if self.label_size > 0.0 {
-            self.divisions
-                .labels
-                .iter()
-                .map(|l| {
-                    Latex::new(&l.text, 0.0, 0.0, self.label_size, self.font, align)
-                        .size(pad)
-                        .width
-                })
-                .fold(0.0f64, f64::max)
+        let height = measure(title, title_size, self.font, 22, pad).height();
+        let nearest = self.label_gap(&opts) + widest + 0.5 * height + 8.0;
+        let wanted = if title_offset > 0.0 {
+            1.6 * title_size * title_offset * self.canvas.0
         } else {
             0.0
         };
-        let title_sz = Latex::new(title, 0.0, 0.0, title_size, self.font, 22).size(pad);
-        let min_dx = gap + max_label_w + 0.5 * title_sz.height() + 8.0;
-        let req_dx = if title_offset > 0.0 {
-            1.6 * title_size * title_offset * w
-        } else {
-            0.0
-        };
-        let dx = req_dx.max(min_dx);
-        let tx = match self.side {
-            Side::Left => self.x - dx,
-            Side::Right => self.x + dx,
-        };
-        let ty = 0.5 * (self.top + self.bottom);
-        let mut ltx =
-            Latex::new(title, pixel(tx), pixel(ty), title_size, self.font, 22).angle(90.0);
-        if let Some(col) = opts.color {
-            ltx = ltx.color(col);
-        }
-        ltx.draw(c, pad);
+        let x = pixel(self.x + side * wanted.max(nearest));
+        let y = pixel(0.5 * (self.top + self.bottom));
+        Latex::new(title, x, y, title_size, self.font, 22)
+            .angle(90.0)
+            .color(opts.color.unwrap_or(Color::BLACK))
+            .draw(c, pad);
     }
 
     /// Convenience wrapper around [`VerticalAxis::draw_title_with_options`] with an optional color.
@@ -663,25 +656,13 @@ impl HorizontalAxis<'_> {
         grid: &Stroke,
         tick_dir: TickDir,
     ) {
-        self.draw_with_options(
-            c,
-            pad,
-            line,
-            grid,
-            AxisOptions::default().tick_dir(tick_dir),
-        );
+        self.draw_with_options(c, pad, line, grid, AxisOptions::new().tick_dir(tick_dir));
     }
 
     /// Draw a secondary top horizontal axis with tick labels placed cleanly above `self.y`
     /// (enables labels even when `self.labels == false`).
     pub fn draw_top_labels(&self, c: &mut Canvas, pad: &Pad, line: &Stroke, grid: &Stroke) {
-        self.draw_top_labels_with_options(
-            c,
-            pad,
-            line,
-            grid,
-            AxisOptions::default().label_side(AxisLabelSide::Top),
-        );
+        self.draw_top_labels_with_options(c, pad, line, grid, AxisOptions::default());
     }
 
     /// Draw a secondary top horizontal axis with custom [`AxisOptions`] (forcing top labels on).
@@ -693,14 +674,8 @@ impl HorizontalAxis<'_> {
         grid: &Stroke,
         opts: AxisOptions,
     ) {
-        self.draw_inner(
-            c,
-            pad,
-            line,
-            grid,
-            opts.label_side(AxisLabelSide::Top),
-            true,
-        );
+        let opts = opts.label_side(AxisLabelSide::Top);
+        self.draw_inner(c, pad, line, grid, opts, true);
     }
 
     /// Draw the axis line, ticks, optional grid lines, and tick labels with [`AxisOptions`]
@@ -727,71 +702,39 @@ impl HorizontalAxis<'_> {
     ) {
         let len = self.right - self.left;
         let major = self.tick_size * len / self.pad_w * self.pad_h;
-        let dir = if self.down { 1.0 } else { -1.0 };
+        let tick = if self.down { major } else { -major };
         let x_of = |at: f64| self.left + at * len;
-        let colored_line;
-        let axis_line = if let Some(col) = opts.color {
-            colored_line = Stroke {
-                color: col,
-                width: line.width,
-                dash: line.dash.clone(),
-            };
-            &colored_line
-        } else {
-            line
+        let spine = Spine {
+            divisions: self.divisions,
+            position: self.y,
+            tick,
+            grid_to: self.grid_to,
         };
-        c.line(self.left, self.y, self.right, self.y, axis_line);
-        for t in &self.divisions.ticks {
-            let x = x_of(t.at);
-            let (dy0, dy1) = tick_span(opts.tick_dir, dir, tick_length(major, t.rank));
-            c.line(x, self.y + dy0, x, self.y + dy1, axis_line);
-            if let (0, Some(to)) = (t.rank, self.grid_to) {
-                c.line(x, to, x, self.y, grid);
-            }
-        }
+        let ends = [(self.left, self.y), (self.right, self.y)];
+        spine.draw(c, (line, grid), &opts, ends, |at, y| (x_of(at), y));
         if !draw_labels || self.label_size <= 0.0 {
             return;
         }
-        let (m0, m1) = tick_span(opts.tick_dir, dir, major);
+        let labels = &self.divisions.labels;
         let baseline = match opts.label_side {
             AxisLabelSide::Bottom => {
-                let tick_clearance = m0.max(m1).max(0.0);
-                let has_sup = self.divisions.labels.iter().any(|l| l.text.contains('^'));
+                let has_sup = labels.iter().any(|l| l.text.contains('^'));
                 let sup_extra = if has_sup { 0.18 * self.label_size } else { 0.0 };
-                pixel(
-                    self.y
-                        + tick_clearance
-                        + (self.label_offset + sup_extra + 0.8 * self.label_size) * self.pad_h,
-                )
+                let room = (self.label_offset + sup_extra + 0.8 * self.label_size) * self.pad_h;
+                self.y + clearance(opts.tick_dir, tick, 1.0) + room
             }
             AxisLabelSide::Top => {
-                let tick_clearance = (-m0.min(m1)).max(0.0);
-                let max_under = self
-                    .divisions
-                    .labels
-                    .iter()
-                    .map(|l| {
-                        Latex::new(&l.text, 0.0, 0.0, self.label_size, self.font, 21)
-                            .size(pad)
-                            .under
-                    })
-                    .fold(0.0f64, f64::max);
-                pixel(self.y - tick_clearance - self.label_offset * self.pad_h - max_under - 2.0)
+                let under = |l: &Label| measure(&l.text, self.label_size, self.font, 21, pad).under;
+                let deepest = labels.iter().map(under).fold(0.0f64, f64::max);
+                let clear = clearance(opts.tick_dir, tick, -1.0);
+                self.y - clear - self.label_offset * self.pad_h - deepest - 2.0
             }
         };
-        for l in &self.divisions.labels {
-            let mut ltx = Latex::new(
-                &l.text,
-                pixel(x_of(l.at)),
-                baseline,
-                self.label_size,
-                self.font,
-                21,
-            );
-            if let Some(col) = opts.color {
-                ltx = ltx.color(col);
-            }
-            ltx.draw(c, pad);
+        for l in labels {
+            let (x, y) = (pixel(x_of(l.at)), pixel(baseline));
+            Latex::new(&l.text, x, y, self.label_size, self.font, 21)
+                .color(opts.color.unwrap_or(Color::BLACK))
+                .draw(c, pad);
         }
     }
 }
@@ -808,17 +751,7 @@ fn normalize_angle(deg: f64) -> f64 {
 /// Exact vertical `(min_sy, max_sy)` ink extent relative to anchor `ay` for a [`Latex`] formula of
 /// `sz` drawn with `align` and counter-clockwise rotation `angle_deg`.
 fn rotated_y_bounds(sz: FormSize, align: u8, angle_deg: f64) -> (f64, f64) {
-    let dx = match align / 10 {
-        2 => -(0.5 * sz.width).floor(),
-        3 => -sz.width,
-        _ => 0.0,
-    };
-    let dy = match align % 10 {
-        0 => -sz.under,
-        2 => 0.5 * (sz.over - sz.under) + 1.0,
-        3 => sz.over,
-        _ => 0.0,
-    };
+    let (dx, dy) = sz.offset(align);
     let rad = angle_deg.to_radians();
     let (s, c) = (rad.sin(), rad.cos());
     let xs = [dx, dx + sz.width];
@@ -963,8 +896,7 @@ impl CategoricalAxis {
         if self.tick_len <= 0.0 {
             return 0.0;
         }
-        let (dy0, dy1) = tick_span(self.tick_dir, -1.0, self.tick_len);
-        dy0.max(dy1).max(0.0)
+        clearance(self.tick_dir, -self.tick_len, 1.0)
     }
 
     /// Resolved label text size after applying [`Self::auto_shrink`] for dense bin counts.
@@ -983,46 +915,29 @@ impl CategoricalAxis {
         let bin_w = span / n as f64;
         let (ang, align) = self.label_align();
         let floor = (self.label_size * 0.42).max(0.012);
-        let mut size = self.label_size;
-
-        if ang.abs() < 15.0 {
-            let max_w = self
-                .labels
-                .iter()
-                .filter(|s| !s.is_empty())
-                .map(|s| {
-                    Latex::new(s, 0.0, 0.0, size, self.font, align)
-                        .size(&pad)
-                        .width
-                })
-                .fold(0.0f64, f64::max);
-            let avail = 0.90 * bin_w;
-            if max_w > avail && max_w > 0.0 {
-                size = (size * (avail / max_w)).max(floor);
-            }
+        let size = self.label_size;
+        let largest = |of: fn(&FormSize) -> f64| {
+            let labels = self.labels.iter().filter(|s| !s.is_empty());
+            labels
+                .map(|s| of(&measure(s, size, self.font, align, &pad)))
+                .fold(0.0f64, f64::max)
+        };
+        let flat = ang.abs() < 15.0;
+        let (taken, room) = if flat {
+            (largest(|s| s.width), 0.90 * bin_w)
         } else {
             let sin_a = ang.to_radians().sin().abs().max(0.25);
-            let pitch = bin_w * sin_a;
-            let max_h = self
-                .labels
-                .iter()
-                .filter(|s| !s.is_empty())
-                .map(|s| {
-                    Latex::new(s, 0.0, 0.0, size, self.font, align)
-                        .size(&pad)
-                        .height()
-                })
-                .fold(0.0f64, f64::max);
-            let avail_h = 0.84 * pitch;
-            if max_h > avail_h && max_h > 0.0 {
-                size = (size * (avail_h / max_h)).max(floor);
-            } else if n >= 30 {
-                // Gentle density taper for 30–50+ bins even on wide canvases
-                let factor = (30.0 / n as f64).powf(0.35).clamp(0.62, 1.0);
-                size = (size * factor).max(floor);
-            }
+            (largest(FormSize::height), 0.84 * (bin_w * sin_a))
+        };
+        if taken > room && taken > 0.0 {
+            (size * (room / taken)).max(floor)
+        } else if !flat && n >= 30 {
+            // Gentle density taper for 30–50+ bins even on wide canvases
+            let factor = (30.0 / n as f64).powf(0.35).clamp(0.62, 1.0);
+            (size * factor).max(floor)
+        } else {
+            size
         }
-        size
     }
 
     fn vertical_metrics(&self, pad: Pad) -> (f64, f64, f64) {
@@ -1033,11 +948,8 @@ impl CategoricalAxis {
         let (ang, align) = self.label_align();
         let mut shared_min_sy = f64::INFINITY;
         let mut max_sy = f64::NEG_INFINITY;
-        for lbl in &self.labels {
-            if lbl.is_empty() {
-                continue;
-            }
-            let sz = Latex::new(lbl, 0.0, 0.0, size, self.font, align).size(&pad);
+        for lbl in self.labels.iter().filter(|s| !s.is_empty()) {
+            let sz = measure(lbl, size, self.font, align, &pad);
             let (lo, hi) = rotated_y_bounds(sz, align, ang);
             shared_min_sy = shared_min_sy.min(lo);
             max_sy = max_sy.max(hi);
@@ -1062,28 +974,25 @@ impl CategoricalAxis {
     /// Draw the baseline axis line, bin-edge and/or bin-center ticks, and rotated TLatex labels.
     pub fn draw(&self, c: &mut Canvas, pad: Pad) {
         let n = self.labels.len();
+        let bin_w = (self.x1 - self.x0) / n as f64;
         if self.line_width > 0.0 {
             let pen = Stroke::solid(self.color, self.line_width * c.line_unit());
             c.line(self.x0, self.y, self.x1, self.y, &pen);
+            // `count` ticks a bin apart, the first one `shift` bins from the left end
+            let mut ticks = |count: usize, shift: f64, length: f64| {
+                let (y0, y1) = tick_span(self.tick_dir, -length);
+                for k in 0..count {
+                    let x = self.x0 + (k as f64 + shift) * bin_w;
+                    c.line(x, self.y + y0, x, self.y + y1, &pen);
+                }
+            };
             if n > 0 && self.tick_len > 0.0 {
-                let bin_w = (self.x1 - self.x0) / n as f64;
-                let (dy0, dy1) = tick_span(self.tick_dir, -1.0, self.tick_len);
-                if self.show_bin_edges {
-                    for k in 0..=n {
-                        let x = self.x0 + k as f64 * bin_w;
-                        c.line(x, self.y + dy0, x, self.y + dy1, &pen);
-                    }
-                    if self.show_bin_centers {
-                        let (cy0, cy1) = tick_span(self.tick_dir, -1.0, 0.55 * self.tick_len);
-                        for k in 0..n {
-                            let x = self.x0 + (k as f64 + 0.5) * bin_w;
-                            c.line(x, self.y + cy0, x, self.y + cy1, &pen);
-                        }
-                    }
+                if !self.show_bin_edges {
+                    ticks(n, 0.5, self.tick_len);
                 } else {
-                    for k in 0..n {
-                        let x = self.x0 + (k as f64 + 0.5) * bin_w;
-                        c.line(x, self.y + dy0, x, self.y + dy1, &pen);
+                    ticks(n + 1, 0.0, self.tick_len);
+                    if self.show_bin_centers {
+                        ticks(n, 0.5, 0.55 * self.tick_len);
                     }
                 }
             }
@@ -1096,7 +1005,6 @@ impl CategoricalAxis {
             return;
         }
         let (ang, align) = self.label_align();
-        let bin_w = (self.x1 - self.x0) / n as f64;
         let y_top = self.y + self.outward_tick_clearance() + self.label_gap;
         let anchor_y = pixel(y_top - shared_min_sy);
         for (k, lbl) in self.labels.iter().enumerate() {
@@ -1104,11 +1012,10 @@ impl CategoricalAxis {
                 continue;
             }
             let cx = pixel(self.x0 + (k as f64 + 0.5) * bin_w);
-            let mut ltx = Latex::new(lbl, cx, anchor_y, size, self.font, align).color(self.color);
-            if ang.abs() > 1e-6 {
-                ltx = ltx.angle(ang);
-            }
-            ltx.draw(c, &pad);
+            Latex::new(lbl, cx, anchor_y, size, self.font, align)
+                .angle(ang)
+                .color(self.color)
+                .draw(c, &pad);
         }
     }
 }
@@ -1142,29 +1049,17 @@ struct TierGeometry {
 impl TierGeometry {
     fn for_tier(tier: &BracketTierSpec, font_size: f64, font: u16, pad: Pad) -> Self {
         let em = (font_size * pad.height).max(8.0);
-        let hook_h = (0.28 * em).clamp(4.0, 9.0);
-        let text_gap = (0.18 * em).clamp(3.0, 6.0);
-        let tier_gap = (0.30 * em).clamp(5.0, 10.0);
-        let mut text_h = (em * 1.08).max(12.0);
-        if !tier.caption.is_empty() {
-            let h = Latex::new(&tier.caption, 0.0, 0.0, font_size, font, 32)
-                .size(&pad)
-                .height();
-            text_h = text_h.max(h);
-        }
-        for (_, _, lbl) in &tier.brackets {
-            if !lbl.is_empty() {
-                let h = Latex::new(lbl, 0.0, 0.0, font_size, font, 22)
-                    .size(&pad)
-                    .height();
-                text_h = text_h.max(h);
-            }
-        }
+        let height = |text: &str, align| match text {
+            "" => 0.0,
+            _ => measure(text, font_size, font, align, &pad).height(),
+        };
+        let labels = tier.brackets.iter().map(|(_, _, label)| height(label, 22));
+        let least = (em * 1.08).max(12.0).max(height(&tier.caption, 32));
         Self {
-            hook_h,
-            text_gap,
-            text_h,
-            tier_gap,
+            hook_h: (0.28 * em).clamp(4.0, 9.0),
+            text_gap: (0.18 * em).clamp(3.0, 6.0),
+            text_h: labels.fold(least, f64::max),
+            tier_gap: (0.30 * em).clamp(5.0, 10.0),
         }
     }
 
@@ -1245,9 +1140,7 @@ pub fn draw_bracket_tiers_styled(
             if !label.is_empty() {
                 let span_w = (bx1 - bx0).max(8.0);
                 let mut draw_size = font_size;
-                let tw = Latex::new(label, 0.0, 0.0, draw_size, font, 22)
-                    .size(&pad)
-                    .width;
+                let tw = measure(label, font_size, font, 22, &pad).width;
                 if tw > span_w + 2.0 && tw > 0.0 {
                     draw_size = (draw_size * (span_w / tw)).max(font_size * 0.55).max(0.012);
                 }
@@ -1262,17 +1155,13 @@ pub fn draw_bracket_tiers_styled(
             let anchor_x = pixel((x0 - 10.0).max(4.0));
             let avail = (anchor_x - 4.0).max(16.0);
             let mut cap_size = font_size;
-            let tw = Latex::new(&tier.caption, 0.0, 0.0, cap_size, font, 32)
-                .size(&pad)
-                .width;
-            if tw > avail && tw > 0.0 {
-                cap_size = (cap_size * (avail / tw)).max(0.014);
+            let mut width = measure(&tier.caption, cap_size, font, 32, &pad).width;
+            if width > avail && width > 0.0 {
+                cap_size = (cap_size * (avail / width)).max(0.014);
+                width = measure(&tier.caption, cap_size, font, 32, &pad).width;
             }
-            let final_w = Latex::new(&tier.caption, 0.0, 0.0, cap_size, font, 32)
-                .size(&pad)
-                .width;
-            let draw_x = if anchor_x - final_w < 4.0 {
-                pixel(4.0 + final_w)
+            let draw_x = if anchor_x - width < 4.0 {
+                pixel(4.0 + width)
             } else {
                 anchor_x
             };
@@ -1324,39 +1213,19 @@ pub fn pixel(v: f64) -> f64 {
 pub fn format_g(v: f64, prec: usize) -> String {
     // no number has more digits than this, and trailing zeros are dropped
     let p = prec.clamp(1, 1100);
-    if v == 0.0 {
-        return if v.is_sign_negative() {
-            "-0".into()
-        } else {
-            "0".into()
-        };
-    }
-    if !v.is_finite() {
-        return if v.is_nan() {
-            "nan".into()
-        } else if v > 0.0 {
-            "inf".into()
-        } else {
-            "-inf".into()
-        };
+    if v == 0.0 || !v.is_finite() {
+        return v.to_string().to_lowercase();
     }
     // the exponent after rounding to p significant digits
     let e = format!("{:.*e}", p - 1, v);
     let (mantissa, exp) = e.split_once('e').unwrap_or((&e, "0"));
     let x: i32 = exp.parse().unwrap_or(0);
-    let strip = |s: String| -> String {
-        if s.contains('.') {
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
-        } else {
-            s
-        }
-    };
     if x < -4 || x >= p as i32 {
-        let m = strip(mantissa.to_string());
-        format!("{m}e{}{:02}", if x < 0 { '-' } else { '+' }, x.abs())
+        let sign = if x < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", drop_zeros(mantissa), x.abs())
     } else {
         let decimals = (p as i32 - 1 - x).max(0) as usize;
-        strip(format!("{v:.decimals$}"))
+        drop_zeros(&format!("{v:.decimals$}")).to_string()
     }
 }
 

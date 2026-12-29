@@ -52,6 +52,23 @@ impl FormSize {
     pub fn height(&self) -> f64 {
         self.over + self.under
     }
+
+    /// How far right and down of its anchor a formula's baseline starts, for an alignment.
+    pub(super) fn offset(&self, align: u8) -> (f64, f64) {
+        let dx = match align / 10 {
+            2 => -(0.5 * self.width).floor(),
+            3 => -self.width,
+            _ => 0.0,
+        };
+        let dy = match align % 10 {
+            0 => -self.under,
+            // centred on the box, a pixel low
+            2 => 0.5 * (self.over - self.under) + 1.0,
+            3 => self.over,
+            _ => 0.0,
+        };
+        (dx, dy)
+    }
 }
 
 /// A label: text, position (canvas pixels, y down), alignment (11..33: tens horizontal, units vertical), angle
@@ -135,12 +152,7 @@ impl<'a> Latex<'a> {
         if self.text.is_empty() || self.size <= 0.0 {
             return FormSize::default();
         }
-        let b = self.block(pad);
-        FormSize {
-            width: b.width,
-            over: b.over,
-            under: b.under,
-        }
+        self.block(pad).size()
     }
 
     /// Paint the formula: laid out around the anchor by the alignment, turned by the angle about it.
@@ -149,18 +161,7 @@ impl<'a> Latex<'a> {
             return;
         }
         let b = self.block(pad);
-        let dx = match self.align / 10 {
-            2 => -(0.5 * b.width).floor(),
-            3 => -b.width,
-            _ => 0.0,
-        };
-        let dy = match self.align % 10 {
-            0 => -b.under,
-            // centred on the box, a pixel low
-            2 => 0.5 * (b.over - b.under) + 1.0,
-            3 => b.over,
-            _ => 0.0,
-        };
+        let (dx, dy) = b.size().offset(self.align);
         let (ax, ay) = (self.x.round(), self.y.round());
         let rotated = self.angle.abs() > 1e-9;
         // Rotate the entire formula atomically in a single SVG group so nested accents,
@@ -652,6 +653,14 @@ struct Block {
 }
 
 impl Block {
+    fn size(&self) -> FormSize {
+        FormSize {
+            width: self.width,
+            over: self.over,
+            under: self.under,
+        }
+    }
+
     /// Put `other` with its origin at (dx, dy).
     fn put(&mut self, other: Block, dx: f64, dy: f64) {
         self.width = self.width.max(dx + other.width);
