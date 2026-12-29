@@ -14,27 +14,23 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::plots::{Experiment, Theme, TitleAlign};
-use crate::render::axis::{self, Side, VerticalAxis};
-use crate::render::latex::Pad;
+use crate::plots::Experiment;
+use crate::render::axis;
 use crate::render::legend::{Entry, Legend};
 use crate::render::pad::PadRect;
 use crate::render::{colors, marker};
-use crate::render::{Canvas, Color, Latex, Stroke};
+use crate::render::{Canvas, Color};
+use crate::styles::painter::{label, theme, Painter, BIN_LABEL, PAGE_WIDTH, TILTED};
 use crate::styles::Preset;
 
-use super::pix;
-
-/// The drawing area of a 1600x700 TCanvas, and points per pixel (ROOT's PDF is 20 cm wide).
+/// The drawing area of a 1600x700 TCanvas, and points per pixel.
 const W: f64 = 1596.0;
 const H: f64 = 672.0;
-const PT: f64 = 566.929_133_858_267_7 / W;
+const PT: f64 = PAGE_WIDTH / W;
 const LEFT: f64 = 0.07;
 const RIGHT: f64 = 0.02;
 const BOTTOM: f64 = 0.20;
 const TOP: f64 = 0.07;
-/// TH1's default line colour (ROOT 602).
-const HIST_LINE: Color = Color(0.0, 0.0, 0.6);
 /// Marker style and ROOT colour of each fit, in order.
 const STYLES: [(i32, i32); 4] = [
     (21, colors::K_AZURE + 2),
@@ -82,23 +78,6 @@ pub fn points_with_theme(
     preset: Preset,
     experiment: Option<Experiment>,
 ) -> Result<Canvas, String> {
-    let is_generic = preset == Preset::Generic;
-    let theme = Theme::for_experiment(
-        experiment.unwrap_or(Experiment::Cms),
-        None,
-        None,
-        None,
-        None,
-    );
-    let font = if is_generic { theme.font } else { 42 };
-    let draw_grid = if is_generic { theme.grid } else { true };
-    let frame_width = if is_generic { theme.frame_width } else { 1.0 };
-    let title_align = if is_generic {
-        theme.title_align
-    } else {
-        TitleAlign::Center
-    };
-
     let k = series.len();
     if k == 0 || k > STYLES.len() {
         return Err(format!(
@@ -115,149 +94,65 @@ pub fn points_with_theme(
     if n == 0 {
         return Err(format!("{title}: no signal has a value"));
     }
-    let raw_max = series
+    let highest = series
         .iter()
         .flat_map(|s| sigs.iter().filter_map(|sig| value(s, sig)))
         .filter(|v| v.is_finite())
         .fold(f64::NEG_INFINITY, f64::max);
-    let ymax = if raw_max > 0.0 { 1.45 * raw_max } else { 1.0 };
+    let ymax = if highest > 0.0 { 1.45 * highest } else { 1.0 };
 
-    let pad = Pad {
-        height: H,
-        ttf_height: H,
-    };
-    let (x0, x1, top, bottom) = (LEFT * W, (1.0 - RIGHT) * W, TOP * H, (1.0 - BOTTOM) * H);
-    let (umin, umax) = (0.5, n as f64 + 0.5);
-    let ux = |u: f64| x0 + (u - umin) / (umax - umin) * (x1 - x0);
-    let uy = |v: f64| bottom - v / ymax * (bottom - top);
-    let mut c = Canvas::new(W, H, PT);
-    let black = Stroke::solid(Color::BLACK, frame_width * c.line_unit());
-    let dotted = Stroke {
-        color: Color::BLACK,
-        width: c.line_unit(),
-        dash: Some(vec![1.0 / PT, 2.0 / PT]),
-    };
-    c.rect(
-        x0,
-        top,
-        x1 - x0,
-        bottom - top,
-        Some(Color::WHITE),
-        Some(&black),
-    );
-
-    // the grid (y only), then the frame histogram (all zero: a line along the x axis) bin by bin
+    let theme = theme(preset, experiment);
+    let canvas = PadRect::canvas(W, H);
+    let f = canvas.frame(LEFT, RIGHT, BOTTOM, TOP, 0.5, n as f64 + 0.5, 0.0, ymax);
+    let mut p = Painter::new(Canvas::new(W, H, PT), canvas, f, &theme);
+    p.outline(Some(Color::WHITE));
     let ydiv = axis::linear(0.0, ymax, 510);
-    if draw_grid {
-        for t in ydiv.ticks.iter().filter(|t| t.rank == 0) {
-            let y = bottom - t.at * (bottom - top);
-            c.line(x1, y, x0, y, &dotted);
-        }
+    for t in ydiv.ticks.iter().filter(|t| theme.grid && t.rank == 0) {
+        let y = f.bottom - t.at * (f.bottom - f.top);
+        p.canvas.line(f.x1, y, f.x0, y, &p.grid);
     }
-    let mut hist = vec![(x0, bottom)];
-    for i in 1..=n {
-        let x = ux(i as f64 + 0.5);
-        hist.extend([(x, bottom), (x, bottom)]);
-    }
-    hist.pop();
-    c.polyline(&hist, &Stroke::solid(HIST_LINE, c.line_unit()));
+    p.empty_histogram(n, f.bottom);
 
-    // x axis: the signals' labels tilted down, a tick at every bin edge
-    c.line(x0, bottom, x1, bottom, &black);
-    let label_size = (0.03f32 as f64) * 0.66666;
-    let y_label = bottom + 3.0 * 0.005 * (bottom - top);
-    for (i, sig) in sigs.iter().enumerate() {
-        let l = labels.get(*sig).map_or(sig.as_str(), String::as_str);
-        Latex::new(
-            l,
-            pix(ux(i as f64 + 1.0)),
-            pix(y_label),
-            label_size,
-            font,
-            12,
-        )
-        .angle(-20.0)
-        .draw(&mut c, &pad);
-    }
-    let xtick = 0.03 * (x1 - x0) / W * H;
-    for t in axis::label_ticks(n) {
-        let x = x0 + t.at * (x1 - x0);
-        c.line(
-            x,
-            bottom - xtick * 0.5f64.powi(t.rank as i32),
-            x,
-            bottom,
-            &black,
-        );
-    }
-
-    // y axis and its title
-    VerticalAxis {
-        x: x0,
-        bottom,
-        top,
-        canvas: (W, H),
-        side: Side::Left,
-        divisions: &ydiv,
-        log: false,
-        tick_size: 0.03,
-        label_size: 0.035,
-        label_offset: 0.005,
-        font,
-        grid_to: None,
-    }
-    .draw(&mut c, &pad, &black, &dotted);
-    let title_x = x0 - 1.6 * 0.045 * 0.7 * W;
-    let (title_y, y_align) = match title_align {
-        TitleAlign::Center => (0.5 * (top + bottom), 22),
-        TitleAlign::End => (top, 32),
-    };
-    Latex::new(
-        "Exp. significance",
-        pix(title_x),
-        pix(title_y),
-        0.045,
-        font,
-        y_align,
-    )
-    .angle(90.0)
-    .draw(&mut c, &pad);
+    p.bottom_line();
+    let names: Vec<&String> = sigs
+        .iter()
+        .map(|sig| labels.get(*sig).unwrap_or(sig))
+        .collect();
+    p.bin_labels(&names, (0.03f32 as f64) * BIN_LABEL, TILTED);
+    p.bin_ticks(n, 0.03, false);
+    p.draw_left_axis(&p.left_axis(&ydiv, 0.035));
+    p.y_title("Exp. significance", 0.045, 0.7);
 
     // each fit: its markers, then its values above them
     let mut legend = Legend::new(0.08, 0.82, 0.08 + 0.2 * k as f64, 0.91);
     legend.columns = k;
     legend.text_size = 0.035;
     for (j, s) in series.iter().enumerate() {
-        let dx = if k > 1 {
-            (j as f64 - (k as f64 - 1.0) / 2.0) * 0.22
-        } else {
-            0.0
-        };
+        let dx = (j as f64 - (k as f64 - 1.0) / 2.0) * 0.22;
         let (style, index) = STYLES[j];
-        let color = if is_generic {
-            theme.color(j)
-        } else {
-            colors::root(index).unwrap_or(Color::BLACK)
+        let color = match preset {
+            Preset::Generic => theme.color(j),
+            Preset::Ku => colors::root(index).unwrap_or(Color::BLACK),
         };
-        let pts: Vec<(f64, f64)> = sigs
+        let points: Vec<(f64, f64)> = sigs
             .iter()
             .enumerate()
-            .filter_map(|(i, sig)| value(s, sig).map(|z| (i as f64 + 1.0 + dx, z)))
+            .filter_map(|(i, sig)| Some((f.px(i as f64 + 1.0 + dx), value(s, sig)?)))
             .collect();
-        for &(x, y) in &pts {
-            marker::draw(&mut c, style, ux(x), uy(y), 1.5, color);
+        for &(x, z) in &points {
+            marker::draw(&mut p.canvas, style, x, f.py(z), 1.5, color);
         }
-        for &(x, y) in &pts {
-            Latex::new(
-                &format!("{y:.2}"),
-                pix(ux(x)),
-                pix(uy(y + 0.05 * ymax)),
+        for &(x, z) in &points {
+            label(
+                &format!("{z:.2}"),
+                x,
+                f.py(z + 0.05 * ymax),
                 0.022,
-                font,
+                p.font,
                 21,
             )
             .color(color)
-            .draw(&mut c, &pad);
+            .draw(&mut p.canvas, &p.text);
         }
         legend.entries.push(Entry {
             option: "p".into(),
@@ -266,23 +161,13 @@ pub fn points_with_theme(
         });
     }
     if k > 1 {
-        legend.draw(&mut c, &PadRect::canvas(W, H));
+        legend.draw(&mut p.canvas, &p.pad);
     }
 
-    if !exp_label.is_empty() {
-        Latex::new(
-            exp_label,
-            pix(LEFT * W),
-            pix((1.0 - 0.945) * H),
-            0.045,
-            font,
-            11,
-        )
-        .draw(&mut c, &pad);
-    }
-    Latex::new(title, pix(0.98 * W), pix((1.0 - 0.945) * H), 0.04, font, 31).draw(&mut c, &pad);
-    c.crop_to_ink(6.0)?;
-    Ok(c)
+    p.write(exp_label, LEFT * W, (1.0 - 0.945) * H, 0.045, 11);
+    p.write(title, 0.98 * W, (1.0 - 0.945) * H, 0.04, 31);
+    p.canvas.crop_to_ink(6.0)?;
+    Ok(p.canvas)
 }
 
 /// [`points`] written to `path` (PDF, PNG or SVG by its extension).

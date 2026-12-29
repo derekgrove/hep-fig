@@ -18,7 +18,8 @@ use crate::render::{palette, zaxis};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 use crate::styles::Preset;
 
-use super::{dotted, pix, thin, Ku, H, PT, W};
+use super::{pix, thin, Ku, H, PT, W};
+use crate::styles::painter::dotted;
 
 const LEFT: f64 = 0.13;
 const RIGHT: f64 = 0.13;
@@ -259,7 +260,7 @@ impl Look<'_> {
 }
 
 pub(super) fn draw(ku: &Ku, t: &Table, lumi: i64) -> Result<Canvas, String> {
-    let rows: Vec<String> = t.rows.iter().map(|r| ku.cutflow_label(&r.name)).collect();
+    let rows: Vec<String> = t.rows.iter().map(|r| ku.label(&r.name)).collect();
     let title = z_title(t.mode, lumi);
     let nx = t.bins.len();
     let left_px = LEFT * W;
@@ -358,7 +359,7 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
             &black,
         );
         if t.rank == 0 {
-            c.line(x, top, x, bottom, &dotted());
+            c.line(x, top, x, bottom, &dotted(&c));
         }
     }
 
@@ -396,7 +397,7 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Canvas, String> {
         let y = bottom - t.at * (bottom - top);
         c.line(x0 + ytick * 0.5f64.powi(t.rank as i32), y, x0, y, &black);
         if t.rank == 0 {
-            c.line(x1, y, x0, y, &dotted());
+            c.line(x1, y, x0, y, &dotted(&c));
         }
     }
 

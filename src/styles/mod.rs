@@ -11,12 +11,17 @@
 
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use crate::groups::Pattern;
+use crate::json::Fields;
+use crate::plots::Experiment;
 use crate::render::Canvas;
 use crate::stack::StackData;
 
 pub mod combine;
 pub mod ku;
+mod painter;
 
 /// Visual layout preset for Combine/ROOT fit-framework workflows (`--preset ku|generic`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -54,17 +59,14 @@ impl Preset {
     /// - When `--preset` is omitted and `--experiment` is a non-CMS collaboration (`atlas`, `lhcb`,
     ///   `alice`, `dune`), automatically selects [`Preset::Generic`] so collaboration themes take full effect.
     /// - Otherwise defaults to [`Preset::Ku`] so existing KU CLI/Python calls remain 100% byte-identical.
-    pub fn resolve(explicit: Option<Self>, experiment: Option<crate::plots::Experiment>) -> Self {
+    pub fn resolve(explicit: Option<Self>, experiment: Option<Experiment>) -> Self {
         if let Some(p) = explicit {
             return p;
         }
         match experiment {
-            Some(
-                crate::plots::Experiment::Atlas
-                | crate::plots::Experiment::Lhcb
-                | crate::plots::Experiment::Alice
-                | crate::plots::Experiment::Dune,
-            ) => Self::Generic,
+            Some(Experiment::Atlas | Experiment::Lhcb | Experiment::Alice | Experiment::Dune) => {
+                Self::Generic
+            }
             _ => Self::Ku,
         }
     }
@@ -104,83 +106,75 @@ impl StackLabels {
     /// `{"figures": [{"name": .., "heading": .., "channels": [..], "ticks": [..], "tiers": [{"caption": ..,
     /// "brackets": [[first, last, text], ..]}, ..]}, ..]}`. `heading`, `ticks` and `tiers` may be left out.
     pub fn from_json(text: &str) -> Result<Vec<(String, StackLabels)>, String> {
-        let v: serde_json::Value =
-            serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-        let figures = v["figures"].as_array().ok_or("no \"figures\" list")?;
-        let mut out = Vec::new();
-        for f in figures {
-            let name = f["name"]
-                .as_str()
-                .ok_or("a figure without a \"name\"")?
-                .to_string();
-            let texts = |key: &str| -> Result<Vec<String>, String> {
-                match &f[key] {
-                    serde_json::Value::Null => Ok(Vec::new()),
-                    list => list
-                        .as_array()
-                        .and_then(|a| a.iter().map(|x| x.as_str().map(str::to_string)).collect())
-                        .ok_or(format!("figure {name}: \"{key}\" is not a list of texts")),
-                }
-            };
-            let channels = texts("channels")?;
-            if channels.is_empty() {
-                return Err(format!("figure {name}: no \"channels\""));
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+        let figures = v.array_at("figures").ok_or("no \"figures\" list")?;
+        figures.iter().map(StackLabels::of_figure).collect()
+    }
+
+    fn of_figure(f: &Value) -> Result<(String, StackLabels), String> {
+        let name = f.str_at("name").ok_or("a figure without a \"name\"")?;
+        let texts = |key: &str| -> Result<Vec<String>, String> {
+            let text = |x: &Value| x.as_str().map(str::to_string);
+            match &f[key] {
+                Value::Null => Some(Vec::new()),
+                list => list.as_array().and_then(|a| a.iter().map(text).collect()),
             }
-            let mut ticks = texts("ticks")?;
-            if ticks.is_empty() {
-                ticks = vec![String::new(); channels.len()];
-            }
-            if ticks.len() != channels.len() {
-                return Err(format!(
-                    "figure {name}: {} ticks for {} channels",
-                    ticks.len(),
-                    channels.len()
-                ));
-            }
-            let mut tiers = Vec::new();
-            for t in f["tiers"].as_array().map(Vec::as_slice).unwrap_or_default() {
-                let mut tier = BracketTier {
-                    caption: t["caption"].as_str().unwrap_or_default().to_string(),
-                    brackets: Vec::new(),
-                };
-                for b in t["brackets"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
-                {
-                    let place = |i: usize| b[i].as_u64().map(|n| n as usize);
-                    match (place(0), place(1), b[2].as_str()) {
-                        (Some(first), Some(last), Some(text)) if 1 <= first && first <= last && last <= channels.len() => {
-                            tier.brackets.push((first, last, text.to_string()))
-                        }
-                        _ => {
-                            return Err(format!(
-                                "figure {name}: the bracket {b} is not [first, last, text] within channels 1 to {}",
-                                channels.len()
-                            ))
-                        }
-                    }
-                }
-                tiers.push(tier);
-            }
-            let heading = f["heading"].as_str().unwrap_or_default().to_string();
-            out.push((
-                name,
-                StackLabels {
-                    channels,
-                    ticks,
-                    tiers,
-                    heading,
-                },
+            .ok_or(format!("figure {name}: \"{key}\" is not a list of texts"))
+        };
+        let channels = texts("channels")?;
+        let n = channels.len();
+        if n == 0 {
+            return Err(format!("figure {name}: no \"channels\""));
+        }
+        let mut ticks = texts("ticks")?;
+        if ticks.is_empty() {
+            ticks = vec![String::new(); n];
+        }
+        if ticks.len() != n {
+            return Err(format!(
+                "figure {name}: {} ticks for {n} channels",
+                ticks.len()
             ));
         }
-        Ok(out)
+        let bracket = |b: &Value| {
+            let place = |i: usize| b[i].as_u64().map(|place| place as usize);
+            match (place(0), place(1), b[2].as_str()) {
+                (Some(first), Some(last), Some(text))
+                    if 1 <= first && first <= last && last <= n =>
+                {
+                    Ok((first, last, text.to_string()))
+                }
+                _ => Err(format!(
+                    "figure {name}: the bracket {b} is not [first, last, text] within channels 1 to {n}"
+                )),
+            }
+        };
+        let tier = |t: &Value| {
+            let brackets = t.array_at("brackets").into_iter().flatten().map(bracket);
+            Ok(BracketTier {
+                caption: t.string_at("caption"),
+                brackets: brackets.collect::<Result<_, String>>()?,
+            })
+        };
+        let tiers = f.array_at("tiers").into_iter().flatten().map(tier);
+        let labels = StackLabels {
+            tiers: tiers.collect::<Result<_, String>>()?,
+            heading: f.string_at("heading"),
+            channels,
+            ticks,
+        };
+        Ok((name.to_string(), labels))
     }
 
     pub fn load(path: &Path) -> Result<Vec<(String, StackLabels)>, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        StackLabels::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+        read(path, StackLabels::from_json)
     }
+}
+
+/// What `parse` makes of a text file; errors name the file.
+fn read<T>(path: &Path, parse: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// One stack figure to draw.
@@ -276,7 +270,7 @@ pub trait Style {
     fn set_preset(&mut self, _preset: Preset) {}
 
     /// Set the active collaboration experiment theme (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
-    fn set_experiment(&mut self, _experiment: Option<crate::plots::Experiment>) {}
+    fn set_experiment(&mut self, _experiment: Option<Experiment>) {}
 }
 
 /// What an impacts figure is drawn from besides the impacts file (each style uses what it needs).
@@ -291,7 +285,7 @@ pub struct ImpactsOptions {
     /// The text after the experiment stamp (e.g. "Internal", "Preliminary").
     pub cms_label: String,
     /// Optional experiment override (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
-    pub experiment: Option<crate::plots::Experiment>,
+    pub experiment: Option<Experiment>,
     /// Visual layout preset (`Ku` default, or `Generic` for theme-aware typography and spacing).
     pub preset: Preset,
     /// Hide the fitted POI value.
@@ -332,7 +326,7 @@ pub struct LimitsOptions {
     /// Rasterize dense Delaunay heatmap cells inside SVG/PDF (`auto` when > 2500 cells, `always`, or `never`).
     pub rasterize: crate::plots::RasterMode,
     /// Optional collaboration experiment theme (`cms`, `atlas`, `lhcb`, `alice`, `dune`, `none`).
-    pub experiment: Option<crate::plots::Experiment>,
+    pub experiment: Option<Experiment>,
     /// Visual layout preset (`Ku` default for backward compatibility, or `Generic` for theme-aware styling).
     pub preset: Preset,
 }

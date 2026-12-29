@@ -38,17 +38,20 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::render::axis::linear;
+use crate::plots::{Experiment, Theme};
+use crate::render::axis::{linear, pixel as pix};
 use crate::render::latex::LINE_UNIT;
-use crate::render::{Canvas, Color, Latex, Pad, Stroke};
+use crate::render::pad::{Frame, PadRect};
+use crate::render::{Canvas, Color, Stroke};
 
-use super::{Figure, ImpactsOptions, LimitsOptions, Preset, StackFigure, Style};
+use super::painter::{self, PAGE_WIDTH};
+use super::{read, Figure, ImpactsOptions, LimitsOptions, Preset, StackFigure, Style};
 
 /// Canvas size in pixels (ROOT's drawing area of a 1200x700 TCanvas).
 const W: f64 = 1196.0;
 const H: f64 = 672.0;
 /// Points per pixel: ROOT's PDF is 20 cm wide.
-const PT: f64 = 566.929_133_858_267_7 / W;
+const PT: f64 = PAGE_WIDTH / W;
 /// Left and right pad margins, as fractions of the canvas width: 0.07 and 0.12.
 const LEFT: f64 = 0.07;
 const RIGHT: f64 = 0.12;
@@ -62,78 +65,75 @@ const GRAY2: Color = Color(0.4, 0.4, 0.4);
 const TOP_LABEL_RIGHT: f64 = 72.0;
 const RATIO_LABEL_RIGHT: f64 = 77.0;
 const TOP_TITLE_X: f64 = 21.0;
-const EXPONENT_X: f64 = 83.0;
 const RATIO_TITLE_X: f64 = 23.0;
 /// Whole-pixel correction measured over the 44 reference figures: x-axis tick labels sit one pixel lower than the
 /// plain rules give.
 const TICK_LABEL_DY: f64 = 1.0;
 
-/// The process labels and colours.
+/// A table of process labels and colours.
+#[derive(Default)]
 struct Table {
     labels: HashMap<String, String>,
     colors: HashMap<String, Color>,
-    fallback: Vec<Color>,
+    /// The colours handed out to processes that have none.
+    fallback: Option<Vec<Color>>,
 }
 
 impl Table {
-    fn parse(text: &str, into: &mut Table) -> Result<(), String> {
+    fn parse(text: &str) -> Result<Table, String> {
         let v: toml::Value = text.parse().map_err(|e| format!("not valid TOML: {e}"))?;
-        if let Some(f) = v.get("fallback").and_then(|f| f.as_array()) {
-            into.fallback = f
-                .iter()
-                .filter_map(|c| c.as_str().and_then(Color::hex))
-                .collect();
-        }
-        if let Some(p) = v.get("process").and_then(|p| p.as_table()) {
-            for (name, e) in p {
-                if let Some(l) = e.get("label").and_then(|l| l.as_str()) {
-                    into.labels.insert(name.clone(), l.to_string());
-                }
-                if let Some(c) = e.get("color").and_then(|c| c.as_str()) {
-                    let c = Color::hex(c)
-                        .ok_or(format!("process {name}: color '{c}' is not #rrggbb"))?;
-                    into.colors.insert(name.clone(), c);
-                }
+        let color = |c: &toml::Value| c.as_str().and_then(Color::hex);
+        let mut table = Table {
+            fallback: v
+                .get("fallback")
+                .and_then(|f| f.as_array())
+                .map(|f| f.iter().filter_map(color).collect()),
+            ..Table::default()
+        };
+        for (name, e) in v
+            .get("process")
+            .and_then(|p| p.as_table())
+            .into_iter()
+            .flatten()
+        {
+            if let Some(l) = e.get("label").and_then(|l| l.as_str()) {
+                table.labels.insert(name.clone(), l.to_string());
+            }
+            if let Some(c) = e.get("color").and_then(|c| c.as_str()) {
+                let c =
+                    Color::hex(c).ok_or(format!("process {name}: color '{c}' is not #rrggbb"))?;
+                table.colors.insert(name.clone(), c);
             }
         }
-        Ok(())
+        Ok(table)
     }
 }
 
 /// The KU style (with opt-in [`Preset::Generic`] theme-aware rendering isolation).
 pub struct Ku {
-    table: Table,
-    /// Colours handed out to processes the table does not know, in order of appearance (the framework keeps
-    /// these for the rest of the run).
-    assigned: RefCell<(usize, HashMap<String, Color>)>,
-    /// Labels from `--processes` files: these win over every built-in rule.
-    user_labels: HashMap<String, String>,
-    /// Colours explicitly provided via `--processes` files (preserved in both `Ku` and `Generic` presets).
-    user_colors: HashMap<String, Color>,
+    builtin: Table,
+    /// The tables of `--processes` files, which win over the built-in one.
+    user: Table,
+    /// Colours handed out to processes no table knows, in order of appearance (the framework keeps these for the
+    /// rest of the run).
+    assigned: RefCell<HashMap<String, Color>>,
     /// Optional experiment/status label override (`--experiment` / `--exp-label`).
-    pub(super) exp_label: Option<String>,
+    exp_label: Option<String>,
     /// Optional active collaboration theme (`--experiment`).
-    pub(super) experiment: Option<crate::plots::Experiment>,
+    experiment: Option<Experiment>,
     /// Active visual layout preset (`Ku` default for 100% backward compatibility, or `Generic`).
-    pub(super) preset: Preset,
+    preset: Preset,
     /// Whether `set_preset` was explicitly called (so `set_experiment` does not override `--preset ku`).
     explicit_preset: bool,
 }
 
 impl Ku {
     pub fn new() -> Ku {
-        let mut table = Table {
-            labels: HashMap::new(),
-            colors: HashMap::new(),
-            fallback: Vec::new(),
-        };
-        Table::parse(include_str!("processes.toml"), &mut table)
-            .expect("the built-in process table");
+        let builtin = Table::parse(include_str!("processes.toml"));
         Ku {
-            table,
-            assigned: RefCell::new((0, HashMap::new())),
-            user_labels: HashMap::new(),
-            user_colors: HashMap::new(),
+            builtin: builtin.expect("the built-in process table"),
+            user: Table::default(),
+            assigned: RefCell::default(),
             exp_label: None,
             experiment: None,
             preset: Preset::Ku,
@@ -144,84 +144,53 @@ impl Ku {
     /// Construct a style explicitly configured for [`Preset::Ku`] or [`Preset::Generic`].
     pub fn with_preset(preset: Preset) -> Ku {
         let mut ku = Ku::new();
-        ku.preset = preset;
-        ku.explicit_preset = true;
+        ku.set_preset(preset);
         ku
     }
 
-    /// Active collaboration theme resolved from `self.experiment` (defaulting to CMS).
-    pub(super) fn theme(&self) -> crate::plots::Theme {
-        let exp = self.experiment.unwrap_or(crate::plots::Experiment::Cms);
-        crate::plots::Theme::for_experiment(exp, None, None, None, None)
+    fn theme(&self) -> Theme {
+        painter::theme(self.preset, self.experiment)
     }
 
-    /// Colour for a process in [`Preset::Generic`] mode: explicit `--processes` colour wins, else the active theme palette.
-    pub(super) fn generic_color(
-        &self,
-        process: &str,
-        theme: crate::plots::Theme,
-        idx: usize,
-    ) -> Color {
-        if let Some(&c) = self.user_colors.get(process) {
-            return c;
+    /// The text at the top left: the caller's, else `status` with the experiment's name in its own type in the
+    /// generic layout, else `classic`.
+    fn stamp(&self, status: &str, classic: &str) -> String {
+        match (&self.exp_label, self.preset) {
+            (Some(given), _) => given.clone(),
+            (None, Preset::Generic) => self.experiment.unwrap_or_default().format_stamp(status),
+            (None, Preset::Ku) => classic.to_string(),
         }
-        theme.color(idx)
     }
 
+    /// The colour a table gives to a process.
+    fn table_color(&self, process: &str) -> Option<Color> {
+        let tables = [&self.user, &self.builtin];
+        tables.iter().find_map(|t| t.colors.get(process)).copied()
+    }
+
+    /// The colour of a process; one that is in no table gets the next fallback colour, and keeps it.
     fn color(&self, process: &str) -> Color {
-        if let Some(c) = self.table.colors.get(process) {
-            return *c;
-        }
-        let mut a = self.assigned.borrow_mut();
-        if let Some(c) = a.1.get(process) {
-            return *c;
-        }
-        let c = self
-            .table
-            .fallback
-            .get(a.0 % self.table.fallback.len().max(1))
-            .copied()
-            .unwrap_or(Color::BLACK);
-        a.0 += 1;
-        a.1.insert(process.to_string(), c);
-        c
+        self.table_color(process).unwrap_or_else(|| {
+            let mut assigned = self.assigned.borrow_mut();
+            let next = assigned.len();
+            *assigned.entry(process.to_string()).or_insert_with(|| {
+                let fallback = self
+                    .user
+                    .fallback
+                    .as_ref()
+                    .or(self.builtin.fallback.as_ref());
+                let colors = fallback.map_or(&[][..], Vec::as_slice);
+                let next = colors.get(next % colors.len().max(1));
+                next.copied().unwrap_or(Color::BLACK)
+            })
+        })
     }
 
+    /// The label of a process: a `--processes` one, else the built-in title, else its name.
     fn label(&self, process: &str) -> String {
-        self.table
-            .labels
-            .get(process)
-            .cloned()
-            .unwrap_or_else(|| process.to_string())
-    }
-
-    /// The framework's title of a process (`m_Title`), if it has a non-empty one.
-    fn title(&self, process: &str) -> Option<String> {
-        self.table
-            .labels
-            .get(process)
-            .filter(|l| !l.is_empty())
-            .cloned()
-    }
-
-    /// A signal's axis label in significance plots: a `--processes` label, else the built-in title, else the name.
-    fn significance_label(&self, signal: &str) -> String {
-        if let Some(l) = self.user_labels.get(signal) {
-            return l.clone();
-        }
-        self.table
-            .labels
-            .get(signal)
-            .cloned()
-            .unwrap_or_else(|| signal.to_string())
-    }
-
-    /// A row label in 2D yield tables: a `--processes` label, else the built-in title, else the name.
-    fn cutflow_label(&self, process: &str) -> String {
-        if let Some(l) = self.user_labels.get(process) {
-            return l.clone();
-        }
-        self.title(process).unwrap_or_else(|| process.to_string())
+        let tables = [&self.user, &self.builtin];
+        let label = tables.iter().find_map(|t| t.labels.get(process));
+        label.map_or(process, String::as_str).to_string()
     }
 }
 
@@ -231,21 +200,11 @@ impl Default for Ku {
     }
 }
 
-/// The plot frame of a pad, in pixels.
-#[derive(Clone, Copy)]
-struct Frame {
-    x0: f64,
-    x1: f64,
-    top: f64,
-    bottom: f64,
-}
-
-/// A pad: its vertical extent in pixels and its text metrics.
+/// A pad of the stack figure: its vertical extent in pixels.
 #[derive(Clone, Copy)]
 struct PadBox {
     top: f64,
     bottom: f64,
-    text: Pad,
 }
 
 impl PadBox {
@@ -256,28 +215,26 @@ impl PadBox {
     fn y(&self, ndc: f64) -> f64 {
         self.bottom - ndc * self.height()
     }
-    fn frame(&self, top_margin: f64, bottom_margin: f64) -> Frame {
+    fn rect(&self) -> PadRect {
+        PadRect {
+            x: 0.0,
+            y: self.top,
+            w: W,
+            h: self.height(),
+        }
+    }
+    /// The plot frame between the margins (fractions of the pad); only its edges are used.
+    fn frame(&self, top: f64, bottom: f64) -> Frame {
         Frame {
-            x0: LEFT * W,
-            x1: (1.0 - RIGHT) * W,
-            top: self.y(1.0 - top_margin),
-            bottom: self.y(bottom_margin),
+            top: self.y(1.0 - top),
+            bottom: self.y(bottom),
+            ..self.rect().frame(LEFT, RIGHT, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0)
         }
     }
 }
 
-use crate::render::axis::pixel as pix;
-
 fn thin(color: Color) -> Stroke {
     Stroke::solid(color, LINE_UNIT)
-}
-
-fn dotted() -> Stroke {
-    Stroke {
-        color: Color::BLACK,
-        width: LINE_UNIT,
-        dash: Some(vec![1.0 / PT, 2.0 / PT]),
-    }
 }
 
 /// Hatch the rectangle [x0, x1] x [y0, y1] with ROOT's style 3354, as `TPad::PaintHatches` does:
@@ -429,19 +386,6 @@ fn bracket_marks(tiers: &[bins::Tier], tick_labels: &[String]) -> Vec<Mark> {
     marks
 }
 
-/// Draw the bracket tiers under the ratio pad.
-fn draw_brackets(c: &mut Canvas, pad: &PadBox, tiers: &[bins::Tier], tick_labels: &[String]) {
-    let gray = thin(GRAY2);
-    for mark in bracket_marks(tiers, tick_labels) {
-        match mark {
-            Mark::Line(x1, y1, x2, y2) => c.line(x1 * W, pad.y(y1), x2 * W, pad.y(y2), &gray),
-            Mark::Text(s, x, y, size, align) => {
-                Latex::new(&s, pix(x * W), pix(pad.y(y)), size, 42, align).draw(c, &pad.text)
-            }
-        }
-    }
-}
-
 /// Major and minor tick values of a linear axis over [lo, hi]: about `n1` labelled steps, each split in about `n2`
 /// (the minor list holds every tick, majors included). A tick must lie inside the range itself, up to rounding: a
 /// zero just below a range starting at 0.01 is left out.
@@ -496,16 +440,11 @@ impl Style for Ku {
     }
 
     fn add_processes(&mut self, path: &Path) -> Result<(), String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut mine = Table {
-            labels: HashMap::new(),
-            colors: HashMap::new(),
-            fallback: Vec::new(),
-        };
-        Table::parse(&text, &mut mine).map_err(|e| format!("{}: {e}", path.display()))?;
-        self.user_labels.extend(mine.labels.clone());
-        self.user_colors.extend(mine.colors.clone());
-        Table::parse(&text, &mut self.table).map_err(|e| format!("{}: {e}", path.display()))
+        let mine = read(path, Table::parse)?;
+        self.user.labels.extend(mine.labels);
+        self.user.colors.extend(mine.colors);
+        self.user.fallback = mine.fallback.or(self.user.fallback.take());
+        Ok(())
     }
 
     fn significance(&self, set: &crate::significance::Set) -> Result<Canvas, String> {
@@ -564,7 +503,7 @@ impl Style for Ku {
         self.explicit_preset = true;
     }
 
-    fn set_experiment(&mut self, experiment: Option<crate::plots::Experiment>) {
+    fn set_experiment(&mut self, experiment: Option<Experiment>) {
         self.experiment = experiment;
         if !self.explicit_preset {
             self.preset = Preset::resolve(None, experiment);
@@ -595,13 +534,14 @@ mod tests {
     #[test]
     fn process_label_overrides_and_fallbacks() {
         let mut ku = Ku::new();
-        assert_eq!(ku.significance_label("sig_m300"), "sig_m300");
-        assert_eq!(ku.cutflow_label("ttbar"), "t #bar{t} + X");
-        assert_eq!(ku.cutflow_label("sig_m300"), "sig_m300");
-        ku.user_labels
+        assert_eq!(ku.label("sig_m300"), "sig_m300");
+        assert_eq!(ku.label("ttbar"), "t #bar{t} + X");
+        assert_eq!(ku.label("sig_m300"), "sig_m300");
+        ku.user
+            .labels
             .insert("sig_m300".into(), "Signal (m = 300 GeV)".into());
-        assert_eq!(ku.significance_label("sig_m300"), "Signal (m = 300 GeV)");
-        assert_eq!(ku.cutflow_label("sig_m300"), "Signal (m = 300 GeV)");
+        assert_eq!(ku.label("sig_m300"), "Signal (m = 300 GeV)");
+        assert_eq!(ku.label("sig_m300"), "Signal (m = 300 GeV)");
     }
 
     #[test]
@@ -751,10 +691,6 @@ mod tests {
         let ratio = PadBox {
             top: 0.5 * H,
             bottom: 0.95 * H,
-            text: Pad {
-                height: 0.45 * H,
-                ttf_height: 302.0,
-            },
         };
         let px = |x: f64, y: f64| (x / PT, (H * PT - y) / PT);
         let (lo, hi) = (px(345.827, 70.6681), px(371.339, 120.0));
