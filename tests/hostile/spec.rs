@@ -364,3 +364,15 @@ fn spans_up_to_the_greatest_integer_are_read() {
     let figure = json!({"panels": [{"x_axis": {"categories": ["a", "b"], "brackets": brackets}}]});
     assert!(soon("bracket spans", move || compile("figure", &figure)).is_ok());
 }
+
+/// Every point is looked up in a curve with other points: as fast for long curves as for short ones.
+#[test]
+fn ratios_of_long_curves_are_quick() {
+    let curve = |n: usize| {
+        let x: Vec<f64> = (0..n).map(|i| i as f64 / n as f64).collect();
+        json!({"x": x, "y": vec![2.0; n]})
+    };
+    let spec = json!({"curves": [curve(60_000), curve(60_001)], "ratio_pad": true});
+    let figure = soon("ratio of long curves", move || compile("curve1d", &spec)).unwrap();
+    assert_eq!(figure.panels.len(), 2);
+}

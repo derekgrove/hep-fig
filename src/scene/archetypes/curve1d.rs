@@ -4,6 +4,8 @@
 //! Compiles directly into [`crate::scene::FigureSpec`] and renders exclusively via
 //! [`crate::scene::draw`] with zero duplicated drawing code.
 
+use std::ops::Range;
+
 use serde_json::{json, Value};
 
 use crate::json::Fields as _;
@@ -213,6 +215,8 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
 /// The numbers of a curve or of a set of points, kept for the ratio pad.
 struct Graph {
     x: Vec<f64>,
+    /// Whether `x` never goes back.
+    is_sorted: bool,
     y: Vec<f64>,
     errors: ErrorPair,
     /// The layer fields that say where it is drawn and how it looks, which its ratio shares.
@@ -240,6 +244,7 @@ fn curve_graph(src: &Object, index: usize) -> Result<Option<Graph>, String> {
         &["color", "style", "width", "marker", "label"],
     );
     Ok(Some(Graph {
+        is_sorted: x.is_sorted(),
         x,
         y,
         errors: Default::default(),
@@ -321,6 +326,7 @@ fn points_graph(src: &Object, index: usize, count: usize) -> Result<(Graph, Valu
         ],
     );
     let graph = Graph {
+        is_sorted: x.is_sorted(),
         x,
         y,
         errors,
@@ -503,6 +509,14 @@ fn interp_linear(xs: &[f64], ys: &[f64], xq: f64) -> Option<f64> {
     None
 }
 
+/// The part of the sorted list `xs` that [`interp_linear`] needs for the value at `x`.
+fn around(xs: &[f64], x: f64) -> Range<usize> {
+    let margin = 1e-11 * x.abs().max(1.0);
+    let from = xs.partition_point(|&p| p < x - margin).saturating_sub(1);
+    let to = xs.partition_point(|&p| p <= x + margin) + 1;
+    from..to.min(xs.len())
+}
+
 impl Graph {
     /// The value that point `i` of `other` is divided by: that of the same point if both have the same x there, or
     /// else the interpolated one. `None` where there is nothing to divide by.
@@ -511,7 +525,12 @@ impl Graph {
         let y = if other.x.len() == self.x.len() && (x - self.x[i]).abs() < 1e-9 {
             self.y[i]
         } else {
-            interp_linear(&self.x, &self.y, x)?
+            let near = if self.is_sorted {
+                around(&self.x, x)
+            } else {
+                0..self.x.len()
+            };
+            interp_linear(&self.x[near.clone()], &self.y[near], x)?
         };
         (y.is_finite() && y.abs() > 1e-12).then_some(y)
     }
