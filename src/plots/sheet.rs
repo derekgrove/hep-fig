@@ -483,3 +483,62 @@ impl LowerPad {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: Frame = Frame {
+        x0: 100.0,
+        x1: 300.0,
+        top: 50.0,
+        bottom: 250.0,
+        xmin: 0.0,
+        xmax: 10.0,
+        ymin: 1.0,
+        ymax: 100.0,
+        logx: false,
+        logy: true,
+    };
+
+    #[test]
+    fn data_points_have_a_pixel_unless_a_log_axis_cannot_show_them() {
+        assert_eq!(to_pixel(&FRAME, 5.0, 10.0), Some((200.0, 150.0)));
+        assert_eq!(to_pixel(&FRAME, -5.0, 100.0), Some((0.0, 50.0)));
+        assert_eq!(to_pixel(&FRAME, 5.0, 0.0), None);
+    }
+
+    #[test]
+    fn the_border_belongs_to_the_frame() {
+        for (at, inside) in [
+            ((0.0, 1.0), true),
+            ((10.0, 100.0), true),
+            ((10.1, 50.0), false),
+            ((5.0, 0.9), false),
+            ((f64::NAN, 50.0), false),
+        ] {
+            assert_eq!(on_frame(&FRAME, at), inside, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn a_log_axis_starts_at_a_decade_below_the_smallest_value() {
+        assert_eq!(log_axis_start(3.0, 1e4), 1.0);
+        assert_eq!(log_axis_start(2.0, 1e4), 0.1);
+        // nothing positive to show: three decades below the highest value
+        assert_eq!(log_axis_start(f64::INFINITY, 1000.0), 1.0);
+    }
+
+    #[test]
+    fn only_a_log_axis_refuses_a_range_from_zero() {
+        assert_eq!(given_range("x", None, true), Ok(None));
+        assert_eq!(
+            given_range("x", Some((0.0, 1.0)), false),
+            Ok(Some((0.0, 1.0)))
+        );
+        assert_eq!(
+            given_range("y", Some((0.0, 1.0)), true).unwrap_err(),
+            "log_y requires positive y_range lower bound (got 0)"
+        );
+    }
+}

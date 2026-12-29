@@ -493,3 +493,78 @@ fn a_theory_band_needs_an_error_for_every_point() {
     assert!(draw("spectrum", &spec(json!([1]), Value::Null)).is_ok());
     assert!(draw("spectrum", &spec(json!([1, 1, 1, 1]), json!([1, 1, 1, 1]))).is_ok());
 }
+
+#[test]
+fn very_small_contents_have_a_log_colour_scale_of_their_own() {
+    let svg = |values: Value, z_range: Value| {
+        let spec = json!({
+            "log_z": true, "values": values, "z_range": z_range, "show_colorbar": false,
+        });
+        draw("hist2d", &spec.to_string()).unwrap()
+    };
+    svg(json!([[0, 0], [0, 1e-300]]), Value::Null);
+    // values at the same places of a range look the same, however low the range starts
+    let expected = svg(json!([[1.0, 1e10, 1e20]]), json!([1.0, 1e20]));
+    for (cells, range) in [
+        (json!([[1e-20, 1e-10, 1.0]]), json!([1e-20, 1.0])),
+        (json!([[1e-300, 1e-290, 1e-280]]), json!([1e-300, 1e-280])),
+        (json!([[1e-300, 1e-290, 1e-280]]), Value::Null),
+    ] {
+        assert_eq!(svg(cells.clone(), range), expected, "{cells}");
+    }
+}
+
+#[test]
+fn samples_draw_the_same_figure_as_their_counts() {
+    // a sample on an edge belongs to the bin above it, except on the last edge
+    let edges = json!([0, 1, 2, 4]);
+    let samples = json!([-1.0, 0.0, 0.5, 1.0, 3.9, 4.0, 4.5]);
+    for (flow, counts) in [("ignore", [2, 1, 2]), ("clamp", [3, 1, 3])] {
+        let filled = json!({"edges": edges, "samples": samples, "flow": flow});
+        let given = json!({"edges": edges, "values": counts});
+        assert_eq!(
+            draw("hist", &filled.to_string()).unwrap(),
+            draw("hist", &given.to_string()).unwrap(),
+            "{flow}"
+        );
+        let filled = json!({
+            "x_edges": edges, "x": samples, "y_edges": [0, 1], "y": [0, 0, 0, 0, 1, 1, 1],
+            "weights": [2, 2, 2, 2, 2, 2, 2], "flow": flow,
+        });
+        let given = json!({
+            "x_edges": edges, "y_edges": [0, 1], "values": [counts.map(|n| 2 * n)],
+        });
+        assert_eq!(
+            draw("hist2d", &filled.to_string()).unwrap(),
+            draw("hist2d", &given.to_string()).unwrap(),
+            "{flow}"
+        );
+    }
+}
+
+#[test]
+fn normalized_contents_do_not_depend_on_their_scale() {
+    for normalize in ["unit", "density", "row", "col"] {
+        let svg = |scale: i32| {
+            let row = |cells: [i32; 3]| cells.map(|z| z * scale);
+            let values = json!([row([1, 2, 4]), row([8, 16, 32])]);
+            let spec = json!({"values": values, "x_edges": [0, 1, 3, 4], "normalize": normalize});
+            draw("hist2d", &spec.to_string()).unwrap()
+        };
+        assert_eq!(svg(1), svg(1024), "{normalize}");
+    }
+}
+
+#[test]
+fn absurd_bin_counts_give_a_figure_or_a_message() {
+    for bins in [json!(0), json!(-3), json!(2.5), json!(u64::MAX), json!([])] {
+        let hist = json!({"samples": [1, 2, 3], "bins": bins});
+        let hist2d = json!({"x": [1, 2, 3], "y": [1, 2, 3], "bins": bins});
+        let pair = json!({"x": [1, 2, 3], "y": [1, 2, 3], "bins": [bins, bins]});
+        for (plot, spec) in [("hist", hist), ("hist2d", hist2d), ("hist2d", pair)] {
+            if let Ok(svg) = draw(plot, &spec.to_string()) {
+                assert!(svg.len() < 20_000_000, "{plot} {spec}");
+            }
+        }
+    }
+}

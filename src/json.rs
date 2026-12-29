@@ -129,6 +129,9 @@ mod tests {
         assert!(v.array_at("missing").is_none() && v.bool_at("null").is_none());
         assert_eq!(v.string_at("missing"), "");
         assert!(json!([1, 2]).field("text").is_none());
+        assert_eq!(v.mode_at("text").as_deref(), Some("top-right"));
+        assert_eq!(v.mode_at("flag").as_deref(), Some("true"));
+        assert!(v.mode_at("number").is_none() && v.mode_at("null").is_none());
     }
 
     #[test]

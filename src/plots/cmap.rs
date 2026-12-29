@@ -151,134 +151,105 @@ impl NamedPalette {
 
     /// Build the 255-entry colour lookup table for this palette.
     pub fn colors(self, reversed: bool) -> Vec<Color> {
+        /// The colours through anchors at equal distances.
+        fn even<const N: usize>(red: [f64; N], green: [f64; N], blue: [f64; N]) -> Vec<Color> {
+            let stops: [f64; N] = std::array::from_fn(|k| k as f64 / (N - 1) as f64);
+            gradient(&stops, &red, &green, &blue, 255)
+        }
+        /// The colours of a map with a single hue.
+        fn tinted(red: [f64; 4], green: [f64; 4], blue: [f64; 4]) -> Vec<Color> {
+            gradient(&[0.0, 0.35, 0.70, 1.0], &red, &green, &blue, 255)
+        }
         let mut cols = match self {
             Self::Viridis => viridis(),
             Self::Bird => (0..palette::NCOLORS).map(palette::bird).collect(),
-            Self::Plasma => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.050, 0.494, 0.798, 0.973, 0.940],
-                &[0.030, 0.012, 0.280, 0.584, 0.975],
-                &[0.528, 0.658, 0.470, 0.251, 0.131],
-                255,
+            Self::Plasma => even(
+                [0.050, 0.494, 0.798, 0.973, 0.940],
+                [0.030, 0.012, 0.280, 0.584, 0.975],
+                [0.528, 0.658, 0.470, 0.251, 0.131],
             ),
-            Self::Inferno => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.001, 0.341, 0.735, 0.978, 0.988],
-                &[0.000, 0.062, 0.216, 0.553, 0.998],
-                &[0.014, 0.429, 0.330, 0.038, 0.645],
-                255,
+            Self::Inferno => even(
+                [0.001, 0.341, 0.735, 0.978, 0.988],
+                [0.000, 0.062, 0.216, 0.553, 0.998],
+                [0.014, 0.429, 0.330, 0.038, 0.645],
             ),
-            Self::Magma => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.001, 0.316, 0.716, 0.988, 0.987],
-                &[0.000, 0.071, 0.215, 0.553, 0.991],
-                &[0.014, 0.485, 0.475, 0.391, 0.750],
-                255,
+            Self::Magma => even(
+                [0.001, 0.316, 0.716, 0.988, 0.987],
+                [0.000, 0.071, 0.215, 0.553, 0.991],
+                [0.014, 0.485, 0.475, 0.391, 0.750],
             ),
-            Self::Cividis => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.000, 0.256, 0.489, 0.742, 0.996],
-                &[0.135, 0.305, 0.486, 0.684, 0.916],
-                &[0.305, 0.423, 0.471, 0.423, 0.219],
-                255,
+            Self::Cividis => even(
+                [0.000, 0.256, 0.489, 0.742, 0.996],
+                [0.135, 0.305, 0.486, 0.684, 0.916],
+                [0.305, 0.423, 0.471, 0.423, 0.219],
             ),
-            Self::Turbo => gradient(
-                &[0.0, 0.20, 0.40, 0.60, 0.80, 1.0],
-                &[0.190, 0.253, 0.160, 0.633, 0.968, 0.480],
-                &[0.072, 0.588, 0.858, 0.988, 0.471, 0.016],
-                &[0.232, 0.973, 0.616, 0.235, 0.114, 0.011],
-                255,
+            Self::Turbo => even(
+                [0.190, 0.253, 0.160, 0.633, 0.968, 0.480],
+                [0.072, 0.588, 0.858, 0.988, 0.471, 0.016],
+                [0.232, 0.973, 0.616, 0.235, 0.114, 0.011],
             ),
-            Self::Coolwarm => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.230, 0.553, 0.865, 0.958, 0.706],
-                &[0.299, 0.688, 0.865, 0.602, 0.016],
-                &[0.754, 0.995, 0.865, 0.482, 0.150],
-                255,
+            Self::Coolwarm => even(
+                [0.230, 0.553, 0.865, 0.958, 0.706],
+                [0.299, 0.688, 0.865, 0.602, 0.016],
+                [0.754, 0.995, 0.865, 0.482, 0.150],
             ),
-            Self::RdBu => gradient(
-                &[0.0, 0.25, 0.5, 0.75, 1.0],
-                &[0.129, 0.404, 0.985, 0.937, 0.698],
-                &[0.400, 0.663, 0.985, 0.541, 0.094],
-                &[0.675, 0.812, 0.985, 0.384, 0.169],
-                255,
+            Self::RdBu => even(
+                [0.129, 0.404, 0.985, 0.937, 0.698],
+                [0.400, 0.663, 0.985, 0.541, 0.094],
+                [0.675, 0.812, 0.985, 0.384, 0.169],
             ),
-            Self::YlGnBu => gradient(
-                &[0.0, 0.125, 0.25, 0.375, 0.50, 0.625, 0.75, 0.875, 1.0],
-                &[
+            Self::YlGnBu => even(
+                [
                     1.000, 0.929, 0.780, 0.498, 0.255, 0.114, 0.133, 0.145, 0.031,
                 ],
-                &[
+                [
                     1.000, 0.973, 0.914, 0.804, 0.714, 0.569, 0.369, 0.204, 0.114,
                 ],
-                &[
+                [
                     0.851, 0.694, 0.706, 0.733, 0.769, 0.753, 0.659, 0.580, 0.345,
                 ],
-                255,
             ),
-            Self::YlOrRd => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[1.000, 0.996, 0.992, 0.890, 0.502],
-                &[1.000, 0.851, 0.553, 0.102, 0.000],
-                &[0.800, 0.463, 0.235, 0.110, 0.149],
-                255,
+            Self::YlOrRd => even(
+                [1.000, 0.996, 0.992, 0.890, 0.502],
+                [1.000, 0.851, 0.553, 0.102, 0.000],
+                [0.800, 0.463, 0.235, 0.110, 0.149],
             ),
-            Self::PuBu => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[1.000, 0.816, 0.455, 0.020, 0.008],
-                &[0.969, 0.820, 0.663, 0.439, 0.220],
-                &[0.984, 0.902, 0.812, 0.690, 0.345],
-                255,
+            Self::PuBu => even(
+                [1.000, 0.816, 0.455, 0.020, 0.008],
+                [0.969, 0.820, 0.663, 0.439, 0.220],
+                [0.984, 0.902, 0.812, 0.690, 0.345],
             ),
-            Self::PuBuGn => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[1.000, 0.816, 0.404, 0.008, 0.004],
-                &[0.969, 0.820, 0.663, 0.506, 0.275],
-                &[0.984, 0.902, 0.812, 0.541, 0.212],
-                255,
+            Self::PuBuGn => even(
+                [1.000, 0.816, 0.404, 0.008, 0.004],
+                [0.969, 0.820, 0.663, 0.506, 0.275],
+                [0.984, 0.902, 0.812, 0.541, 0.212],
             ),
-            Self::BuPu => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.969, 0.749, 0.549, 0.533, 0.302],
-                &[0.988, 0.827, 0.588, 0.255, 0.000],
-                &[0.992, 0.902, 0.776, 0.616, 0.294],
-                255,
+            Self::BuPu => even(
+                [0.969, 0.749, 0.549, 0.533, 0.302],
+                [0.988, 0.827, 0.588, 0.255, 0.000],
+                [0.992, 0.902, 0.776, 0.616, 0.294],
             ),
-            Self::Spectral => gradient(
-                &[0.0, 0.25, 0.50, 0.75, 1.0],
-                &[0.620, 0.957, 1.000, 0.400, 0.369],
-                &[0.004, 0.427, 1.000, 0.761, 0.310],
-                &[0.259, 0.263, 0.749, 0.647, 0.635],
-                255,
+            Self::Spectral => even(
+                [0.620, 0.957, 1.000, 0.400, 0.369],
+                [0.004, 0.427, 1.000, 0.761, 0.310],
+                [0.259, 0.263, 0.749, 0.647, 0.635],
             ),
-            Self::Blues => gradient(
-                &[0.0, 0.35, 0.70, 1.0],
-                &[0.969, 0.620, 0.192, 0.031],
-                &[0.984, 0.792, 0.510, 0.188],
-                &[1.000, 0.882, 0.741, 0.420],
-                255,
+            Self::Blues => tinted(
+                [0.969, 0.620, 0.192, 0.031],
+                [0.984, 0.792, 0.510, 0.188],
+                [1.000, 0.882, 0.741, 0.420],
             ),
-            Self::Reds => gradient(
-                &[0.0, 0.35, 0.70, 1.0],
-                &[1.000, 0.988, 0.871, 0.404],
-                &[0.961, 0.682, 0.176, 0.000],
-                &[0.941, 0.569, 0.149, 0.051],
-                255,
+            Self::Reds => tinted(
+                [1.000, 0.988, 0.871, 0.404],
+                [0.961, 0.682, 0.176, 0.000],
+                [0.941, 0.569, 0.149, 0.051],
             ),
-            Self::Greens => gradient(
-                &[0.0, 0.35, 0.70, 1.0],
-                &[0.969, 0.631, 0.192, 0.000],
-                &[0.988, 0.851, 0.639, 0.267],
-                &[0.961, 0.608, 0.329, 0.106],
-                255,
+            Self::Greens => tinted(
+                [0.969, 0.631, 0.192, 0.000],
+                [0.988, 0.851, 0.639, 0.267],
+                [0.961, 0.608, 0.329, 0.106],
             ),
-            Self::Greys => gradient(
-                &[0.0, 0.50, 1.0],
-                &[0.97, 0.52, 0.05],
-                &[0.97, 0.52, 0.05],
-                &[0.97, 0.52, 0.05],
-                255,
-            ),
+            Self::Greys => even([0.97, 0.52, 0.05], [0.97, 0.52, 0.05], [0.97, 0.52, 0.05]),
         };
         if reversed {
             cols.reverse();
@@ -290,47 +261,43 @@ impl NamedPalette {
 /// Parse optional custom colourmap stops from either `"palette_stops": [[t, color], ...]`
 /// or `"palette": [color1, color2, ...]`.
 pub fn parse_custom_palette(v: &Value, theme: Theme) -> Result<Vec<(f64, Color)>, String> {
-    if let Some(arr) = v.array_at("palette_stops") {
-        if arr.len() < 2 {
+    let color = |name: &str, label: &str| {
+        resolve_color(name, Some(theme)).ok_or_else(|| format!("{label}: unknown colour '{name}'"))
+    };
+    if let Some(stops) = v.array_at("palette_stops") {
+        if stops.len() < 2 {
             return Err("\"palette_stops\" requires at least 2 [stop, color] entries".into());
         }
-        let mut out = Vec::with_capacity(arr.len());
-        for (i, item) in arr.iter().enumerate() {
-            let pair = item
+        let read = |(i, stop): (usize, &Value)| {
+            let label = format!("palette_stops[{i}]");
+            let pair = stop
                 .as_array()
-                .ok_or_else(|| format!("palette_stops[{i}] must be [stop, color]"))?;
-            let t = pair
-                .first()
-                .and_then(Value::as_f64)
-                .ok_or_else(|| format!("palette_stops[{i}][0] is not a number"))?;
-            let cstr = pair
-                .get(1)
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("palette_stops[{i}][1] is not a string"))?;
-            let col = resolve_color(cstr, Some(theme))
-                .ok_or_else(|| format!("palette_stops[{i}]: unknown colour '{cstr}'"))?;
-            out.push((t.clamp(0.0, 1.0), col));
-        }
-        out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        return Ok(out);
+                .ok_or_else(|| format!("{label} must be [stop, color]"))?;
+            let at = pair.first().and_then(Value::as_f64);
+            let at = at.ok_or_else(|| format!("{label}[0] is not a number"))?;
+            let name = pair.get(1).and_then(Value::as_str);
+            let name = name.ok_or_else(|| format!("{label}[1] is not a string"))?;
+            Ok((at.clamp(0.0, 1.0), color(name, &label)?))
+        };
+        let stops = stops.iter().enumerate().map(read);
+        let mut stops = stops.collect::<Result<Vec<_>, String>>()?;
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return Ok(stops);
     }
-    if let Some(arr) = v.array_at("palette") {
-        if arr.len() < 2 {
-            return Err("custom \"palette\" array requires at least 2 colours".into());
-        }
-        let n = arr.len();
-        let mut out = Vec::with_capacity(n);
-        for (i, item) in arr.iter().enumerate() {
-            let cstr = item
-                .as_str()
-                .ok_or_else(|| format!("palette[{i}] must be a colour string"))?;
-            let col = resolve_color(cstr, Some(theme))
-                .ok_or_else(|| format!("palette[{i}]: unknown colour '{cstr}'"))?;
-            out.push((i as f64 / (n - 1) as f64, col));
-        }
-        return Ok(out);
+    let Some(names) = v.array_at("palette") else {
+        return Ok(Vec::new());
+    };
+    if names.len() < 2 {
+        return Err("custom \"palette\" array requires at least 2 colours".into());
     }
-    Ok(Vec::new())
+    let read = |(i, name): (usize, &Value)| {
+        let label = format!("palette[{i}]");
+        let name = name
+            .as_str()
+            .ok_or_else(|| format!("{label} must be a colour string"))?;
+        Ok((i as f64 / (names.len() - 1) as f64, color(name, &label)?))
+    };
+    names.iter().enumerate().map(read).collect()
 }
 
 /// Build the 255-entry colour lookup table from `custom_stops` (if non-empty) or built-in `palette`.
@@ -339,38 +306,31 @@ pub fn resolve_palette_colors(
     reversed: bool,
     custom_stops: &[(f64, Color)],
 ) -> Vec<Color> {
-    if !custom_stops.is_empty() {
-        let mut pts = custom_stops.to_vec();
-        if pts[0].0 > 0.0 {
-            pts.insert(0, (0.0, pts[0].1));
-        }
-        if pts.last().unwrap().0 < 1.0 {
-            pts.push((1.0, pts.last().unwrap().1));
-        }
-        let n = 255usize;
-        return (0..n)
-            .map(|i| {
-                let t = i as f64 / (n - 1) as f64;
-                let mut k = 0usize;
-                while k + 1 < pts.len() - 1 && pts[k + 1].0 <= t {
-                    k += 1;
-                }
-                let (t0, c0) = pts[k];
-                let (t1, c1) = pts[k + 1];
-                let u = if (t1 - t0).abs() > 1e-12 {
-                    ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                Color(
-                    c0.0 + u * (c1.0 - c0.0),
-                    c0.1 + u * (c1.1 - c0.1),
-                    c0.2 + u * (c1.2 - c0.2),
-                )
-            })
-            .collect();
+    let (Some(first), Some(last)) = (custom_stops.first(), custom_stops.last()) else {
+        return palette.colors(reversed);
+    };
+    let mut stops = custom_stops.to_vec();
+    if first.0 > 0.0 {
+        stops.insert(0, (0.0, first.1));
     }
-    palette.colors(reversed)
+    if last.0 < 1.0 {
+        stops.push((1.0, last.1));
+    }
+    (0..255)
+        .map(|i| {
+            let t = i as f64 / 254.0;
+            let inner = &stops[1..stops.len() - 1];
+            let k = inner.iter().take_while(|stop| stop.0 <= t).count();
+            let ((t0, c0), (t1, c1)) = (stops[k], stops[k + 1]);
+            let u = if (t1 - t0).abs() > 1e-12 {
+                ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mix = |a: f64, b: f64| a + u * (b - a);
+            Color(mix(c0.0, c1.0), mix(c0.1, c1.1), mix(c0.2, c1.2))
+        })
+        .collect()
 }
 
 /// Quantize a continuous 255-entry colour table into `n` discrete evenly sampled bands (matching
@@ -545,5 +505,37 @@ mod tests {
             ),
             1
         );
+    }
+
+    #[test]
+    fn a_colour_scale_covers_its_whole_range() {
+        let continuous = |range, log| {
+            ColorScale::new((NamedPalette::Viridis, false, &[]), None, None, range, log)
+        };
+        for (range, log, middle) in [
+            ((-4.0, 4.0), false, 0.0),
+            ((1e-20, 1.0), true, 1e-10),
+            ((1.0, 100.0), true, 10.0),
+        ] {
+            let scale = continuous(range, log);
+            for (z, index) in [(range.0, 0), (middle, 127), (range.1, 254)] {
+                assert_eq!(scale.index(z), index, "{z} in {range:?}");
+                let value = scale.value(index as f64 / 254.0);
+                assert!((value - z).abs() <= 1e-9 * range.1, "{value} for {z}");
+            }
+            assert_eq!(scale.index(2.0 * range.1), 254);
+        }
+    }
+
+    #[test]
+    fn a_colour_scale_with_levels_has_a_colour_for_every_bin() {
+        let palette = (NamedPalette::Viridis, false, &[][..]);
+        let levels = [0.0, 1.0, 10.0, 100.0];
+        let scale = ColorScale::new(palette, Some(&levels), Some(9), (0.0, 100.0), false);
+        assert_eq!((scale.colors.len(), scale.divisions), (3, 3));
+        let indices = [-1.0, 0.5, 1.0, 9.0, 10.0, 500.0].map(|z| scale.index(z));
+        assert_eq!(indices, [0, 0, 1, 1, 2, 2]);
+        // a range that is upside down still has a colour for every value
+        assert!(color_index_for(3.0, 5.0, 1.0, false, 0.0, 0.0, None, 4) < 4);
     }
 }
