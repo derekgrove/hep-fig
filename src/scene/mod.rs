@@ -5,6 +5,7 @@
 //! [`crate::render`].
 
 pub mod archetypes;
+mod fields;
 pub mod layout;
 pub mod render;
 pub mod spec;
