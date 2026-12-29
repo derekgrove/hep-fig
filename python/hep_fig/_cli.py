@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from ._native import run_cli
+from ._engine import run_cli
 
 
 def main(argv: list[str] | None = None) -> None:
