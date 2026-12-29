@@ -586,11 +586,14 @@ fn lower_pad(
                 }));
             }
             let is_significance = kind == "significance";
-            let values = given_values.unwrap_or_else(|| {
-                compared.map_or_else(Vec::new, |(data, model)| {
+            let values = match (given_values, compared) {
+                (Some(values), _) => values,
+                (None, Some((data, model))) => {
                     deviations(data, model, model_errors.as_ref(), is_significance)
-                })
-            });
+                        .map_err(|e| format!("{owner}.{e}"))?
+                }
+                (None, None) => Vec::new(),
+            };
             let largest = values.iter().fold(0.0f64, |max, x| max.max(x.abs()));
             let limit = if largest <= 2.7 {
                 3.0
@@ -704,27 +707,30 @@ fn deviations(
     model: &[f64],
     model_errors: Option<&ErrorPair>,
     is_significance: bool,
-) -> Vec<f64> {
+) -> Result<Vec<f64>, String> {
     let deviation = |(i, &m): (usize, &f64)| {
         let n = data.values[i];
         if !(n.is_finite() && m.is_finite() && m > 0.0) {
-            return 0.0;
+            return Ok(0.0);
         }
         let (data_errors, model_errors) = if n >= m {
             (&data.errors.0, model_errors.map(|e| &e.1))
         } else {
             (&data.errors.1, model_errors.map(|e| &e.0))
         };
-        let model_error = model_errors.map_or(0.0, |e| e[i].max(0.0));
+        let model_error = match model_errors {
+            None => 0.0,
+            // The errors can be those of a stack or of an overlay with other bins than this model.
+            Some(errors) => errors.get(i).map(|e| e.max(0.0)).ok_or_else(|| {
+                let (given, needed) = (errors.len(), model.len());
+                format!("model_errors length ({given}) != {needed}")
+            })?,
+        };
         if is_significance {
-            return cousins_highland_significance(n, m, model_error);
+            return Ok(cousins_highland_significance(n, m, model_error));
         }
         let error = data_errors[i].max(0.0).hypot(model_error);
-        if error > 0.0 {
-            (n - m) / error
-        } else {
-            0.0
-        }
+        Ok(if error > 0.0 { (n - m) / error } else { 0.0 })
     };
     model.iter().enumerate().map(deviation).collect()
 }

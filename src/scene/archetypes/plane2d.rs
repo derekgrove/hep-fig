@@ -442,11 +442,12 @@ impl<'a> Plane<'a> {
         };
         let y = edge(x);
         let side = if is_above { 1.0 } else { -1.0 };
+        let has_size = |length: f64| length > 1e-9 && length < f64::INFINITY;
         let (width, height) = ((x_max - x_min).abs(), (y_max - y_min).abs());
         if self.log_y && y_min > 0.0 && y_max > y_min && y > 0.0 {
             let factor = (y_max / y_min).powf(0.032);
             (x, if is_above { y * factor } else { y / factor })
-        } else if !self.log_x && width > 1e-9 && height > 1e-9 {
+        } else if !self.log_x && has_size(width) && has_size(height) {
             // Away from the edge at a right angle as it is drawn, so that a steep edge keeps the same distance.
             let (du, dv) = ((b.0 - a.0) / width, (b.1 - a.1) / height);
             let length = du.hypot(dv).max(1e-9);
