@@ -115,8 +115,7 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
     let meta = &spec.meta;
     let (canvas, rect) = page(meta, W, H);
     let (xmin, xmax) = meta.x_range.unwrap_or_else(|| {
-        extremes(spec.curves.iter().flat_map(|c| c.x.iter().copied()))
-            .unwrap_or((f64::INFINITY, f64::NEG_INFINITY))
+        extremes(spec.curves.iter().flat_map(|c| c.x.iter().copied())).unwrap_or((0.0, 1.0))
     });
     let (ymin, ymax) = meta.y_range.unwrap_or_else(|| {
         let values = spec.curves.iter().flat_map(|c| c.y.iter().copied());
@@ -141,7 +140,7 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
             let f = fig.frame;
             if level > f.ymin && level < f.ymax {
                 fig.level(level, (Color(0.45, 0.45, 0.45), 1.6, LineStyle::Dashed));
-                let (x, y) = (f.x1 - 24.0, f.py(level) - 7.0);
+                let (x, y) = (f.x1 - 24.0, fig.py(level) - 7.0);
                 fig.text(name, x, y, 0.030, 31)
                     .color(Color(0.35, 0.35, 0.35))
                     .draw(&mut fig.canvas, &fig.pad);

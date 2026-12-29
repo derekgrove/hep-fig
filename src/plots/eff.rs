@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::json::Fields as _;
 use crate::render::axis::{self, Side, VerticalAxis};
+use crate::render::pad::Frame;
 use crate::render::{Color, Stroke};
 
 use super::pads::{self, page, row, Figure, Marker};
@@ -117,17 +118,24 @@ impl EffSpec {
         pads::load(path, Self::from_json)
     }
 
-    /// The x range from the left end of the first bin to the right end of the last.
+    /// The x range from the left end of the first bin to the right end of the last. A log axis starts at 0.001, or a
+    /// decade below its end if that is lower still.
     fn x_range(&self) -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
         for s in &self.series {
-            for ((x, left), right) in s.x.iter().zip(&s.x_lo).zip(&s.x_hi) {
-                lo = lo.min(x - left);
-                hi = hi.max(x + right);
+            for i in 0..s.x.len() {
+                lo = lo.min(s.x[i] - s.x_lo[i]);
+                hi = hi.max(s.x[i] + s.x_hi[i]);
             }
         }
-        (if self.meta.log_x { lo.max(1e-3) } else { lo }, hi)
+        if lo == f64::INFINITY {
+            (lo, hi) = (0.0, 1.0);
+        }
+        if self.meta.log_x {
+            lo = lo.max(if hi > 1e-3 { 1e-3 } else { 0.1 * hi });
+        }
+        (lo, hi)
     }
 
     /// Every other series divided by the reference, point by point, where both are above zero.
@@ -293,12 +301,15 @@ fn draw_ratio(fig: &mut Figure, spec: &EffSpec) {
         let reach = (reach * 1.25).clamp(0.12, 0.6);
         ((1.0 - reach).max(0.0), 1.0 + reach)
     });
-    let (xmin, xmax) = (fig.frame.xmin, fig.frame.xmax);
-    let mut f = fig
-        .rect
-        .frame(0.14, 0.04, 0.12, 0.69, xmin, xmax, ymin, ymax);
-    f.logx = meta.log_x;
-    fig.open_frame(f);
+    fig.open_frame(Frame {
+        top: fig.rect.y(1.0 - 0.69),
+        bottom: fig.rect.y(0.12),
+        ymin,
+        ymax,
+        logy: false,
+        ..fig.frame
+    });
+    let f = fig.frame;
 
     let xdiv = if f.logx {
         axis::log(f.xmin, f.xmax, 6, (f.x1 - f.x0) / fig.rect.w)

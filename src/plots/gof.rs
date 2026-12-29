@@ -189,23 +189,23 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
     for (edge, &count) in edges.windows(2).zip(counts) {
         if count > 0.0 {
             let (x0, top) = fig.at(edge[0], count);
-            let x1 = f.px(edge[1]);
+            let x1 = fig.px(edge[1]);
             fig.canvas
                 .root_box(x0, top, x1, f.bottom, toy_fill.0, toy_fill.1);
             fig.obstacles.push_rect(x0, top, x1, f.bottom, 0.75);
             if edge[1] > observed {
-                let x0 = f.px(edge[0].max(observed));
+                let x0 = fig.px(edge[0].max(observed));
                 fig.canvas
                     .root_box(x0, top, x1, f.bottom, tail_fill.0, tail_fill.1);
             }
         }
     }
     let mut outline = Vec::with_capacity(2 * counts.len() + 2);
-    outline.push((f.px(first), f.bottom));
+    outline.push((fig.px(first), f.bottom));
     for (edge, count) in edges.windows(2).zip(counts) {
         outline.extend([edge[0], edge[1]].map(|x| fig.at(x, count.max(f.ymin))));
     }
-    outline.push((f.px(last), f.bottom));
+    outline.push((fig.px(last), f.bottom));
     fig.curve(outline, toy_outline, 1.0);
 
     if let Some(k) = spec.ndof {

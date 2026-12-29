@@ -33,6 +33,12 @@ pub(super) fn load<T>(
     from_json(&text).map_err(named)
 }
 
+/// The decimals under "precision", 2 if not given. No double has more than 1074.
+pub(super) fn precision(v: &Value) -> usize {
+    let given = v.get("precision").and_then(Value::as_u64);
+    given.map_or(2, |n| n.min(1074) as usize)
+}
+
 /// The smallest and largest of the finite `values`, if there are any.
 pub(super) fn extremes(values: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
     values
@@ -116,9 +122,17 @@ impl<'a> Figure<'a> {
         figure
     }
 
-    /// Go on in `frame`, painted white.
+    /// Go on in `frame`, painted white, with its ranges made [`showable`].
     pub fn open_frame(&mut self, frame: Frame) {
-        self.frame = frame;
+        let (xmin, xmax) = showable(frame.xmin, frame.xmax, frame.logx);
+        let (ymin, ymax) = showable(frame.ymin, frame.ymax, frame.logy);
+        self.frame = Frame {
+            xmin,
+            xmax,
+            ymin,
+            ymax,
+            ..frame
+        };
         self.box_frame(Some(Color::WHITE), None);
     }
 
@@ -208,10 +222,17 @@ impl<'a> Figure<'a> {
         self.text(text, 0.0, 0.0, size, 12).size(&self.pad).width
     }
 
-    /// The canvas pixel of a point of the plot.
+    /// The canvas pixel of a point of the plot, however far outside the frame that is.
     pub fn at(&self, x: f64, y: f64) -> (f64, f64) {
-        let f = &self.frame;
-        (f.px(f.ux(x)), f.py(f.uy(y)))
+        (self.px(x), self.py(y))
+    }
+
+    pub fn px(&self, x: f64) -> f64 {
+        finite(self.frame.px(self.frame.ux(x)))
+    }
+
+    pub fn py(&self, y: f64) -> f64 {
+        finite(self.frame.py(self.frame.uy(y)))
     }
 
     /// Clip what follows to the frame.
@@ -223,8 +244,7 @@ impl<'a> Figure<'a> {
 
     /// A line across the frame at height `y` of the plot.
     pub fn level(&mut self, y: f64, (color, width, style): (Color, f64, LineStyle)) {
-        let f = &self.frame;
-        let py = f.py(f.uy(y));
+        let (f, py) = (self.frame, self.py(y));
         let pen = style.stroke(&self.canvas, color, width);
         self.canvas.line(f.x0, py, f.x1, py, &pen);
     }
@@ -335,8 +355,88 @@ impl<'a> Figure<'a> {
     }
 }
 
+/// A pixel position that overflowed is put a million pixels off the page.
+fn finite(v: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        1e6f64.copysign(v)
+    }
+}
+
+/// A range an axis can show: finite, rising and, on a log axis, with an end above zero.
+fn showable(lo: f64, hi: f64, log: bool) -> (f64, f64) {
+    // far enough from the largest double that the width of the range is still a number
+    let (lo, hi) = (lo.clamp(-1e307, 1e307), hi.clamp(-1e307, 1e307));
+    if lo.is_nan() || hi.is_nan() {
+        (0.0, 1.0)
+    } else if log && hi <= 1e-300 {
+        (0.1, 1.0)
+    } else if hi > lo {
+        (lo, hi)
+    } else if log {
+        (0.5 * hi, 2.0 * hi)
+    } else {
+        let room = (1e-3 * lo.abs()).max(0.5);
+        (lo - room, lo + room)
+    }
+}
+
 /// Whether `v` is between `lo` and `hi`, give or take a millionth of the range.
 pub(super) fn within(v: f64, lo: f64, hi: f64) -> bool {
     let slack = (hi - lo).abs() * 1e-6 + 1e-9;
     v >= lo - slack && v <= hi + slack
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_range_becomes_one_an_axis_can_show() {
+        assert_eq!(showable(1.0, 2.0, false), (1.0, 2.0));
+        assert_eq!(showable(1.0, 2.0, true), (1.0, 2.0));
+        assert_eq!(showable(3.0, 3.0, false), (2.5, 3.5));
+        assert_eq!(showable(-1e6, -1e6, false), (-1.001e6, -9.99e5));
+        assert_eq!(showable(3.0, 3.0, true), (1.5, 6.0));
+        assert_eq!(showable(-5.0, 0.0, true), (0.1, 1.0));
+        assert_eq!(showable(5.0, -5.0, false), (4.5, 5.5));
+        let (inf, nan) = (f64::INFINITY, f64::NAN);
+        for (lo, hi) in [
+            (-inf, inf),
+            (nan, nan),
+            (inf, inf),
+            (-inf, -inf),
+            (1.0, nan),
+        ] {
+            for log in [false, true] {
+                let (a, b) = showable(lo, hi, log);
+                assert!((b - a).is_finite() && b > a, "{lo} {hi} {log}: {a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn extremes_skip_what_is_not_finite() {
+        let values = [f64::NAN, 2.0, f64::INFINITY, -1.0, f64::NEG_INFINITY];
+        assert_eq!(extremes(values), Some((-1.0, 2.0)));
+        assert_eq!(extremes([f64::NAN]), None);
+        assert_eq!(extremes([]), None);
+    }
+
+    #[test]
+    fn within_forgives_a_millionth_of_the_range() {
+        assert!(within(10.000_001, 0.0, 10.0));
+        assert!(!within(10.001, 0.0, 10.0));
+        assert!(!within(f64::NAN, 0.0, 10.0));
+    }
+
+    #[test]
+    fn decimals_stop_where_a_double_does() {
+        let precision_of = |v: Value| precision(&serde_json::json!({ "precision": v }));
+        assert_eq!(precision_of(3.into()), 3);
+        assert_eq!(precision_of(u64::MAX.into()), 1074);
+        assert_eq!(precision_of((-1).into()), 2);
+        assert_eq!(precision_of("3".into()), 2);
+    }
 }

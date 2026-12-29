@@ -113,7 +113,7 @@ impl ForestSpec {
             ref_err: v.f64_at("ref_err").map(f64::abs),
             ref_label: v.str_at("ref_label").unwrap_or("SM prediction").to_string(),
             show_values: v.bool_at("show_values").unwrap_or(true),
-            precision: v.get("precision").and_then(Value::as_u64).unwrap_or(2) as usize,
+            precision: pads::precision(&v),
             unit: v.string_at("unit"),
         })
     }
@@ -207,12 +207,12 @@ fn draw_reference(fig: &mut Figure, spec: &ForestSpec) {
     };
     let f = fig.frame;
     if let Some(err) = spec.ref_err.filter(|&err| err > 0.0) {
-        let (left, right) = (f.px(value - err), f.px(value + err));
+        let (left, right) = (fig.px(value - err), fig.px(value + err));
         fig.canvas
             .root_box(left, f.top, right, f.bottom, hex(REFERENCE), 0.20);
     }
     let pen = LineStyle::Dashed.stroke(&fig.canvas, hex(REFERENCE), 1.8);
-    let x = f.px(value);
+    let x = fig.px(value);
     fig.canvas.line(x, f.top, x, f.bottom, &pen);
 }
 
@@ -229,7 +229,7 @@ fn draw_entry(fig: &mut Figure, e: &ForestEntry, y: f64) {
         fig.canvas.line(f.x0, top, f.x1, top, &pen);
     }
 
-    let (left, right) = (f.px(e.value - e.tot_lo), f.px(e.value + e.tot_hi));
+    let (left, right) = (fig.px(e.value - e.tot_lo), fig.px(e.value + e.tot_hi));
     let total = Stroke::solid(e.color, TOTAL_PEN * unit);
     fig.canvas.line(left, y, right, y, &total);
     let cap = 5.5;
@@ -240,7 +240,7 @@ fn draw_entry(fig: &mut Figure, e: &ForestEntry, y: f64) {
     }
     if let (Some(lo), Some(hi)) = (e.stat_lo, e.stat_hi) {
         if lo > 0.0 || hi > 0.0 {
-            let (left, right) = (f.px(e.value - lo), f.px(e.value + hi));
+            let (left, right) = (fig.px(e.value - lo), fig.px(e.value + hi));
             let stat = Stroke::solid(e.color, STAT_PEN * unit);
             fig.canvas.line(left, y, right, y, &stat);
         }
@@ -254,7 +254,7 @@ fn draw_entry(fig: &mut Figure, e: &ForestEntry, y: f64) {
     };
     let clip = e.clip_markers.unwrap_or(fig.meta.clip_markers);
     let inside = within(e.value, f.xmin, f.xmax);
-    fig.marker_at((f.px(e.value), y), inside, marker, clip);
+    fig.marker_at((fig.px(e.value), y), inside, marker, clip);
 }
 
 /// The key at height `y`, in the strip above the rows: what the bars mean, and the reference.
@@ -312,12 +312,13 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     let (xmin, xmax) = meta.x_range.unwrap_or_else(|| spec.x_range());
     let right_margin = if spec.show_values { 0.23 } else { 0.04 };
     let (bottom, top) = (BOTTOM / rect.h, TOP / rect.h);
-    let whole = rect.frame(0.23, right_margin, bottom, top, xmin, xmax, 0.0, n as f64);
+    let frame = rect.frame(0.23, right_margin, bottom, top, xmin, xmax, 0.0, n as f64);
+    let mut fig = Figure::new(canvas, rect, meta, frame);
+    let whole = fig.frame;
     let rows = Frame {
         top: whole.top + KEY,
         ..whole
     };
-    let mut fig = Figure::new(canvas, rect, meta, whole);
     let xdiv = axis::linear(whole.xmin, whole.xmax, 508);
     fig.x_axis(&xdiv, 0.010, rows.top);
 

@@ -222,7 +222,7 @@ impl BrazilSpec {
             .chain(&self.ref_line)
             .copied()
             .filter(|&y| !log || y > 0.0);
-        let (lowest, highest) = extremes(values).unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
+        let (lowest, highest) = extremes(values).unwrap_or((1.0, 1.0));
         let inside = self.meta.theme.label_loc.is_inside();
         if log {
             let lo = (lowest * 0.5).max(1e-6);

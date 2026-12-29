@@ -108,7 +108,6 @@ impl MatrixSpec {
             }
         }
         let clamped = |key: &str, lo: f64, hi: f64| v.f64_at(key).map(|x| x.clamp(lo, hi));
-        let count = |key: &str| v.get(key).and_then(Value::as_u64).map(|n| n as usize);
         Ok(MatrixSpec {
             meta,
             x_labels,
@@ -120,7 +119,10 @@ impl MatrixSpec {
             palette,
             palette_reversed,
             custom_palette,
-            n_levels: count("n_levels").map(|n| n.clamp(2, 255)),
+            n_levels: v
+                .get("n_levels")
+                .and_then(Value::as_u64)
+                .map(|n| n.clamp(2, 255) as usize),
             z_levels,
             log_z: v
                 .bool_at("log_z")
@@ -131,7 +133,7 @@ impl MatrixSpec {
                 .str_at("z_title")
                 .unwrap_or("Correlation coefficient")
                 .to_string(),
-            precision: count("precision").unwrap_or(2),
+            precision: pads::precision(&v),
             show_values: v.bool_at("show_values").unwrap_or(true),
         })
     }
