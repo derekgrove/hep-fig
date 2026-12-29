@@ -9,10 +9,10 @@
 //! signals. Merged processes add their yields and their errors in quadrature, and exact asymmetric Garwood data errors
 //! are preserved alongside the symmetric average.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
-use crate::groups::Pattern;
-use crate::shapes::Fit;
+use crate::groups::{merge_processes, wildcard, Pattern};
+use crate::shapes::{Channel, Data, Fit};
 
 /// One histogram over the figure's channels.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,16 +59,9 @@ pub const ABSENT: f64 = 1e-7;
 /// Is this process a signal under the default naming rules (`sig`, `sig_*`, `sig-*`, `*_sig`, `*_sig_*`, or
 /// containing `signal`, case-insensitive)?
 pub fn is_signal(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower == "sig"
-        || lower == "signal"
-        || lower.starts_with("sig_")
-        || lower.starts_with("sig-")
-        || lower.ends_with("_sig")
-        || lower.ends_with("-sig")
-        || lower.contains("_sig_")
-        || lower.contains("-sig-")
-        || lower.contains("signal")
+    let name = name.to_ascii_lowercase();
+    let has_word = |separator: char| name.split(separator).any(|word| word == "sig");
+    name.contains("signal") || has_word('_') || has_word('-')
 }
 
 /// Is this process a signal given optional user wildcard patterns (`--signal`)?
@@ -77,13 +70,13 @@ pub fn is_signal_with(name: &str, patterns: &[String]) -> bool {
     if patterns.is_empty() {
         is_signal(name)
     } else {
-        patterns.iter().any(|p| crate::groups::wildcard(p, name))
+        patterns.iter().any(|p| wildcard(p, name))
     }
 }
 
 /// Is this one of Combine's summary histograms (`total`, `total_background`, `total_signal`, `total_*`)?
 fn is_total_summary(name: &str) -> bool {
-    matches!(name, "total" | "total_background" | "total_signal") || name.starts_with("total_")
+    name == "total" || name.starts_with("total_")
 }
 
 /// Collect the channels' yields from `fit` and merge the backgrounds by `merges`.
@@ -99,114 +92,98 @@ pub fn build_with_signals(
     merges: &[Pattern],
     signals: &[String],
 ) -> StackData {
-    let channels: Vec<String> = channels
-        .iter()
-        .filter(|c| fit.channels.contains_key(*c))
-        .cloned()
-        .collect();
+    let known = channels.iter().filter(|c| fit.channels.contains_key(*c));
+    let channels: Vec<String> = known.cloned().collect();
+    let found: Vec<&Channel> = channels.iter().map(|c| &fit.channels[c]).collect();
     let n = channels.len();
-    let mut bkg: BTreeMap<String, Series> = BTreeMap::new();
-    let mut sig: BTreeMap<String, Series> = BTreeMap::new();
-    let mut data: Option<Series> = None;
-    let mut data_err_lo: Option<Vec<f64>> = None;
-    let mut data_err_hi: Option<Vec<f64>> = None;
-    let mut total_bkg: Option<Series> = None;
-    let mut has_total_bkg = vec![false; n];
-    for (i, c) in channels.iter().enumerate() {
-        let ch = &fit.channels[c];
-        if let Some(d) = ch.data {
-            let s = data.get_or_insert_with(|| Series::zeros("data", n));
-            s.values[i] = d.value;
-            s.errors[i] = 0.5 * (d.err_lo + d.err_hi);
-            data_err_lo.get_or_insert_with(|| vec![0.0; n])[i] = d.err_lo;
-            data_err_hi.get_or_insert_with(|| vec![0.0; n])[i] = d.err_hi;
-        }
-        for p in &ch.processes {
-            if p.name == "total_background" {
-                if p.value.is_finite() && p.error.is_finite() {
-                    let tb = total_bkg.get_or_insert_with(|| Series::zeros("total_background", n));
-                    tb.values[i] = p.value;
-                    tb.errors[i] = p.error.abs();
-                    has_total_bkg[i] = true;
-                }
+
+    let (mut backgrounds, mut signal_layers) = (BTreeMap::new(), BTreeMap::new());
+    for (i, channel) in found.iter().enumerate() {
+        for p in &channel.processes {
+            // Negative yields, and yields of zero with an uncertainty, count.
+            let is_absent = p.value.abs() < ABSENT && p.error.abs() < ABSENT;
+            if is_absent || is_total_summary(&p.name) {
                 continue;
             }
-            if is_total_summary(&p.name) {
-                continue;
-            }
-            // Keep negative-yield components and zero-yield components with nonzero uncertainty;
-            // skip only genuinely absent / empty template placeholders.
-            if p.value.abs() < ABSENT && p.error.abs() < ABSENT {
-                continue;
-            }
-            let target = if is_signal_with(&p.name, signals) {
-                &mut sig
+            let layers = if is_signal_with(&p.name, signals) {
+                &mut signal_layers
             } else {
-                &mut bkg
+                &mut backgrounds
             };
-            let s = target
+            let layer = layers
                 .entry(p.name.clone())
                 .or_insert_with(|| Series::zeros(&p.name, n));
-            s.values[i] = p.value;
-            s.errors[i] = p.error;
+            layer.values[i] = p.value;
+            layer.errors[i] = p.error;
         }
     }
-    // If some channels provided `total_background` and others did not, backfill the missing channels
-    // from the unfloored sum and quadrature error of the individual backgrounds.
-    if let Some(tb) = total_bkg.as_mut() {
-        for (i, has) in has_total_bkg.iter().enumerate() {
-            if !has {
-                tb.values[i] = bkg
-                    .values()
-                    .map(|s| s.values[i])
-                    .filter(|v| v.is_finite())
-                    .sum();
-                tb.errors[i] = bkg
-                    .values()
-                    .map(|s| s.errors[i])
-                    .filter(|e| e.is_finite())
-                    .map(|e| e * e)
-                    .sum::<f64>()
-                    .sqrt();
-            }
-        }
-    }
-    let mut merged: BTreeMap<String, Series> = BTreeMap::new();
-    let mut used: HashSet<String> = HashSet::new();
-    for rule in merges {
-        let names: Vec<String> = bkg
-            .keys()
-            .filter(|k| !used.contains(*k) && rule.takes_process(k))
-            .cloned()
-            .collect();
-        if names.is_empty() {
-            continue;
-        }
-        let mut s = Series::zeros(&rule.name, n);
-        for name in &names {
-            let p = &bkg[name];
-            for i in 0..n {
-                s.values[i] += p.values[i];
-                s.errors[i] = s.errors[i].hypot(p.errors[i]);
-            }
-        }
-        merged.insert(rule.name.clone(), s);
-        used.extend(names);
-    }
-    for (k, s) in bkg {
-        if !used.contains(&k) {
-            merged.insert(k, s);
-        }
-    }
-    let data_errors = data_err_lo.zip(data_err_hi);
+
+    let has_data = found.iter().any(|channel| channel.data.is_some());
+    let none = Data {
+        value: 0.0,
+        err_lo: 0.0,
+        err_hi: 0.0,
+    };
+    let counts: Vec<Data> = found.iter().map(|c| c.data.unwrap_or(none)).collect();
+    let data = has_data.then(|| Series {
+        name: "data".into(),
+        values: counts.iter().map(|d| d.value).collect(),
+        errors: counts.iter().map(|d| 0.5 * (d.err_lo + d.err_hi)).collect(),
+    });
+    let data_errors = has_data.then(|| counts.iter().map(|d| (d.err_lo, d.err_hi)).unzip());
+
     StackData {
+        total_background: total_background(&found, &backgrounds),
         channels,
-        backgrounds: merged.into_values().collect(),
-        signals: sig.into_values().collect(),
+        backgrounds: merge_processes(backgrounds, merges, |name, parts| {
+            let mut sum = Series::zeros(name, n);
+            for part in parts {
+                for i in 0..n {
+                    sum.values[i] += part.values[i];
+                    sum.errors[i] = sum.errors[i].hypot(part.errors[i]);
+                }
+            }
+            sum
+        })
+        .into_values()
+        .collect(),
+        signals: signal_layers.into_values().collect(),
         data,
         data_errors,
-        total_background: total_bkg,
     }
+}
+
+/// The total background that the input gives, if it does for any channel. For the others it is the sum of their
+/// `backgrounds`, with the errors in quadrature.
+fn total_background(
+    channels: &[&Channel],
+    backgrounds: &BTreeMap<String, Series>,
+) -> Option<Series> {
+    let given = |channel: &&Channel| {
+        let mut processes = channel.processes.iter().rev();
+        processes
+            .find(|p| p.name == "total_background" && p.value.is_finite() && p.error.is_finite())
+            .map(|p| (p.value, p.error.abs()))
+    };
+    let given: Vec<Option<(f64, f64)>> = channels.iter().map(given).collect();
+    if given.iter().all(Option::is_none) {
+        return None;
+    }
+    let sum = |i: usize| {
+        let values = backgrounds.values().map(|layer| layer.values[i]);
+        let errors = backgrounds.values().map(|layer| layer.errors[i]);
+        let variance: f64 = errors.filter(|e| e.is_finite()).map(|e| e * e).sum();
+        (values.filter(|v| v.is_finite()).sum(), variance.sqrt())
+    };
+    let totals = given.into_iter().enumerate();
+    let (values, errors) = totals
+        .map(|(i, total)| total.unwrap_or_else(|| sum(i)))
+        .unzip();
+    Some(Series {
+        name: "total_background".into(),
+        values,
+        errors,
+    })
 }
 
 #[cfg(test)]

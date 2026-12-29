@@ -4,97 +4,78 @@
 //! with `BINS = {bin: {"processes": {proc: [value, error]}, "total_background": [v, e], ...}}`. The data errors
 //! are not in the file; they are the Garwood intervals Combine writes for its data graphs.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::Value;
 
+use crate::files;
 use crate::shapes::{garwood, Channel, Data, Fit, Shapes, Yield};
 
-pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let json: Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: not JSON: {e}", path.display()))?;
-    let bad = |what: &str| {
-        format!(
-            "{}: {what}; expected combine-fit's diagnostics.json (from `combine-fit diagnostics <card> --out DIR`)",
-            path.display()
-        )
-    };
-    let channels: Vec<String> = json["bins"]
-        .as_array()
-        .ok_or_else(|| bad("no \"bins\" list"))?
-        .iter()
-        .filter_map(|b| b.as_str().map(str::to_string))
-        .collect();
-    let data = json["data"].as_object();
-    let pair = |v: &Value| -> Option<(f64, f64)> {
-        let a = v.as_array()?;
-        Some((
-            a.first()?.as_f64()?,
-            a.get(1).and_then(Value::as_f64).unwrap_or(0.0),
-        ))
-    };
-    let mut shapes = Shapes {
-        source: path.display().to_string(),
-        channels: channels.clone(),
-        fits: Vec::new(),
-    };
-    for &fit in fits {
-        let bins = json[fit]["bins"].as_object().ok_or_else(|| {
-            let have: Vec<&str> = ["prefit", "fit_b", "fit_s"]
-                .into_iter()
-                .filter(|f| json[*f].is_object())
-                .collect();
-            format!(
-                "{}: no \"{fit}\" in this diagnostics.json (it has: {}){}",
-                path.display(),
-                have.join(", "),
-                if fit == "fit_s" {
-                    "; combine-fit leaves it out with --skip-sb"
-                } else {
-                    ""
-                }
-            )
-        })?;
-        let mut out = Fit {
-            channels: HashMap::new(),
-        };
-        for name in &channels {
-            let mut ch = Channel::default();
-            if let Some(b) = bins.get(name) {
-                if let Some(procs) = b["processes"].as_object() {
-                    for (p, v) in procs {
-                        if let Some((value, error)) = pair(v) {
-                            ch.processes.push(Yield {
-                                name: p.clone(),
-                                value,
-                                error,
-                            });
-                        }
-                    }
-                }
-                for total in ["total_background", "total_signal", "total"] {
-                    if let Some((value, error)) = pair(&b[total]) {
-                        ch.processes.push(Yield {
-                            name: total.into(),
-                            value,
-                            error,
-                        });
-                    }
-                }
+/// `[value, error]`, where the error may be missing.
+fn read_yield(name: &str, pair: &Value) -> Option<Yield> {
+    Some(Yield {
+        name: name.into(),
+        value: pair.get(0)?.as_f64()?,
+        error: pair.get(1).and_then(Value::as_f64).unwrap_or(0.0),
+    })
+}
+
+fn read_channel(bin: &Value, data: Option<f64>) -> Channel {
+    let processes = bin["processes"].as_object().into_iter().flatten();
+    let processes = processes.map(|(name, pair)| (name.as_str(), pair));
+    let totals = ["total_background", "total_signal", "total"].map(|name| (name, &bin[name]));
+    Channel {
+        processes: processes
+            .chain(totals)
+            .filter_map(|(name, pair)| read_yield(name, pair))
+            .collect(),
+        data: data.map(|value| {
+            let (err_lo, err_hi) = garwood(value);
+            Data {
+                value,
+                err_lo,
+                err_hi,
             }
-            if let Some(n) = data.and_then(|d| d.get(name)).and_then(Value::as_f64) {
-                let (lo, hi) = garwood(n);
-                ch.data = Some(Data {
-                    value: n,
-                    err_lo: lo,
-                    err_hi: hi,
-                });
-            }
-            out.channels.insert(name.clone(), ch);
-        }
-        shapes.fits.push((fit.to_string(), out));
+        }),
     }
-    Ok(shapes)
+}
+
+pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
+    let shapes = files::read(path, |text| parse(text, fits))?;
+    Ok(Shapes {
+        source: path.display().to_string(),
+        ..shapes
+    })
+}
+
+fn parse(text: &str, fits: &[&str]) -> Result<Shapes, String> {
+    let json: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+    let channels = json["bins"].as_array().ok_or("no \"bins\" list; expected combine-fit's diagnostics.json (from `combine-fit diagnostics <card> --out DIR`)")?;
+    let channels = channels.iter().filter_map(Value::as_str);
+    let read_fit = |&fit: &&str| {
+        let bins = json[fit]["bins"].as_object().ok_or_else(|| {
+            let mut there = vec!["prefit", "fit_b", "fit_s"];
+            there.retain(|fit| json[*fit].is_object());
+            let there = there.join(", ");
+            let hint = match fit {
+                "fit_s" => "; combine-fit leaves it out with --skip-sb",
+                _ => "",
+            };
+            format!("no \"{fit}\" in this diagnostics.json (it has: {there}){hint}")
+        })?;
+        let read = |name: &str| {
+            let bin = bins.get(name).unwrap_or(&Value::Null);
+            (
+                name.to_string(),
+                read_channel(bin, json["data"][name].as_f64()),
+            )
+        };
+        let channels = channels.clone().map(read).collect();
+        Ok((fit.to_string(), Fit { channels }))
+    };
+    Ok(Shapes {
+        source: String::new(),
+        fits: fits.iter().map(read_fit).collect::<Result<_, String>>()?,
+        channels: channels.map(String::from).collect(),
+    })
 }

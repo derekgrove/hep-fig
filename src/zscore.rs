@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use hep_root::{Histogram1D, LocalFile, RootFile};
 
-type R<T> = hep_root::Result<T>;
+use crate::files;
 
 /// An axis's drawing attributes (`TAttAxis`) and range.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,31 +49,39 @@ impl Histogram {
         self.xaxis.bins
     }
 
+    /// The low and high edge of a bin whose edges are listed.
+    fn listed_edges(&self, i: usize) -> Option<(f64, f64)> {
+        let is_listed = !self.edges.is_empty() && (1..=self.bins()).contains(&i);
+        is_listed.then(|| (self.edges[i - 1], self.edges[i]))
+    }
+
+    /// The bin width of an axis with equal bins.
+    fn equal_width(&self) -> f64 {
+        (self.xaxis.max - self.xaxis.min) / self.xaxis.bins as f64
+    }
+
     /// `TAxis::GetBinLowEdge` (any bin; outside 1..=bins the fixed-width formula, as ROOT computes it).
     pub fn low_edge(&self, i: usize) -> f64 {
-        if !self.edges.is_empty() && (1..=self.bins()).contains(&i) {
-            return self.edges[i - 1];
+        match self.listed_edges(i) {
+            Some((low, _)) => low,
+            None => self.xaxis.min + (i as f64 - 1.0) * self.equal_width(),
         }
-        let w = (self.xaxis.max - self.xaxis.min) / self.xaxis.bins as f64;
-        self.xaxis.min + (i as f64 - 1.0) * w
     }
 
     /// `TAxis::GetBinWidth`.
     pub fn width(&self, i: usize) -> f64 {
-        if !self.edges.is_empty() {
-            let i = i.clamp(1, self.bins());
-            return self.edges[i] - self.edges[i - 1];
+        match self.listed_edges(i.max(1).min(self.bins())) {
+            Some((low, high)) => high - low,
+            None => self.equal_width(),
         }
-        (self.xaxis.max - self.xaxis.min) / self.xaxis.bins as f64
     }
 
     /// `TAxis::GetBinCenter`.
     pub fn center(&self, i: usize) -> f64 {
-        if !self.edges.is_empty() && (1..=self.bins()).contains(&i) {
-            return 0.5 * (self.edges[i - 1] + self.edges[i]);
+        match self.listed_edges(i) {
+            Some((low, high)) => 0.5 * (low + high),
+            None => self.low_edge(i) + 0.5 * self.equal_width(),
         }
-        let w = (self.xaxis.max - self.xaxis.min) / self.xaxis.bins as f64;
-        self.xaxis.min + (i as f64 - 1.0) * w + 0.5 * w
     }
 
     pub fn content(&self, i: usize) -> f64 {
@@ -100,66 +108,54 @@ impl Histogram {
         if !(self.tsumw == 0.0 && self.entries > 0.0) {
             return [self.tsumw, self.tsumw2, self.tsumwx, self.tsumwx2];
         }
-        let mut s = [0.0; 4];
+        let mut sums = [0.0; 4];
         for i in 1..=self.bins() {
             let (w, x) = (self.contents[i], self.center(i));
-            s[0] += w;
-            s[1] += if self.sumw2.is_empty() {
-                w.abs()
-            } else {
-                self.sumw2[i]
-            };
-            s[2] += w * x;
-            s[3] += w * x * x;
+            sums[0] += w;
+            sums[1] += self.sumw2.get(i).copied().unwrap_or(w.abs());
+            sums[2] += w * x;
+            sums[3] += w * x * x;
         }
-        s
+        sums
     }
 
     /// `TH1::GetMean()`.
     pub fn mean(&self) -> f64 {
-        let s = self.stats();
-        if s[0] == 0.0 {
-            0.0
-        } else {
-            s[2] / s[0]
+        match self.stats() {
+            [0.0, ..] => 0.0,
+            [w, _, wx, _] => wx / w,
         }
     }
 
     /// `TH1::GetStdDev()`.
     pub fn std_dev(&self) -> f64 {
-        let s = self.stats();
-        if s[0] == 0.0 {
-            return 0.0;
+        match self.stats() {
+            [0.0, ..] => 0.0,
+            [w, _, wx, wx2] => (wx2 / w - (wx / w) * (wx / w)).max(0.0).sqrt(),
         }
-        let m = s[2] / s[0];
-        (s[3] / s[0] - m * m).max(0.0).sqrt()
     }
 
     /// `TH1::GetEffectiveEntries()`.
     pub fn effective_entries(&self) -> f64 {
-        let s = self.stats();
-        if s[1] == 0.0 {
-            0.0
-        } else {
-            s[0] * s[0] / s[1]
+        match self.stats() {
+            [_, 0.0, ..] => 0.0,
+            [w, w2, ..] => w * w / w2,
         }
     }
 
     /// `TH1::GetMeanError()`: the standard deviation over sqrt(effective entries).
     pub fn mean_error(&self) -> f64 {
-        let neff = self.effective_entries();
-        if neff > 0.0 {
-            self.std_dev() / neff.sqrt()
-        } else {
-            0.0
-        }
+        self.std_dev_over_root(self.effective_entries())
     }
 
     /// `TH1::GetStdDevError()`: sqrt(variance / (2 effective entries)) for a non-weighted estimate.
     pub fn std_dev_error(&self) -> f64 {
-        let neff = self.effective_entries();
-        if neff > 0.0 {
-            self.std_dev() / (2.0 * neff).sqrt()
+        self.std_dev_over_root(2.0 * self.effective_entries())
+    }
+
+    fn std_dev_over_root(&self, n: f64) -> f64 {
+        if n > 0.0 {
+            self.std_dev() / n.sqrt()
         } else {
             0.0
         }
@@ -214,66 +210,36 @@ impl From<Histogram1D> for Histogram {
 
 /// Parse a one-dimensional histogram object (`RootFile::read_object` bytes) of the classes hep-root reads: `TH1F`,
 /// `TH1D`, `TH1I` and the other integer kinds.
-pub fn parse(class: &str, object: &[u8], origin: u64) -> R<Histogram> {
+pub fn parse(class: &str, object: &[u8], origin: u64) -> hep_root::Result<Histogram> {
     hep_root::histogram::parse_histogram1d(class, object, origin).map(Histogram::from)
 }
 
 /// Every one-dimensional histogram at the top of the file, in key order (latest cycle of each name).
 pub fn load(path: &Path) -> Result<Vec<Histogram>, String> {
-    let e = |x: hep_root::Error| format!("{}: {x}", path.display());
-    let file = RootFile::open(LocalFile::open(path).map_err(e)?).map_err(e)?;
+    let in_file = |e: hep_root::Error| files::in_file(path, e);
+    let file = RootFile::open(LocalFile::open(path).map_err(in_file)?).map_err(in_file)?;
     let latest = hep_root::file::latest_cycles(file.keys());
-    let mut out = Vec::new();
-    for k in file.keys() {
-        if !matches!(k.class_name.as_str(), "TH1F" | "TH1D" | "TH1I")
-            || !latest.iter().any(|l| std::ptr::eq(*l, k))
-        {
-            continue;
-        }
-        out.push(
-            file.histogram(k)
-                .map_err(|x| format!("{}: {}: {x}", path.display(), k.name))?
-                .into(),
-        );
+    let is_wanted = |key: &&hep_root::file::Key| {
+        matches!(key.class_name.as_str(), "TH1F" | "TH1D" | "TH1I")
+            && latest.iter().any(|l| std::ptr::eq(*l, *key))
+    };
+    let read = |key: &hep_root::file::Key| {
+        let histogram = file.histogram(key).map(Histogram::from);
+        histogram.map_err(|e| files::in_file(path, format!("{}: {e}", key.name)))
+    };
+    let wanted = file.keys().iter().filter(is_wanted);
+    let histograms = wanted.map(read).collect::<Result<Vec<_>, _>>()?;
+    if histograms.is_empty() {
+        let nothing = "no TH1F/TH1D/TH1I histograms at the top of the file";
+        return Err(files::in_file(path, nothing));
     }
-    if out.is_empty() {
-        return Err(format!(
-            "{}: no TH1F/TH1D/TH1I histograms at the top of the file",
-            path.display()
-        ));
-    }
-    Ok(out)
+    Ok(histograms)
 }
 
 /// The `Analysis.root` behind an input: the file, `DIR/Analysis.root`, or a run directory's
 /// `datacards/*/Analysis.root` (one per signal point, in name order).
 pub fn resolve(input: &Path) -> Result<Vec<PathBuf>, String> {
-    if input.is_file() {
-        return Ok(vec![input.to_path_buf()]);
-    }
-    if !input.exists() {
-        return Err(format!("{}: no such file or directory", input.display()));
-    }
-    let direct = input.join("Analysis.root");
-    if direct.is_file() {
-        return Ok(vec![direct]);
-    }
-    let mut found: Vec<PathBuf> = std::fs::read_dir(input.join("datacards"))
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.path().join("Analysis.root"))
-                .filter(|p| p.is_file())
-                .collect()
-        })
-        .unwrap_or_default();
-    found.sort();
-    if found.is_empty() {
-        return Err(format!(
-            "{}: found neither Analysis.root nor datacards/*/Analysis.root here",
-            input.display()
-        ));
-    }
-    Ok(found)
+    files::find_per_point(input, "Analysis.root")
 }
 
 #[cfg(test)]

@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::files;
+use crate::json::Fields as _;
+
 /// The limits of one mass point.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Point {
@@ -33,51 +36,49 @@ pub struct Limits {
 }
 
 /// One mass of a signal name: digits, with `p` for the decimal point (`292p5` = 292.5).
-fn mass(s: &str) -> Option<f64> {
-    let (int, frac) = s.split_once('p').unwrap_or((s, "0"));
-    let digits = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
-    (digits(int) && digits(frac)).then(|| format!("{int}.{frac}").parse().ok())?
+fn mass(text: &str) -> Option<f64> {
+    let (whole, fraction) = text.split_once('p').unwrap_or((text, "0"));
+    let is_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !(is_digits(whole) && is_digits(fraction)) {
+        return None;
+    }
+    format!("{whole}.{fraction}").parse().ok()
 }
 
 /// The parent and daughter masses (GeV) of a key: a CollectLimits key (`3000180.0` -> 300, 180) or a signal name
 /// ending in `_<M1>_<M2>`, `p` for a decimal point (`sig_300_292p5`; divided by 100 when M1 is 10000 or more).
 pub fn masses(name: &str) -> Result<(f64, f64), String> {
     let mut parts = name.rsplitn(3, '_');
-    if let (Some(b), Some(a)) = (parts.next(), parts.next()) {
-        if let (Some(a), Some(b)) = (mass(a), mass(b)) {
-            return Ok(if a >= 10000.0 {
-                (a / 100.0, b / 100.0)
-            } else {
-                (a, b)
-            });
-        }
+    let (daughter, parent) = (parts.next().and_then(mass), parts.next().and_then(mass));
+    if let (Some(parent), Some(daughter)) = (parent, daughter) {
+        let unit = if parent >= 10000.0 { 100.0 } else { 1.0 };
+        return Ok((parent / unit, daughter / unit));
     }
-    let k = name
+    let key: f64 = name
         .trim()
-        .parse::<f64>()
-        .map_err(|_| format!("{name}: no masses in the name"))? as i64;
-    Ok(((k / 10000) as f64, (k % 10000) as f64))
+        .parse()
+        .map_err(|_| format!("{name}: no masses in the name"))?;
+    let key = key as i64;
+    Ok(((key / 10000) as f64, (key % 10000) as f64))
 }
 
 /// Parse a limits JSON document; `name` names the figures.
 pub fn parse(text: &str, name: &str) -> Result<Limits, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-    let obj = v
+    let json: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    let entries = json
         .as_object()
         .ok_or("expected {\"<mass point>\": {\"exp0\": r, ...}}")?;
     let mut points = Vec::new();
-    for (key, entry) in obj {
-        let Some(e) = entry.as_object() else { continue };
+    for (key, limits) in entries.iter().filter(|(_, limits)| limits.is_object()) {
         let (mp, mc) = masses(key)?;
-        let get = |k: &str| e.get(k).and_then(|x| x.as_f64());
         points.push(Point {
             key: key.clone(),
             mp,
             mc,
-            exp0: get("exp0"),
-            exp_up: get("exp+1"),
-            exp_down: get("exp-1"),
-            obs: get("obs"),
+            exp0: limits.f64_at("exp0"),
+            exp_up: limits.f64_at("exp+1"),
+            exp_down: limits.f64_at("exp-1"),
+            obs: limits.f64_at("obs"),
         });
     }
     if points.is_empty() {
@@ -91,35 +92,16 @@ pub fn parse(text: &str, name: &str) -> Result<Limits, String> {
 
 /// Read a limits JSON file.
 pub fn load(path: &Path) -> Result<Limits, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let name = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("limits");
-    parse(&text, name).map_err(|e| format!("{}: {e}", path.display()))
+    let name = path.file_stem().and_then(|stem| stem.to_str());
+    files::read(path, |text| parse(text, name.unwrap_or("limits")))
 }
 
 /// The limits file behind an input path: the file itself, or a run directory's
 /// `datacards_Limits.json` (or `datacards/datacards_Limits.json`).
 pub fn resolve(input: &Path) -> Result<PathBuf, String> {
-    if input.is_file() {
-        return Ok(input.to_path_buf());
-    }
-    if !input.exists() {
-        return Err(format!("{}: no such file or directory", input.display()));
-    }
-    for c in [
-        input.join("datacards_Limits.json"),
-        input.join("datacards").join("datacards_Limits.json"),
-    ] {
-        if c.is_file() {
-            return Ok(c);
-        }
-    }
-    Err(format!(
-        "{}: found no datacards_Limits.json here",
-        input.display()
-    ))
+    let names = ["datacards_Limits.json", "datacards/datacards_Limits.json"];
+    let file = files::find(input, &names)?;
+    file.ok_or_else(|| files::in_file(input, "found no datacards_Limits.json here"))
 }
 
 #[cfg(test)]

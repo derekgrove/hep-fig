@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::files;
+use crate::json::Fields as _;
+
 /// One nuisance parameter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
@@ -54,135 +57,83 @@ pub struct Impacts {
 }
 
 fn triple(v: &Value, what: &str) -> Result<[f64; 3], String> {
-    let a = v
+    let list = v
         .as_array()
-        .ok_or(format!("{what}: expected [lo, value, hi]"))?;
-    if a.len() < 3 {
-        return Err(format!("{what}: expected three numbers, got {}", a.len()));
-    }
-    let n = |i: usize| {
-        a[i].as_f64()
-            .ok_or(format!("{what}: not a number: {}", a[i]))
+        .ok_or_else(|| format!("{what}: expected [lo, value, hi]"))?;
+    let [lo, value, hi, ..] = list.as_slice() else {
+        let count = list.len();
+        return Err(format!("{what}: expected three numbers, got {count}"));
     };
-    Ok([n(0)?, n(1)?, n(2)?])
+    let number = |v: &Value| {
+        v.as_f64()
+            .ok_or_else(|| format!("{what}: not a number: {v}"))
+    };
+    Ok([number(lo)?, number(value)?, number(hi)?])
 }
 
 /// Parse an impacts JSON document.
 pub fn parse(text: &str) -> Result<Impacts, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-    let pois_v = v
-        .get("POIs")
-        .and_then(|p| p.as_array())
-        .ok_or("no \"POIs\" list: not a combineTool impacts.json")?;
+    let json: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    let list = |key: &str| {
+        json.array_at(key)
+            .ok_or_else(|| format!("no \"{key}\" list: not a combineTool impacts.json"))
+    };
     let mut pois = Vec::new();
-    for p in pois_v {
-        let name = p
-            .get("name")
-            .and_then(|n| n.as_str())
-            .ok_or("a POI without a name")?
-            .to_string();
-        let fit = triple(
-            p.get("fit").unwrap_or(&Value::Null),
-            &format!("POI {name} fit"),
-        )?;
-        pois.push((name, fit));
+    for poi in list("POIs")? {
+        let name = poi.str_at("name").ok_or("a POI without a name")?;
+        let fit = triple(&poi["fit"], &format!("POI {name} fit"))?;
+        pois.push((name.to_string(), fit));
     }
     if pois.is_empty() {
         return Err("the \"POIs\" list is empty".into());
     }
-    let mut params = Vec::new();
-    for p in v
-        .get("params")
-        .and_then(|p| p.as_array())
-        .ok_or("no \"params\" list: not a combineTool impacts.json")?
-    {
-        let name = p
-            .get("name")
-            .and_then(|n| n.as_str())
-            .ok_or("a parameter without a name")?
-            .to_string();
-        let fit = triple(p.get("fit").unwrap_or(&Value::Null), &format!("{name} fit"))?;
-        let prefit = match p.get("prefit") {
-            Some(x) if !x.is_null() => triple(x, &format!("{name} prefit"))?,
-            _ => [-1.0, 0.0, 1.0],
-        };
-        let kind = p
-            .get("type")
-            .and_then(|t| t.as_str())
-            .unwrap_or("Gaussian")
-            .to_string();
-        let groups = p
-            .get("groups")
-            .and_then(|g| g.as_array())
-            .map(|g| {
-                g.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut poi = Vec::new();
-        let mut impact = Vec::new();
-        for (n, _) in &pois {
-            if let Some(x) = p.get(n) {
-                poi.push((n.clone(), triple(x, &format!("{name} {n}"))?));
-            }
-            if let Some(x) = p.get(format!("impact_{n}")).and_then(|x| x.as_f64()) {
-                impact.push((n.clone(), x));
-            }
-        }
-        params.push(Param {
-            name,
-            fit,
-            prefit,
-            kind,
-            groups,
-            poi,
-            impact,
-        });
-    }
-    let method = v.get("method").and_then(|m| m.as_str()).map(String::from);
+    let params = list("params")?.iter().map(|param| read_param(param, &pois));
     Ok(Impacts {
+        params: params.collect::<Result<_, _>>()?,
+        method: json.str_at("method").map(String::from),
         pois,
-        params,
-        method,
+    })
+}
+
+fn read_param(param: &Value, pois: &[(String, [f64; 3])]) -> Result<Param, String> {
+    let name = param.str_at("name").ok_or("a parameter without a name")?;
+    let fit = triple(&param["fit"], &format!("{name} fit"))?;
+    let prefit = match &param["prefit"] {
+        Value::Null => [-1.0, 0.0, 1.0],
+        given => triple(given, &format!("{name} prefit"))?,
+    };
+    let groups = param.array_at("groups").into_iter().flatten();
+    let (mut poi, mut impact) = (Vec::new(), Vec::new());
+    for (of, _) in pois {
+        if let Some(values) = param.get(of) {
+            poi.push((of.clone(), triple(values, &format!("{name} {of}"))?));
+        }
+        if let Some(size) = param.f64_at(&format!("impact_{of}")) {
+            impact.push((of.clone(), size));
+        }
+    }
+    Ok(Param {
+        name: name.into(),
+        fit,
+        prefit,
+        kind: param.str_at("type").unwrap_or("Gaussian").into(),
+        groups: groups
+            .filter_map(|group| group.as_str().map(String::from))
+            .collect(),
+        poi,
+        impact,
     })
 }
 
 /// Read an impacts JSON file.
 pub fn load(path: &Path) -> Result<Impacts, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    files::read(path, parse)
 }
 
 /// The impacts files behind an input path: the file itself, `DIR/impacts.json`, or a run directory's
 /// `datacards/*/impacts.json` (one per signal point, in name order).
 pub fn resolve(input: &Path) -> Result<Vec<PathBuf>, String> {
-    if input.is_file() {
-        return Ok(vec![input.to_path_buf()]);
-    }
-    if !input.exists() {
-        return Err(format!("{}: no such file or directory", input.display()));
-    }
-    let direct = input.join("impacts.json");
-    if direct.is_file() {
-        return Ok(vec![direct]);
-    }
-    let mut found: Vec<PathBuf> = std::fs::read_dir(input.join("datacards"))
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.path().join("impacts.json"))
-                .filter(|p| p.is_file())
-                .collect()
-        })
-        .unwrap_or_default();
-    found.sort();
-    if found.is_empty() {
-        return Err(format!(
-            "{}: found neither impacts.json nor datacards/*/impacts.json here",
-            input.display()
-        ));
-    }
-    Ok(found)
+    files::find_per_point(input, "impacts.json")
 }
 
 /// How the parameters are ordered (`--sort`).

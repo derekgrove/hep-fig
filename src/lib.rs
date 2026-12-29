@@ -23,6 +23,7 @@
 pub mod cli;
 pub(crate) mod cmd;
 pub mod cutflow;
+mod files;
 pub mod groups;
 pub mod impacts;
 pub mod input;

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::files;
 use crate::stats::gamma_p;
 
 /// One process in one channel: post-fit (or pre-fit) yield and its uncertainty.
@@ -54,12 +55,8 @@ impl Shapes {
 
 /// The canonical fit name: `prefit`, `fit_b` or `fit_s` (also accepted: `shapes_prefit`, `b`, `s`, ...).
 pub fn fit_name(s: &str) -> Option<&'static str> {
-    match s
-        .trim()
-        .trim_start_matches("shapes_")
-        .to_ascii_lowercase()
-        .as_str()
-    {
+    let name = s.trim().trim_start_matches("shapes_").to_ascii_lowercase();
+    match name.as_str() {
         "prefit" | "pre" | "pre-fit" => Some("prefit"),
         "fit_b" | "b" | "postfit" | "postfit_b" | "bonly" => Some("fit_b"),
         "fit_s" | "s" | "postfit_s" | "sb" => Some("fit_s"),
@@ -70,51 +67,46 @@ pub fn fit_name(s: &str) -> Option<&'static str> {
 /// Read the fits `fits` from a fitDiagnostics ROOT file, combine-fit `diagnostics.json`, or
 /// (with the `uhi` feature) a UHI `.json` / `.zip` / UHI-in-RNTuple `.root` file.
 pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "root" => {
-            let fitdiag_res = crate::input::fitdiag::load(path, fits);
-            #[cfg(feature = "uhi")]
-            {
-                let fitdiag_empty_or_err = match &fitdiag_res {
-                    Err(_) => true,
-                    Ok(s) => s.fits.iter().all(|(_, f)| {
-                        f.channels
-                            .values()
-                            .all(|ch| ch.processes.is_empty() && ch.data.is_none())
-                    }),
-                };
-                if fitdiag_empty_or_err {
-                    if let Ok(hists) = crate::input::uhi::load_rntuples(path) {
-                        if !hists.is_empty() {
-                            return crate::input::uhi::shapes_from_histograms(
-                                path.display().to_string(),
-                                &hists,
-                                fits,
-                            );
-                        }
-                    }
-                }
-            }
-            fitdiag_res
-        }
-        "json" => {
-            #[cfg(feature = "uhi")]
-            if crate::input::uhi::is_uhi_json_file(path) {
-                return crate::input::uhi::load_shapes(path, fits);
-            }
-            crate::input::combine_fit::load(path, fits)
-        }
-        #[cfg(feature = "uhi")]
-        "zip" => crate::input::uhi::load_shapes(path, fits),
-        _ => Err(format!(
-            "{}: expected a Combine fitDiagnostics .root file or combine-fit's diagnostics.json",
-            path.display()
+    #[cfg(feature = "uhi")]
+    if let Some(shapes) = load_uhi(path, fits) {
+        return shapes;
+    }
+    match files::extension(path).as_str() {
+        "root" => crate::input::fitdiag::load(path, fits),
+        "json" => crate::input::combine_fit::load(path, fits),
+        _ => Err(files::in_file(
+            path,
+            "expected a Combine fitDiagnostics .root file or combine-fit's diagnostics.json",
         )),
+    }
+}
+
+/// The shapes if the file has UHI histograms. A ROOT file is asked for them only if there is no fit in it.
+#[cfg(feature = "uhi")]
+fn load_uhi(path: &Path, fits: &[&str]) -> Option<Result<Shapes, String>> {
+    use crate::input::{fitdiag, uhi};
+    match files::extension(path).as_str() {
+        "zip" => Some(uhi::load_shapes(path, fits)),
+        "json" => uhi::is_uhi_json_file(path).then(|| uhi::load_shapes(path, fits)),
+        "root" => {
+            let shapes = fitdiag::load(path, fits);
+            let holds_something =
+                |channel: &Channel| !channel.processes.is_empty() || channel.data.is_some();
+            let is_fit = shapes.as_ref().is_ok_and(|shapes| {
+                let mut channels = shapes
+                    .fits
+                    .iter()
+                    .flat_map(|(_, fit)| fit.channels.values());
+                channels.any(holds_something)
+            });
+            if is_fit {
+                return Some(shapes);
+            }
+            let histograms = uhi::load_rntuples(path).ok()?;
+            let source = path.display().to_string();
+            (!histograms.is_empty()).then(|| uhi::shapes_from_histograms(source, &histograms, fits))
+        }
+        _ => None,
     }
 }
 
@@ -142,6 +134,9 @@ fn gamma_quantile(p: f64, a: f64) -> f64 {
     let (mut lo, mut hi) = (0.0, a + 20.0 * a.sqrt() + 20.0);
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
+        if mid == lo || mid == hi {
+            break;
+        }
         if gamma_p(a, mid) < p {
             lo = mid;
         } else {

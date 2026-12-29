@@ -7,10 +7,12 @@
 //!   one figure per combination and run);
 //! - Markdown tables (`SIGNIFICANCE.md`: `| Combination | Run | <signal> ... |`, `—` for missing entries).
 
-use crate::json::Fields as _;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use crate::files;
+use crate::json::Fields as _;
 
 /// One signal's point.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,146 +37,88 @@ pub const MAX_SIGNALS: usize = 20;
 
 /// The file behind an input path (a file or a directory holding one of the supported significance files).
 pub fn resolve(input: &Path) -> Result<PathBuf, String> {
-    if !input.exists() {
-        return Err(format!("{}: no such file or directory", input.display()));
-    }
-    if input.is_file() {
-        return Ok(input.to_path_buf());
-    }
-    for name in [
+    let names = [
         "Significance_datacards.txt",
         "significance_full.json",
         "SIGNIFICANCE.md",
-    ] {
-        let p = input.join(name);
-        if p.is_file() {
-            return Ok(p);
-        }
-    }
-    Err(format!(
-        "{}: found no Significance_datacards.txt, significance_full.json or SIGNIFICANCE.md here",
-        input.display()
-    ))
+    ];
+    let nothing =
+        "found no Significance_datacards.txt, significance_full.json or SIGNIFICANCE.md here";
+    files::find(input, &names)?.ok_or_else(|| files::in_file(input, nothing))
 }
 
 /// Read the significance sets of a file.
 pub fn load(path: &Path) -> Result<Vec<Set>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let sets = match ext.as_str() {
-        "json" => from_json(&text),
-        "md" | "markdown" => from_markdown(&text),
-        _ => Ok(vec![from_text(&text)]),
-    }
-    .map_err(|e| format!("{}: {e}", path.display()))?;
-    if sets.iter().all(|s| s.points.is_empty()) {
-        return Err(format!("{}: no significance values found", path.display()));
+    let sets = files::read(path, |text| match files::extension(path).as_str() {
+        "json" => from_json(text),
+        "md" | "markdown" => from_markdown(text),
+        _ => Ok(vec![from_text(text)]),
+    })?;
+    if sets.iter().all(|set| set.points.is_empty()) {
+        return Err(files::in_file(path, "no significance values found"));
     }
     Ok(sets)
 }
 
 /// `Significance_datacards.txt`: `<signal> <Z>` per line, the first 20 good lines.
 pub fn from_text(text: &str) -> Set {
-    let mut points = Vec::new();
-    for line in text.lines() {
-        if points.len() >= MAX_SIGNALS {
-            break;
-        }
-        let mut it = line.split_whitespace();
-        let (Some(signal), Some(z)) = (it.next(), it.next()) else {
-            continue;
-        };
-        // C++ `iss >> double` reads the leading number of the token
-        let Some(z) = leading_number(z) else { continue };
-        points.push(Point {
-            signal: signal.to_string(),
-            z,
+    let point = |line: &str| {
+        let mut words = line.split_whitespace();
+        Some(Point {
+            signal: words.next()?.to_string(),
+            z: leading_number(words.next()?)?,
             label: None,
-        });
-    }
+        })
+    };
     Set {
         name: String::new(),
-        points,
+        points: text.lines().filter_map(point).take(MAX_SIGNALS).collect(),
     }
 }
 
-/// The number at the start of `s`, as `istream >> double` reads it.
-fn leading_number(s: &str) -> Option<f64> {
-    let b = s.as_bytes();
-    let mut end = 0;
-    let mut best = None;
-    while end < b.len() {
-        end += 1;
-        if let Ok(v) = s[..end].parse::<f64>() {
-            if !s[..end].ends_with(['e', 'E', '+', '-', '.']) || best.is_none() {
-                best = Some(v);
-            }
-        } else if !matches!(b[end - 1], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
-            break;
-        }
-    }
-    best.filter(|v: &f64| v.is_finite())
+/// The number at the start of `text`, as C++'s `istream >> double` reads it.
+fn leading_number(text: &str) -> Option<f64> {
+    let in_number = |c: char| matches!(c, '0'..='9' | '.' | 'e' | 'E' | '+' | '-');
+    let end = text.find(|c| !in_number(c)).unwrap_or(text.len());
+    let number = (1..=end).rev().find_map(|end| text[..end].parse().ok());
+    number.filter(|number: &f64| number.is_finite())
 }
 
-fn z_of(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        Value::Object(o) => o.f64_at("significance"),
-        _ => None,
-    }
+/// The points of `{signal: Z}` or `{signal: {"significance": Z, ..}}`; what has no number is left out.
+fn points_of(signals: &Map<String, Value>) -> Vec<Point> {
+    let points = signals.iter().filter_map(|(signal, value)| {
+        Some(Point {
+            signal: signal.clone(),
+            z: value.as_f64().or_else(|| value.f64_at("significance"))?,
+            label: None,
+        })
+    });
+    points.collect()
 }
 
 /// Single-set `{signal: {significance, q0, best_r}}` or multi-set `{combination: {run: {signal: {..}}}}` JSON.
 pub fn from_json(text: &str) -> Result<Vec<Set>, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-    let top = v.as_object().ok_or("expected a JSON object")?;
-    let is_point = |v: &Value| {
-        v.as_object()
-            .is_some_and(|o| o.contains_key("significance"))
-            || v.is_number()
-    };
+    let json: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+    let top = json.as_object().ok_or("expected a JSON object")?;
+    let is_point = |v: &Value| v.is_number() || v.get("significance").is_some();
     if top.values().all(is_point) {
-        let points = top
-            .iter()
-            .filter_map(|(k, v)| {
-                z_of(v).map(|z| Point {
-                    signal: k.clone(),
-                    z,
-                    label: None,
-                })
-            })
-            .collect();
         return Ok(vec![Set {
             name: String::new(),
-            points,
+            points: points_of(top),
         }]);
     }
     let mut sets = Vec::new();
-    for (comb, runs) in top {
+    for (combination, runs) in top {
         let runs = runs
             .as_object()
-            .ok_or(format!("\"{comb}\" is not an object of runs"))?;
+            .ok_or_else(|| format!("\"{combination}\" is not an object of runs"))?;
         for (run, signals) in runs {
-            let signals = signals
-                .as_object()
-                .ok_or(format!("\"{comb}\".\"{run}\" is not an object of signals"))?;
-            let points = signals
-                .iter()
-                .filter_map(|(k, v)| {
-                    z_of(v).map(|z| Point {
-                        signal: k.clone(),
-                        z,
-                        label: None,
-                    })
-                })
-                .collect();
+            let signals = signals.as_object().ok_or_else(|| {
+                format!("\"{combination}\".\"{run}\" is not an object of signals")
+            })?;
             sets.push(Set {
-                name: format!("{comb} {run}"),
-                points,
+                name: format!("{combination} {run}"),
+                points: points_of(signals),
             });
         }
     }
@@ -186,44 +130,35 @@ pub fn from_json(text: &str) -> Result<Vec<Set>, String> {
 
 /// Markdown table with header `| Combination | Run | <signal> ... |`.
 pub fn from_markdown(text: &str) -> Result<Vec<Set>, String> {
-    let cells = |l: &str| -> Vec<String> {
-        let l = l.trim().trim_start_matches('|').trim_end_matches('|');
-        l.split('|').map(|c| c.trim().to_string()).collect()
+    let cells = |line: &'_ str| -> Vec<String> {
+        let line = line.trim_start_matches('|').trim_end_matches('|');
+        line.split('|').map(|cell| cell.trim().into()).collect()
     };
     let mut lines = text
         .lines()
         .map(str::trim)
-        .skip_while(|l| !l.starts_with('|'));
+        .skip_while(|line| !line.starts_with('|'))
+        .take_while(|line| line.starts_with('|'));
     let header = cells(lines.next().ok_or("no table (a line starting with |)")?);
-    if header.len() < 3
-        || !header[0].eq_ignore_ascii_case("combination")
-        || !header[1].eq_ignore_ascii_case("run")
-    {
+    let is_titled = |i: usize, title: &str| header[i].eq_ignore_ascii_case(title);
+    if header.len() < 3 || !is_titled(0, "combination") || !is_titled(1, "run") {
         return Err("expected a table with columns | Combination | Run | <signal> ... |".into());
     }
+    let is_rule = |line: &&str| line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
     let mut sets = Vec::new();
-    for l in lines.take_while(|l| l.starts_with('|')) {
-        let row = cells(l);
-        if row
-            .iter()
-            .all(|c| c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')))
-        {
-            continue; // the |---| rule
-        }
-        let points = header[2..]
-            .iter()
-            .zip(row.iter().skip(2))
-            .filter_map(|(sig, cell)| {
-                cell.parse::<f64>().ok().map(|z| Point {
-                    signal: sig.clone(),
-                    z,
-                    label: Some(sig.clone()),
-                })
+    for row in lines.filter(|line| !is_rule(line)).map(cells) {
+        let signals = header.iter().zip(&row).skip(2);
+        let points = signals.filter_map(|(signal, cell)| {
+            Some(Point {
+                signal: signal.clone(),
+                z: cell.parse().ok()?,
+                label: Some(signal.clone()),
             })
-            .collect();
+        });
+        let run = row.get(1).map_or("", String::as_str);
         sets.push(Set {
-            name: format!("{} {}", row[0], row.get(1).map_or("", |s| s.as_str())),
-            points,
+            name: format!("{} {run}", row[0]),
+            points: points.collect(),
         });
     }
     Ok(sets)

@@ -22,18 +22,20 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use hep_root::file::{latest_cycles, Key};
+use hep_root::histogram::is_histogram1d;
 use hep_root::{Graph, Histogram1D, LocalFile, RootFile};
 
+use crate::files;
 use crate::shapes::{Channel, Data, Fit, Shapes, Yield};
 use crate::stack::ABSENT;
 
 /// Point `k` of a `TGraphAsymmErrors`: (y, error low, error high).
 fn graph_point(g: &Graph, k: usize) -> Option<(f64, f64, f64)> {
-    match (g.y.get(k), g.ey_low.get(k), g.ey_high.get(k)) {
-        (Some(&y), Some(&l), Some(&h)) => Some((y, l, h)),
-        (Some(&y), _, _) => Some((y, 0.0, 0.0)),
-        _ => None,
-    }
+    let y = *g.y.get(k)?;
+    let errors = g.ey_low.get(k).copied().zip(g.ey_high.get(k).copied());
+    let (low, high) = errors.unwrap_or_default();
+    Some((y, low, high))
 }
 
 /// The widths of a histogram's bins.
@@ -77,28 +79,26 @@ fn bins_of(hists: &[Histogram1D], data: Option<&Graph>) -> Result<Vec<Channel>, 
         ));
     }
     let errors: Vec<Vec<f64>> = hists.iter().map(Histogram1D::errors).collect();
-    // a directory with nothing in it is still a channel, as it always was
-    let mut bins: Vec<Channel> = Vec::with_capacity(n.max(1));
-    for k in 0..n.max(1) {
+    let bin = |k: usize| {
         let w = width.get(k).copied().unwrap_or(1.0);
-        let mut ch = Channel::default();
-        for (h, e) in hists.iter().zip(&errors) {
-            ch.processes.push(Yield {
-                name: h.name.clone(),
-                value: h.values()[k] * w,
-                error: e[k] * w,
-            });
+        let processes = hists.iter().zip(&errors).map(|(h, errors)| Yield {
+            name: h.name.clone(),
+            value: h.values()[k] * w,
+            error: errors[k] * w,
+        });
+        let point = data.and_then(|g| graph_point(g, k));
+        let data = point.map(|(y, low, high)| Data {
+            value: y * w,
+            err_lo: low * w,
+            err_hi: high * w,
+        });
+        Channel {
+            processes: processes.collect(),
+            data,
         }
-        if let Some((y, lo, hi)) = data.and_then(|g| graph_point(g, k)) {
-            ch.data = Some(Data {
-                value: y * w,
-                err_lo: lo * w,
-                err_hi: hi * w,
-            });
-        }
-        bins.push(ch);
-    }
-    Ok(bins)
+    };
+    // a directory with nothing in it is still a channel, as it always was
+    Ok((0..n.max(1)).map(bin).collect())
 }
 
 /// How many of a channel directory's bins are the channel's: all up to the last that is not empty, at least one.
@@ -121,124 +121,105 @@ fn named(
     bins: Vec<Channel>,
     keep: usize,
 ) -> impl Iterator<Item = (String, Channel)> + '_ {
-    let one = keep == 1;
-    bins.into_iter().take(keep).enumerate().map(move |(k, ch)| {
-        (
-            if one {
-                name.to_string()
-            } else {
-                format!("{name}__b{}", k + 1)
-            },
-            ch,
-        )
+    let bins = bins.into_iter().take(keep).enumerate();
+    bins.map(move |(k, channel)| match keep {
+        1 => (name.to_string(), channel),
+        _ => (format!("{name}__b{}", k + 1), channel),
     })
 }
 
 /// One fit's channel directories in file order, each with its bins.
 type Directories = Vec<(String, Vec<Channel>)>;
 
-fn err(path: &Path, e: impl std::fmt::Display) -> String {
-    format!("{}: {e}", path.display())
+/// The bins of the channel whose directory in `fit` (`shapes_*`) is `directory`.
+fn read_channel(
+    file: &RootFile<LocalFile>,
+    fit: &str,
+    directory: &Key,
+) -> Result<Vec<Channel>, String> {
+    let channel = &directory.name;
+    let in_channel = |e: String| format!("{fit}/{channel}: {e}");
+    let keys = file.directory_keys(directory);
+    let keys = keys.map_err(|e| in_channel(e.to_string()))?;
+    let (mut hists, mut data) = (Vec::new(), None);
+    for key in latest_cycles(&keys) {
+        let in_object = |e: hep_root::Error| format!("{fit}/{channel}/{}: {e}", key.name);
+        if is_histogram1d(&key.class_name) {
+            let mut hist = file.histogram(key).map_err(in_object)?;
+            // the key's name is the process
+            hist.name = key.name.clone();
+            hists.push(hist);
+        } else if key.class_name == "TGraphAsymmErrors" {
+            let graph = file.graph(key).map_err(in_object)?;
+            // a graph without points says nothing of the data, and takes nothing from one that does
+            if !graph.y.is_empty() {
+                data = Some(graph);
+            }
+        }
+    }
+    bins_of(&hists, data.as_ref()).map_err(in_channel)
 }
 
 /// Read the requested fits' shapes.
 pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
-    let file = RootFile::open(LocalFile::open(path).map_err(|e| err(path, e))?)
-        .map_err(|e| err(path, e))?;
-    let available: Vec<String> = file
-        .keys()
-        .iter()
-        .filter(|k| k.class_name.starts_with("TDirectory") && k.name.starts_with("shapes_"))
-        .map(|k| k.name.trim_start_matches("shapes_").to_string())
+    let shapes = read(path, fits).map_err(|e| files::in_file(path, e))?;
+    Ok(Shapes {
+        source: path.display().to_string(),
+        ..shapes
+    })
+}
+
+fn read(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
+    let text = |e: hep_root::Error| e.to_string();
+    let file = RootFile::open(LocalFile::open(path).map_err(text)?).map_err(text)?;
+    let is_directory = |key: &&Key| key.class_name.starts_with("TDirectory");
+    let directories = file.keys().iter().filter(is_directory);
+    let available: Vec<&str> = directories
+        .filter(|key| key.name.starts_with("shapes_"))
+        .map(|key| key.name.trim_start_matches("shapes_"))
         .collect();
     // every fit's channel directories, bin by bin, and the bins each channel has in any of the fits: a channel
     // is the same columns in every fit, whatever a fit leaves in its last bins
-    let mut read: Vec<(&str, Directories)> = Vec::new();
+    let mut fit_directories: Vec<(&str, Directories)> = Vec::new();
     let mut keep: HashMap<String, usize> = HashMap::new();
     for &fit in fits {
-        let dir = format!("shapes_{fit}");
-        if !available.iter().any(|a| a == fit) {
+        let shapes = format!("shapes_{fit}");
+        if !available.contains(&fit) {
+            let hint = match fit {
+                "fit_s" => "; Combine skips it with --skipSBFit",
+                _ => "",
+            };
+            let available = available.join(", ");
             return Err(format!(
-                "{}: no {dir} in this file (it has: {}){}",
-                path.display(),
-                available
-                    .iter()
-                    .map(|a| a.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                if fit == "fit_s" {
-                    "; Combine skips it with --skipSBFit"
-                } else {
-                    ""
-                }
+                "no {shapes} in this file (it has: {available}){hint}"
             ));
         }
-        let keys = file.directory_keys_at(&dir).map_err(|e| err(path, e))?;
-        let channel_keys: Vec<_> = hep_root::file::latest_cycles(&keys)
-            .into_iter()
-            .filter(|k| k.class_name.starts_with("TDirectory"))
-            .cloned()
-            .collect();
+        let keys = file.directory_keys_at(&shapes).map_err(text)?;
         let mut directories = Vec::new();
-        for ck in &channel_keys {
-            let at = |name: &str| format!("{dir}/{}/{name}", ck.name);
-            let inner = file
-                .directory_keys(ck)
-                .map_err(|e| err(path, format!("{dir}/{}: {e}", ck.name)))?;
-            let (mut hists, mut data) = (Vec::new(), None);
-            for k in hep_root::file::latest_cycles(&inner) {
-                if hep_root::histogram::is_histogram1d(&k.class_name) {
-                    let mut h = file
-                        .histogram(k)
-                        .map_err(|e| err(path, format!("{}: {e}", at(&k.name))))?;
-                    // the key's name is the process, as it was read before
-                    h.name = k.name.clone();
-                    hists.push(h);
-                } else if k.class_name == "TGraphAsymmErrors" {
-                    let g = file
-                        .graph(k)
-                        .map_err(|e| err(path, format!("{}: {e}", at(&k.name))))?;
-                    // a graph without points says nothing of the data, and takes nothing from one that does
-                    if !g.y.is_empty() {
-                        data = Some(g);
-                    }
-                }
-            }
-            let bins = bins_of(&hists, data.as_ref())
-                .map_err(|e| err(path, format!("{dir}/{}: {e}", ck.name)))?;
-            let kept = keep.entry(ck.name.clone()).or_insert(1);
+        for key in latest_cycles(&keys).into_iter().filter(is_directory) {
+            let bins = read_channel(&file, &shapes, key)?;
+            let kept = keep.entry(key.name.clone()).or_insert(1);
             *kept = (*kept).max(filled(&bins));
-            directories.push((ck.name.clone(), bins));
+            directories.push((key.name.clone(), bins));
         }
-        read.push((fit, directories));
+        fit_directories.push((fit, directories));
     }
-    // a card without shapes lines: Combine makes each fit's directory and puts nothing in it
-    if !read.is_empty() && read.iter().all(|(_, directories)| directories.is_empty()) {
-        let dirs: Vec<String> = fits.iter().map(|fit| format!("shapes_{fit}")).collect();
-        return Err(err(
-            path,
-            format!(
-                "no channel in {}: Combine leaves these empty for a card without shapes lines, and fills them once the card says `shapes * * FAKE`",
-                dirs.join(", ")
-            ),
+    let is_empty = |(_, directories): &(&str, Directories)| directories.is_empty();
+    if !fits.is_empty() && fit_directories.iter().all(is_empty) {
+        // a card without shapes lines: Combine makes each fit's directory and puts nothing in it
+        let shapes: Vec<String> = fits.iter().map(|fit| format!("shapes_{fit}")).collect();
+        return Err(format!(
+            "no channel in {}: Combine leaves these empty for a card without shapes lines, and fills them once the card says `shapes * * FAKE`",
+            shapes.join(", ")
         ));
     }
-    let mut shapes = Shapes {
-        source: path.display().to_string(),
-        ..Shapes::default()
-    };
-    for (fit, directories) in read {
-        let mut out = Fit {
-            channels: HashMap::new(),
-        };
-        let mut names = Vec::new();
+    let mut shapes = Shapes::default();
+    for (fit, directories) in fit_directories {
+        let (mut of_fit, mut names) = (Fit::default(), Vec::new());
         for (directory, bins) in directories {
-            for (name, ch) in named(&directory, bins, keep[&directory]) {
-                if out.channels.insert(name.clone(), ch).is_some() {
-                    return Err(err(
-                        path,
-                        format!("shapes_{fit}: two channels are named {name}"),
-                    ));
+            for (name, channel) in named(&directory, bins, keep[&directory]) {
+                if of_fit.channels.insert(name.clone(), channel).is_some() {
+                    return Err(format!("shapes_{fit}: two channels are named {name}"));
                 }
                 names.push(name);
             }
@@ -246,7 +227,7 @@ pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
         if shapes.channels.is_empty() {
             shapes.channels = names;
         }
-        shapes.fits.push((fit.to_string(), out));
+        shapes.fits.push((fit.to_string(), of_fit));
     }
     Ok(shapes)
 }
