@@ -416,12 +416,80 @@ pub fn color_index_for(
         };
         return ((frac * (colors_len - 1) as f64).round() as usize).min(colors_len - 1);
     }
+    // unlike `clamp`, this takes a range that is upside down
+    let z = z.max(zmin).min(zmax);
     let t = if log_z {
-        ((z.clamp(zmin, zmax).log10() - log_lo) / (log_hi - log_lo)).clamp(0.0, 1.0)
+        (z.log10() - log_lo) / (log_hi - log_lo)
     } else {
-        ((z.clamp(zmin, zmax) - zmin) / (zmax - zmin)).clamp(0.0, 1.0)
+        (z - zmin) / (zmax - zmin)
     };
-    ((t * (colors_len - 1) as f64).round() as usize).min(colors_len - 1)
+    ((t.clamp(0.0, 1.0) * (colors_len - 1) as f64).round() as usize).min(colors_len - 1)
+}
+
+/// The colours of a map and the values they stand for.
+pub(crate) struct ColorScale<'a> {
+    pub colors: Vec<Color>,
+    /// Divisions of the colour bar's axis: one for each colour, if there are only a few.
+    pub divisions: i32,
+    pub min: f64,
+    pub max: f64,
+    pub log: bool,
+    /// The logarithms that the first and the last colour stand for.
+    log_range: (f64, f64),
+    levels: Option<&'a [f64]>,
+}
+
+impl<'a> ColorScale<'a> {
+    /// Colours of `palette` (its name, whether it is reversed, custom stops instead) for values from `min` to `max`:
+    /// one for each bin between `levels`, or `n_levels` in all, or a continuous range.
+    pub fn new(
+        palette: (NamedPalette, bool, &[(f64, Color)]),
+        levels: Option<&'a [f64]>,
+        n_levels: Option<usize>,
+        (min, max): (f64, f64),
+        log: bool,
+    ) -> Self {
+        let colors = resolve_palette_colors(palette.0, palette.1, palette.2);
+        let bins = levels.map(|levels| levels.len().saturating_sub(1).max(2));
+        let discrete = bins.or(n_levels);
+        let lowest = if min > 0.0 { min } else { 1e-12 };
+        Self {
+            colors: match discrete {
+                Some(n) => quantize_colors(&colors, n),
+                None => colors,
+            },
+            divisions: discrete.map_or(50, |n| n as i32),
+            min,
+            max,
+            log,
+            log_range: (lowest.log10(), max.max(min * 1.01).log10()),
+            levels,
+        }
+    }
+
+    /// Which of the colours stands for `z`.
+    pub fn index(&self, z: f64) -> usize {
+        color_index_for(
+            z,
+            self.min,
+            self.max,
+            self.log,
+            self.log_range.0,
+            self.log_range.1,
+            self.levels,
+            self.colors.len(),
+        )
+    }
+
+    /// The value at the share `t` of the way from the lowest to the highest one.
+    pub fn value(&self, t: f64) -> f64 {
+        if self.log {
+            let (lo, hi) = self.log_range;
+            10f64.powf(lo + t * (hi - lo))
+        } else {
+            self.min + t * (self.max - self.min)
+        }
+    }
 }
 
 /// Relative perceived luminance in `[0, 1]` for automatic black-vs-white cell text contrast.

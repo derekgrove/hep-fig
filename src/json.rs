@@ -77,6 +77,14 @@ pub(crate) trait Fields {
         self.str_at(key).map(|s| s.trim().to_ascii_lowercase())
     }
 
+    /// The mode at `key`, for fields that take one of a few words or just true or false.
+    fn mode_at(&self, key: &str) -> Option<String> {
+        match self.field(key)? {
+            Value::Bool(on) => Some(on.to_string()),
+            _ => self.word_at(key),
+        }
+    }
+
     /// The colour named at `key` (see [`resolve_color`]).
     fn color_at(&self, key: &str, theme: Theme) -> Option<Color> {
         resolve_color(self.str_at(key)?, Some(theme))

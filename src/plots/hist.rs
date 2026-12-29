@@ -178,14 +178,6 @@ impl ErrorStyle {
     }
 }
 
-/// The mode at `key`, which is a word or just true or false.
-fn mode_at(v: &Value, key: &str) -> Option<String> {
-    match v.get(key)? {
-        Value::Bool(on) => Some(on.to_string()),
-        _ => v.word_at(key),
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NormMode {
     None,
@@ -197,7 +189,7 @@ pub enum NormMode {
 
 impl NormMode {
     fn parse(v: &Value) -> Self {
-        match mode_at(v, "normalize").as_deref() {
+        match v.mode_at("normalize").as_deref() {
             Some("unit" | "area" | "sum" | "prob" | "probability" | "true") => Self::Unit,
             Some("density" | "pdf") => Self::Density,
             Some("width" | "binwidth" | "bin_width" | "dndx") => Self::Width,
@@ -216,7 +208,7 @@ pub enum CumulativeMode {
 
 impl CumulativeMode {
     fn parse(v: &Value) -> Self {
-        match mode_at(v, "cumulative").as_deref() {
+        match v.mode_at("cumulative").as_deref() {
             Some("forward" | "true" | "asc" | "ascending") => Self::Forward,
             Some("reverse" | "backward" | "desc" | "descending" | "-1") => Self::Reverse,
             _ => Self::None,
