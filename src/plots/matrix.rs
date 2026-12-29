@@ -151,7 +151,10 @@ impl MatrixSpec {
         let values = self.values.iter().flatten().copied();
         let range = extremes(values.filter(|&z| !self.log_z || z > 0.0));
         if self.log_z {
-            range.map_or((1.0, 100.0), |(lo, hi)| (lo.max(1e-6), hi.max(lo * 10.0)))
+            let (lo, hi) = range.unwrap_or((1.0, 100.0));
+            let (floor, hi) = (lo.max(1e-6), hi.max(lo * 10.0));
+            // values that all lie below the floor share its lowest colour
+            (floor, if hi > floor { hi } else { floor * 10.0 })
         } else if self.custom_palette.is_empty() && self.palette.is_diverging() {
             // white is zero; correlations always show the whole of -1 to 1
             match range.map_or(1.0, |(lo, hi)| lo.abs().max(hi.abs())) {
