@@ -7,15 +7,14 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields as _;
-use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
-use crate::render::pad::PadRect;
-use crate::render::{Canvas, Color, Latex, Stroke};
+use crate::json::Fields;
+use crate::render::pad::Frame;
+use crate::render::{Canvas, Color, Stroke};
 
+use super::binning::rising;
+use super::sheet::{title_tops_header, LowerAxes, LowerPad, Margins, Sheet};
 use super::{
-    dotted_grid, draw_annotations, draw_axes_with_grid, draw_grid_lines, draw_meta_header,
-    draw_ref_lines, json_f64_vec, json_opt_f64_vec, place_legend, redraw_frame_ticks, Experiment,
-    LabelLoc, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, TitleAlign, W,
+    json_f64_vec, json_opt_f64_vec, load_spec, LegendPos, LineStyle, Meta, RichLegendItem, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -75,6 +74,78 @@ pub struct OverlaySpec {
     pub legend_pos: LegendPos,
 }
 
+/// Opacity of an uncertainty band whose series does not set one.
+const BAND_ALPHA: f64 = 0.20;
+
+impl OverlaySeries {
+    /// Reads `series[i]` with `n` bins.
+    fn from_json(item: &Value, i: usize, n: usize, meta: &Meta) -> Result<Self, String> {
+        let check = |what: &str, numbers: &[f64]| match numbers.len() {
+            len if len == n => Ok(()),
+            len => Err(format!("series[{i}].{what} has length {len}, expected {n}")),
+        };
+        let values = json_f64_vec(item, "values")?;
+        check("values", &values)?;
+        let errors = json_opt_f64_vec(item, "errors")?;
+        if let Some(errors) = &errors {
+            check("errors", errors)?;
+        }
+        Ok(Self {
+            label: item.str_at("label").unwrap_or("Series").to_string(),
+            values,
+            errors,
+            color: meta.theme.parse_color(item.str_at("color"), i),
+            style: LineStyle::parse(item.str_at("style"), LineStyle::Solid),
+            fill_alpha: item.alpha_at("fill_alpha"),
+        })
+    }
+
+    /// Opacity of the band, or of the filled bins if there are no errors.
+    fn fill_opacity(&self) -> f64 {
+        let default = if self.errors.is_some() {
+            BAND_ALPHA
+        } else {
+            0.0
+        };
+        self.fill_alpha.unwrap_or(default)
+    }
+
+    fn legend_item(&self) -> RichLegendItem {
+        let alpha = self.fill_opacity();
+        RichLegendItem {
+            fill: (self.errors.is_some() || alpha > 0.0).then_some((self.color, alpha)),
+            line: Some((self.color, 2.4, self.style)),
+            ..RichLegendItem::text(&self.label)
+        }
+    }
+
+    /// The contents and errors to draw: with `normalize`, for a sum of one.
+    fn contents(&self, normalize: bool) -> Contents {
+        let sum: f64 = self.values.iter().filter(|v| v.is_finite()).sum();
+        let k = if normalize && sum > 0.0 {
+            1.0 / sum
+        } else {
+            1.0
+        };
+        let scale = |numbers: &Vec<f64>| numbers.iter().map(|v| v * k).collect();
+        Contents {
+            values: scale(&self.values),
+            errors: self.errors.as_ref().map(scale),
+        }
+    }
+}
+
+struct Contents {
+    values: Vec<f64>,
+    errors: Option<Vec<f64>>,
+}
+
+impl Contents {
+    fn error(&self, bin: usize) -> f64 {
+        self.errors.as_ref().map_or(0.0, |errors| errors[bin])
+    }
+}
+
 impl OverlaySpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
@@ -85,54 +156,23 @@ impl OverlaySpec {
             "Events"
         };
         let meta = Meta::from_json(&v, "Observable", default_y, false);
-        let theme = meta.theme;
         let edges = json_f64_vec(&v, "edges")?;
         if edges.len() < 2 {
             return Err("\"edges\" must have at least 2 entries".into());
         }
-        if edges
-            .windows(2)
-            .any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater))
-        {
+        if !rising(&edges) {
             return Err("\"edges\" must be strictly increasing".into());
         }
-        let n = edges.len() - 1;
-        let arr = v.array_at("series").ok_or("missing array \"series\"")?;
-        if arr.is_empty() {
+        let items = v.array_at("series").ok_or("missing array \"series\"")?;
+        if items.is_empty() {
             return Err("\"series\" cannot be empty".into());
         }
-        let mut series = Vec::with_capacity(arr.len());
-        for (i, item) in arr.iter().enumerate() {
-            let label = item.str_at("label").unwrap_or("Series").to_string();
-            let values = json_f64_vec(item, "values")?;
-            if values.len() != n {
-                return Err(format!(
-                    "series[{i}].values has length {}, expected {n}",
-                    values.len()
-                ));
-            }
-            let errors = json_opt_f64_vec(item, "errors")?;
-            if let Some(ref e) = errors {
-                if e.len() != n {
-                    return Err(format!(
-                        "series[{i}].errors has length {}, expected {n}",
-                        e.len()
-                    ));
-                }
-            }
-            let color = theme.parse_color(item.str_at("color"), i);
-            let style = LineStyle::parse(item.str_at("style"), LineStyle::Solid);
-            let fill_alpha = item.f64_at("fill_alpha").map(|a| a.clamp(0.0, 1.0));
-            series.push(OverlaySeries {
-                label,
-                values,
-                errors,
-                color,
-                style,
-                fill_alpha,
-            });
-        }
-        let ratio = v.bool_at("ratio").unwrap_or(series.len() >= 2) && series.len() >= 2;
+        let series = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| OverlaySeries::from_json(item, i, edges.len() - 1, &meta))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ratio = series.len() >= 2 && v.bool_at("ratio").unwrap_or(true);
         let ratio_ref = v.get("ratio_ref").and_then(Value::as_u64).unwrap_or(0) as usize;
         if ratio && ratio_ref >= series.len() {
             return Err(format!(
@@ -140,12 +180,6 @@ impl OverlaySpec {
                 series.len()
             ));
         }
-        let ratio_title = v.str_at("ratio_title").unwrap_or("Ratio").to_string();
-        let ratio_range = v.array_at("ratio_range").and_then(|a| {
-            let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
-            (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
-        });
-        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
         Ok(OverlaySpec {
             meta,
             edges,
@@ -153,522 +187,226 @@ impl OverlaySpec {
             normalize,
             ratio,
             ratio_ref,
-            ratio_title,
-            ratio_range,
-            legend_pos,
+            ratio_title: v.str_at("ratio_title").unwrap_or("Ratio").to_string(),
+            ratio_range: v.range_at("ratio_range"),
+            legend_pos: LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight),
         })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+        load_spec(path, Self::from_json)
     }
-}
 
-/// Build the step-histogram polyline vertices across `edges` and `vals` in canvas pixels.
-fn step_points(
-    edges: &[f64],
-    vals: &[f64],
-    f: &crate::render::pad::Frame,
-    clamp_lo: f64,
-) -> Vec<(f64, f64)> {
-    let mut pts = Vec::with_capacity(2 * vals.len());
-    for (i, &v) in vals.iter().enumerate() {
-        let y = if f.logy { v.max(clamp_lo) } else { v };
-        let py = f.py(f.uy(y));
-        pts.push((f.px(f.ux(edges[i])), py));
-        pts.push((f.px(f.ux(edges[i + 1])), py));
+    /// The y range with all contents and errors in it, and room above them for the labels and the legend.
+    fn y_range(&self, contents: &[Contents]) -> (f64, f64) {
+        let mut highest = f64::NEG_INFINITY;
+        let mut lowest = f64::INFINITY;
+        for series in contents {
+            for (bin, &v) in series.values.iter().enumerate() {
+                if v.is_finite() {
+                    highest = highest.max(v + series.error(bin));
+                    if v > 0.0 {
+                        lowest = lowest.min((v - series.error(bin)).max(v * 0.5));
+                    }
+                }
+            }
+        }
+        if !highest.is_finite() || highest <= 0.0 {
+            highest = 1.0;
+        }
+        let inside = self.meta.theme.label_loc.is_inside();
+        if !self.meta.log_y {
+            return (0.0, highest * if inside { 1.48 } else { 1.38 });
+        }
+        let low = if lowest.is_finite() && lowest > 0.0 {
+            10f64.powf((lowest * 0.4).log10().floor())
+        } else {
+            1e-3 * highest
+        };
+        (low, highest * if inside { 35.0 } else { 20.0 })
     }
-    pts
+
+    /// The range of the ratio axis: around one, with all ratios and their errors in it.
+    fn auto_ratio_range(&self, contents: &[Contents]) -> (f64, f64) {
+        let reference = &contents[self.ratio_ref];
+        let mut farthest: f64 = 0.12;
+        for (i, series) in contents.iter().enumerate() {
+            for (bin, &v) in series.values.iter().enumerate() {
+                let base = reference.values[bin];
+                if base > 0.0 && v.is_finite() {
+                    let ratio = v / base;
+                    let mut error = series.error(bin) / base;
+                    if i == self.ratio_ref {
+                        error = error.abs();
+                    }
+                    farthest = farthest
+                        .max(1.0 - (ratio - error))
+                        .max((ratio + error) - 1.0);
+                }
+            }
+        }
+        let room = (farthest * 1.25).clamp(0.15, 0.95);
+        ((1.0 - room).max(0.0), 1.0 + room)
+    }
 }
 
 /// Render a 1D histogram overlay with optional lower ratio pad.
 pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
-    let w = spec.meta.width.unwrap_or(W);
-    let h = spec
-        .meta
-        .height
-        .unwrap_or(if spec.ratio { 780.0 } else { 700.0 });
-    let pt = 566.929_133_858_267_7 / w;
-    let mut c = Canvas::new(w, h, pt);
-    c.set_page((w * pt).ceil(), (h * pt).ceil());
-    let pad_rect = PadRect::canvas(w, h);
-    let pad = pad_rect.text();
-
-    // Optionally normalize every series to unit sum
-    let scaled: Vec<(Vec<f64>, Option<Vec<f64>>)> = spec
+    let meta = &spec.meta;
+    let contents: Vec<Contents> = spec
         .series
         .iter()
-        .map(|s| {
-            let sum: f64 = s.values.iter().copied().filter(|v| v.is_finite()).sum();
-            let k = if spec.normalize && sum > 0.0 {
-                1.0 / sum
-            } else {
-                1.0
-            };
-            let vals = s.values.iter().map(|v| v * k).collect();
-            let errs = s.errors.as_ref().map(|e| e.iter().map(|v| v * k).collect());
-            (vals, errs)
-        })
+        .map(|series| series.contents(spec.normalize))
         .collect();
-
-    let (xmin, xmax) = spec
-        .meta
-        .x_range
-        .unwrap_or((spec.edges[0], *spec.edges.last().unwrap()));
-    let mut yhi = f64::NEG_INFINITY;
-    let mut ylo_pos = f64::INFINITY;
-    for (vals, errs) in &scaled {
-        for (i, &v) in vals.iter().enumerate() {
-            let e = errs.as_ref().map(|er| er[i]).unwrap_or(0.0);
-            if v.is_finite() {
-                yhi = yhi.max(v + e);
-                if v > 0.0 {
-                    ylo_pos = ylo_pos.min((v - e).max(v * 0.5));
-                }
-            }
-        }
-    }
-    if !yhi.is_finite() || yhi <= 0.0 {
-        yhi = 1.0;
-    }
-    let theme = spec.meta.theme;
-    let (ymin, ymax) = spec.meta.y_range.unwrap_or_else(|| {
-        if spec.meta.log_y {
-            let lo = if ylo_pos.is_finite() && ylo_pos > 0.0 {
-                10f64.powf((ylo_pos * 0.4).log10().floor())
-            } else {
-                1e-3 * yhi
-            };
-            (
-                lo,
-                yhi * if theme.label_loc.is_inside() {
-                    35.0
-                } else {
-                    20.0
-                },
-            )
-        } else {
-            (
-                0.0,
-                yhi * if theme.label_loc.is_inside() {
-                    1.48
-                } else {
-                    1.38
-                },
-            )
-        }
-    });
-
-    let has_above_header = match theme.label_loc {
-        LabelLoc::AboveLeft | LabelLoc::Split => {
-            !spec.meta.cms_label.is_empty() || !spec.meta.lumi_label.is_empty()
-        }
-        LabelLoc::InsideTopLeft if theme.experiment == Experiment::Cms => {
-            !spec.meta.lumi_label.is_empty()
-        }
-        _ => false,
+    let edges = &spec.edges;
+    let x_range = meta.x_range.unwrap_or((edges[0], edges[edges.len() - 1]));
+    let y_range = meta.y_range.unwrap_or_else(|| spec.y_range(&contents));
+    let (height, bottom) = if spec.ratio {
+        (780.0, 0.34)
+    } else {
+        (700.0, 0.13)
     };
-    let title_above_header = !spec.meta.title.is_empty() && has_above_header;
-    let top_margin = if title_above_header { 0.135 } else { 0.08 };
-    let bottom_margin = if spec.ratio { 0.34 } else { 0.13 };
-    let mut f = pad_rect.frame(
-        0.14,
-        0.04,
-        bottom_margin,
-        top_margin,
-        xmin,
-        xmax,
-        ymin,
-        ymax,
-    );
-    f.logx = spec.meta.log_x;
-    f.logy = spec.meta.log_y;
+    let margins = Margins {
+        left: 0.14,
+        right: 0.04,
+        bottom,
+        top: if title_tops_header(meta) { 0.135 } else { 0.08 },
+    };
+    let mut s = Sheet::new(meta, (W, height), margins, x_range, y_range);
+    s.axes(!spec.ratio, meta.grid);
+    s.begin_clip();
+    s.ref_lines(&meta.vlines, &meta.hlines);
 
-    c.rect(
-        f.x0,
-        f.top,
-        f.x1 - f.x0,
-        f.bottom - f.top,
-        Some(Color::WHITE),
-        None,
-    );
-    draw_axes_with_grid(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.x_title,
-        &spec.meta.y_title,
-        !spec.ratio,
-        theme,
-        spec.meta.grid,
-    );
-
-    let clamp_lo = if f.logy { f.ymin * 0.5 } else { f.ymin };
-    let mut obstacles = LegendObstacles::default();
-    c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
-
-    draw_ref_lines(
-        &mut c,
-        &pad,
-        &f,
-        &spec.meta.vlines,
-        &spec.meta.hlines,
-        theme,
-    );
-
-    // 1. Optional fills or translucent uncertainty bands
-    for (s, (vals, errs)) in spec.series.iter().zip(&scaled) {
-        if let Some(errs) = errs {
-            let alpha = s.fill_alpha.unwrap_or(0.20);
-            if alpha > 0.0 {
-                for i in 0..vals.len() {
-                    let lo = (vals[i] - errs[i]).max(clamp_lo);
-                    let hi = (vals[i] + errs[i]).max(clamp_lo);
-                    if hi > lo {
-                        let (x0, x1) = (f.px(f.ux(spec.edges[i])), f.px(f.ux(spec.edges[i + 1])));
-                        let (py0, py1) = (f.py(f.uy(hi)), f.py(f.uy(lo)));
-                        c.root_box(x0, py0, x1, py1, s.color, alpha);
-                        obstacles.push_rect(x0, py0, x1, py1, 0.7);
-                    }
-                }
-            }
-        } else if let Some(alpha) = s.fill_alpha {
-            if alpha > 0.0 {
-                for (i, &v) in vals.iter().enumerate() {
-                    let y = v.max(clamp_lo);
-                    if y > clamp_lo {
-                        let (x0, x1) = (f.px(f.ux(spec.edges[i])), f.px(f.ux(spec.edges[i + 1])));
-                        let py = f.py(f.uy(y));
-                        c.root_box(x0, py, x1, f.bottom, s.color, alpha);
-                        obstacles.push_rect(x0, py, x1, f.bottom, 0.65);
-                    }
-                }
-            }
+    let columns = columns(&s.f, edges);
+    let floor = s.floor();
+    // 1. Uncertainty bands, or filled bins for series without errors
+    for (series, contents) in spec.series.iter().zip(&contents) {
+        let alpha = series.fill_opacity();
+        if alpha <= 0.0 {
+            continue;
         }
-    }
-
-    // 2. Step histogram outlines
-    for (s, (vals, _)) in spec.series.iter().zip(&scaled) {
-        let pts = step_points(&spec.edges, vals, &f, clamp_lo);
-        let pen = s.style.stroke(&c, s.color, 2.4);
-        c.polyline(&pts, &pen);
-        obstacles.push_polyline(pts, 1.0);
-        for (i, &v) in vals.iter().enumerate() {
-            let y = v.max(clamp_lo);
-            if y > clamp_lo {
-                obstacles.push_rect(
-                    f.px(f.ux(spec.edges[i])),
-                    f.py(f.uy(y)),
-                    f.px(f.ux(spec.edges[i + 1])),
-                    f.bottom,
-                    0.15,
-                );
-            }
-        }
-    }
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        true,
-    );
-    c.end_clip();
-    redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        false,
-    );
-
-    let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
-
-    if !spec.meta.title.is_empty() {
-        let title_size = if title_above_header { 0.038 } else { 0.040 };
-        let title_y = if title_above_header {
-            let header_h = (0.042 * pad.height * 1.10).max(24.0);
-            (f.top - 10.0 - header_h - 8.0).max(title_size * pad.height + 6.0)
-        } else {
-            f.top - 12.0
-        };
-        Latex::new(
-            &spec.meta.title,
-            pix(0.5 * (f.x0 + f.x1)),
-            pix(title_y),
-            title_size,
-            theme.font,
-            21,
-        )
-        .draw(&mut c, &pad);
-    }
-
-    // Legend box
-    let items: Vec<RichLegendItem> = spec
-        .series
-        .iter()
-        .map(|s| {
-            let fill = if s.errors.is_some() {
-                Some((s.color, s.fill_alpha.unwrap_or(0.20)))
+        for (bin, &(x0, x1)) in columns.iter().enumerate() {
+            let v = contents.values[bin];
+            let error = contents.error(bin);
+            let (low, bottom, weight) = if contents.errors.is_some() {
+                let low = (v - error).max(floor);
+                (low, s.y_above_floor(low), 0.7)
             } else {
-                s.fill_alpha.filter(|&a| a > 0.0).map(|a| (s.color, a))
+                (floor, s.f.bottom, 0.65)
             };
-            RichLegendItem {
-                label: s.label.clone(),
-                fill,
-                band_lines: None,
-                line: Some((s.color, 2.4, s.style)),
-                marker: None,
-                marker_edge: None,
+            let high = (v + error).max(floor);
+            if high > low {
+                let top = s.y_above_floor(high);
+                s.c.root_box(x0, top, x1, bottom, series.color, alpha);
+                s.obstacles.push_rect(x0, top, x1, bottom, weight);
             }
-        })
-        .collect();
-    place_legend(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta,
-        header_bot,
-        spec.legend_pos,
-        &items,
-        0.032,
-        18.0,
-        &obstacles,
-    );
-
-    // Lower ratio pad
-    if spec.ratio {
-        let (ref_vals, ref_errs) = &scaled[spec.ratio_ref];
-        let mut rmin = 1.0f64;
-        let mut rmax = 1.0f64;
-        for (idx, (vals, errs)) in scaled.iter().enumerate() {
-            if idx == spec.ratio_ref {
-                if let Some(re) = ref_errs {
-                    for (i, &rv) in ref_vals.iter().enumerate() {
-                        if rv > 0.0 {
-                            let rel = (re[i] / rv).abs();
-                            rmin = rmin.min(1.0 - rel);
-                            rmax = rmax.max(1.0 + rel);
-                        }
-                    }
-                }
-                continue;
-            }
-            for (i, &v) in vals.iter().enumerate() {
-                let rv = ref_vals[i];
-                if rv > 0.0 && v.is_finite() {
-                    let r = v / rv;
-                    let dr = errs.as_ref().map(|e| e[i] / rv).unwrap_or(0.0);
-                    rmin = rmin.min(r - dr);
-                    rmax = rmax.max(r + dr);
-                }
-            }
-        }
-        let (ry_lo, ry_hi) = spec.ratio_range.unwrap_or_else(|| {
-            let dev = (1.0 - rmin).max(rmax - 1.0).max(0.12);
-            let pad_dev = (dev * 1.25).clamp(0.15, 0.95);
-            ((1.0 - pad_dev).max(0.0), 1.0 + pad_dev)
-        });
-
-        let mut rf = pad_rect.frame(0.14, 0.04, 0.12, 0.69, xmin, xmax, ry_lo, ry_hi);
-        rf.logx = spec.meta.log_x;
-        let black = Stroke::solid(Color::BLACK, theme.frame_width * c.line_unit());
-        let no_grid = dotted_grid(&c);
-        c.rect(
-            rf.x0,
-            rf.top,
-            rf.x1 - rf.x0,
-            rf.bottom - rf.top,
-            Some(Color::WHITE),
-            None,
-        );
-
-        let xdiv = if rf.logx {
-            axis::log(rf.xmin, rf.xmax, 6, (rf.x1 - rf.x0) / pad_rect.w)
-        } else {
-            axis::linear(rf.xmin, rf.xmax, 510)
-        };
-        let ydiv = axis::linear(rf.ymin, rf.ymax, 505);
-
-        draw_grid_lines(
-            &mut c,
-            &rf,
-            &xdiv,
-            &ydiv,
-            spec.meta.grid,
-            Color(0.75, 0.75, 0.75),
-            1.0,
-        );
-
-        HorizontalAxis {
-            y: rf.bottom,
-            left: rf.x0,
-            right: rf.x1,
-            pad_w: pad_rect.w,
-            pad_h: pad_rect.h,
-            divisions: &xdiv,
-            tick_size: theme.x_tick_size,
-            down: false,
-            labels: true,
-            label_size: 0.036,
-            label_offset: 0.008,
-            font: theme.font,
-            grid_to: None,
-        }
-        .draw(&mut c, &pad, &black, &no_grid);
-
-        VerticalAxis {
-            x: rf.x0,
-            bottom: rf.bottom,
-            top: rf.top,
-            canvas: (pad_rect.w, pad_rect.h),
-            side: Side::Left,
-            divisions: &ydiv,
-            log: false,
-            tick_size: theme.y_tick_size * 0.9,
-            label_size: 0.034,
-            label_offset: 0.008,
-            font: theme.font,
-            grid_to: None,
-        }
-        .draw(&mut c, &pad, &black, &no_grid);
-
-        c.begin_clip(rf.x0, rf.top, rf.x1 - rf.x0, rf.bottom - rf.top);
-
-        // Continue any vertical cut lines into the ratio pad (without repeating labels)
-        for rl in &spec.meta.vlines {
-            if rf.logx && rl.pos <= 0.0 {
-                continue;
-            }
-            let u = rf.ux(rl.pos);
-            if u >= rf.ux_min() && u <= rf.ux_max() && !rl.style.is_none() {
-                let x = rf.px(u);
-                let pen = rl.style.stroke(&c, rl.color, rl.width);
-                c.line(x, rf.top, x, rf.bottom, &pen);
-            }
-        }
-
-        // Reference relative uncertainty band around 1.0
-        if let Some(re) = ref_errs {
-            let ref_col = spec.series[spec.ratio_ref].color;
-            for (i, &rv) in ref_vals.iter().enumerate() {
-                if rv > 0.0 && re[i] > 0.0 {
-                    let rel = re[i] / rv;
-                    c.root_box(
-                        rf.px(rf.ux(spec.edges[i])),
-                        rf.py(1.0 + rel),
-                        rf.px(rf.ux(spec.edges[i + 1])),
-                        rf.py(1.0 - rel),
-                        ref_col,
-                        0.22,
-                    );
-                }
-            }
-        }
-        // Dashed unity line
-        let unity = LineStyle::Dashed.stroke(&c, Color(0.35, 0.35, 0.35), 1.4);
-        let y1 = rf.py(1.0);
-        c.line(rf.x0, y1, rf.x1, y1, &unity);
-
-        // Ratio curves for every non-reference series
-        for (idx, (s, (vals, errs))) in spec.series.iter().zip(&scaled).enumerate() {
-            if idx == spec.ratio_ref {
-                continue;
-            }
-            let pen = s.style.stroke(&c, s.color, 2.2);
-            let mut seg = Vec::new();
-            for (i, &v) in vals.iter().enumerate() {
-                let rv = ref_vals[i];
-                if rv > 0.0 && v.is_finite() {
-                    let r = v / rv;
-                    let py = rf.py(r);
-                    let x0 = rf.px(rf.ux(spec.edges[i]));
-                    let x1 = rf.px(rf.ux(spec.edges[i + 1]));
-                    seg.push((x0, py));
-                    seg.push((x1, py));
-                    if let Some(er) = errs {
-                        if er[i] > 0.0 {
-                            let dr = er[i] / rv;
-                            let xm = 0.5 * (x0 + x1);
-                            let ep = Stroke::solid(s.color, 1.4 * c.line_unit());
-                            c.line(xm, rf.py(r - dr), xm, rf.py(r + dr), &ep);
-                        }
-                    }
-                } else if !seg.is_empty() {
-                    c.polyline(&seg, &pen);
-                    seg.clear();
-                }
-            }
-            if !seg.is_empty() {
-                c.polyline(&seg, &pen);
-            }
-        }
-        c.end_clip();
-
-        // Crisp ticks & border on ratio frame matching theme proportions
-        let xt = theme.x_tick_size * (rf.x1 - rf.x0) / pad_rect.w * pad_rect.h;
-        for t in &xdiv.ticks {
-            let x = rf.x0 + t.at * (rf.x1 - rf.x0);
-            let len = xt * 0.5f64.powi(t.rank as i32);
-            c.line(x, rf.bottom - len, x, rf.bottom, &black);
-            c.line(x, rf.top, x, rf.top + len, &black);
-        }
-        let yt = (theme.y_tick_size * 0.9) * (rf.bottom - rf.top) / pad_rect.h * pad_rect.w;
-        for t in &ydiv.ticks {
-            let y = rf.bottom - t.at * (rf.bottom - rf.top);
-            let len = yt * 0.5f64.powi(t.rank as i32);
-            c.line(rf.x0, y, rf.x0 + len, y, &black);
-            c.line(rf.x1 - len, y, rf.x1, y, &black);
-        }
-        c.rect(
-            rf.x0,
-            rf.top,
-            rf.x1 - rf.x0,
-            rf.bottom - rf.top,
-            None,
-            Some(&black),
-        );
-
-        if !spec.meta.x_title.is_empty() {
-            let (tx, align) = match theme.title_align {
-                TitleAlign::Center => (0.5 * (rf.x0 + rf.x1), 22),
-                TitleAlign::End => (rf.x1, 32),
-            };
-            let ty = (rf.bottom + 54.0 * (h / 780.0).clamp(0.75, 1.15)).min(h - 14.0);
-            Latex::new(
-                &spec.meta.x_title,
-                pix(tx),
-                pix(ty),
-                0.042,
-                theme.font,
-                align,
-            )
-            .draw(&mut c, &pad);
-        }
-        if !spec.ratio_title.is_empty() {
-            let rx = (rf.x0 - (82.0 * (w / W).clamp(0.75, 1.15))).max(18.0);
-            Latex::new(
-                &spec.ratio_title,
-                pix(rx),
-                pix(0.5 * (rf.top + rf.bottom)),
-                0.036,
-                theme.font,
-                22,
-            )
-            .angle(90.0)
-            .draw(&mut c, &pad);
         }
     }
+    // 2. Outlines
+    for (series, contents) in spec.series.iter().zip(&contents) {
+        let mut outline = Vec::with_capacity(2 * columns.len());
+        for (&v, &(x0, x1)) in contents.values.iter().zip(&columns) {
+            let y = if s.f.logy {
+                s.y_above_floor(v)
+            } else {
+                s.f.py(v)
+            };
+            outline.extend([(x0, y), (x1, y)]);
+            if v > floor {
+                s.obstacles.push_rect(x0, y, x1, s.f.bottom, 0.15);
+            }
+        }
+        let pen = series.style.stroke(&s.c, series.color, 2.4);
+        s.c.polyline(&outline, &pen);
+        s.obstacles.push_polyline(outline, 1.0);
+    }
+    s.end_clip();
 
-    Ok(c)
+    let header_bottom = s.header();
+    s.title();
+    let items: Vec<RichLegendItem> = spec.series.iter().map(OverlaySeries::legend_item).collect();
+    s.legend(header_bottom, spec.legend_pos, &items, 0.032, 18.0);
+    if spec.ratio {
+        draw_ratios(&mut s, spec, &contents, &columns);
+    }
+    Ok(s.c)
+}
+
+/// The left and right pixel of every bin.
+fn columns(f: &Frame, edges: &[f64]) -> Vec<(f64, f64)> {
+    let x = |edge: f64| f.px(f.ux(edge));
+    edges.windows(2).map(|w| (x(w[0]), x(w[1]))).collect()
+}
+
+/// The lower pad with every series divided by the reference.
+fn draw_ratios(s: &mut Sheet, spec: &OverlaySpec, contents: &[Contents], columns: &[(f64, f64)]) {
+    let (theme, reference) = (s.meta.theme, &contents[spec.ratio_ref]);
+    let range = spec
+        .ratio_range
+        .unwrap_or_else(|| spec.auto_ratio_range(contents));
+    let pad = LowerPad::new(s, range);
+    let f = pad.f;
+    pad.grid(s);
+    pad.axes(
+        s,
+        LowerAxes {
+            y_label_size: 0.034,
+            y_tick_size: theme.y_tick_size * 0.9,
+            x_grid: false,
+        },
+    );
+    pad.begin_clip(s);
+    pad.vlines(s);
+
+    // the reference's own relative uncertainty
+    for (bin, &(x0, x1)) in columns.iter().enumerate() {
+        let (base, error) = (reference.values[bin], reference.error(bin));
+        if base > 0.0 && error > 0.0 {
+            let relative = error / base;
+            let (top, bottom) = (f.py(1.0 + relative), f.py(1.0 - relative));
+            let color = spec.series[spec.ratio_ref].color;
+            s.c.root_box(x0, top, x1, bottom, color, 0.22);
+        }
+    }
+    let unity = LineStyle::Dashed.stroke(&s.c, Color(0.35, 0.35, 0.35), 1.4);
+    s.c.line(f.x0, f.py(1.0), f.x1, f.py(1.0), &unity);
+
+    for (i, (series, contents)) in spec.series.iter().zip(contents).enumerate() {
+        if i == spec.ratio_ref {
+            continue;
+        }
+        let pen = series.style.stroke(&s.c, series.color, 2.2);
+        let bar = Stroke::solid(series.color, 1.4 * s.c.line_unit());
+        // the outline breaks where there is no ratio
+        let mut outline = Vec::new();
+        for (bin, &(x0, x1)) in columns.iter().enumerate() {
+            let (v, base) = (contents.values[bin], reference.values[bin]);
+            if !(base > 0.0 && v.is_finite()) {
+                s.c.polyline(&outline, &pen);
+                outline.clear();
+                continue;
+            }
+            let ratio = v / base;
+            outline.extend([(x0, f.py(ratio)), (x1, f.py(ratio))]);
+            let error = contents.error(bin);
+            if error > 0.0 {
+                let (x, error) = (0.5 * (x0 + x1), error / base);
+                s.c.line(x, f.py(ratio - error), x, f.py(ratio + error), &bar);
+            }
+        }
+        s.c.polyline(&outline, &pen);
+    }
+    pad.end_clip(s, theme.x_tick_size, theme.y_tick_size * 0.9);
+
+    let (w, h) = (s.pad_rect.w, s.pad_rect.h);
+    let x_title_y = f.bottom + 54.0 * (h / 780.0).clamp(0.75, 1.15);
+    let title_x = f.x0 - 82.0 * (w / W).clamp(0.75, 1.15);
+    pad.titles(
+        s,
+        x_title_y.min(h - 14.0),
+        &spec.ratio_title,
+        title_x.max(18.0),
+    );
 }
 
 #[cfg(test)]

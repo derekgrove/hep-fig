@@ -4,6 +4,7 @@
 //! function returning a [`Canvas`], making every plot equally easy to invoke from the CLI, Rust
 //! library code, future Python bindings, or LLM-generated JSON specs (see [`schema`]).
 
+mod binning;
 pub mod brazil;
 pub mod cmap;
 pub mod eff;
