@@ -451,12 +451,16 @@ fn parse_ring(v: &Value, label: &str) -> Result<Points, String> {
     Ok(ring)
 }
 
-/// The points of a curve whose x and y are in two arrays, with the lengths of these.
-fn curve_at(v: &Value, x: &str, y: &str) -> Result<Option<(Points, usize, usize)>, String> {
+/// The points of a curve whose x and y are in two arrays: none if these differ in length.
+fn curve_at(v: &Value, x: &str, y: &str) -> Result<Option<Points>, String> {
     let (x, y) = (json_opt_f64_vec(v, x)?, json_opt_f64_vec(v, y)?);
-    Ok(x.zip(y).map(|(x, y)| {
-        let lengths = (x.len(), y.len());
-        (x.into_iter().zip(y).collect(), lengths.0, lengths.1)
+    let pairs = x.zip(y);
+    Ok(pairs.map(|(x, y)| {
+        if x.len() == y.len() {
+            x.into_iter().zip(y).collect()
+        } else {
+            Points::new()
+        }
     }))
 }
 
@@ -481,9 +485,7 @@ impl Hist2dBand {
             edge_color,
             edge_style: LineStyle::parse(item.str_at("edge_style"), LineStyle::None),
             edge_width: item.clamped_at("edge_width", 1.5, 0.4, 8.0),
-            center: center
-                .filter(|&(_, nx, ny)| nx >= 2 && nx == ny)
-                .map(|(points, ..)| points),
+            center: center.filter(|points| points.len() >= 2),
             center_color: item.color_at("center_color", theme).unwrap_or(edge_color),
             center_style: LineStyle::parse(item.str_at("center_style"), LineStyle::Dashed),
             center_width: item.clamped_at("center_width", 2.4, 0.4, 10.0),
@@ -511,15 +513,15 @@ impl Hist2dBand {
         }
         let low = curve_at(item, "x_lo", "y_lo")?;
         let high = curve_at(item, "x_hi", "y_hi")?;
-        if let (Some((low, nx_lo, ny_lo)), Some((high, nx_hi, ny_hi))) = (low, high) {
-            if nx_lo < 2 || nx_lo != ny_lo || nx_hi < 2 || nx_hi != ny_hi {
+        if let (Some(low), Some(high)) = (low, high) {
+            if low.len() < 2 || high.len() < 2 {
                 return Err(format!("bands[{i}] x_lo/y_lo/x_hi/y_hi length mismatch"));
             }
             let ring = low.iter().chain(high.iter().rev()).copied().collect();
             return Ok((vec![ring], vec![low, high]));
         }
         match curve_at(item, "x", "y")? {
-            Some((ring, nx, ny)) if nx >= 3 && nx == ny => Ok((vec![ring], Vec::new())),
+            Some(ring) if ring.len() >= 3 => Ok((vec![ring], Vec::new())),
             Some(_) => Err(format!("bands[{i}] x/y polygon needs >= 3 matching points")),
             None => Err(format!(
                 "bands[{i}] needs polygon/polygons, x+y, or x_lo/y_lo/x_hi/y_hi"
