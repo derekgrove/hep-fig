@@ -6,6 +6,7 @@
 //! label's anchor. Plain runs are measured with [`fonts::extent`], so sizes and positions are whole-pixel boxes.
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use super::canvas::{Canvas, Color, Stroke};
 use super::colors;
@@ -94,43 +95,38 @@ impl<'a> Latex<'a> {
     /// The laid-out formula, its baseline starting at (0, 0). Supports literal `\n` line breaks.
     fn block(&self, pad: &Pad) -> Block {
         let style = Style {
+            pad,
             size: self.size,
             depth: 0,
-            font: Font::of(self.font),
+            face: Face::of_root(self.font),
             color: self.color,
         };
-        let ts = Typesetter { pad };
+        let line = |text: &str| style.list(&Reader::new(text).list(false));
         if !self.text.contains('\n') {
-            let nodes = Reader::new(self.text).list(false);
-            return ts.list(&nodes, &style);
+            return line(self.text);
         }
         let lines: Vec<Block> = self
             .text
             .split('\n')
-            .map(|line| {
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                let nodes = Reader::new(line).list(false);
-                ts.list(&nodes, &style)
-            })
+            .map(|text| line(text.strip_suffix('\r').unwrap_or(text)))
             .collect();
-        let max_w = lines.iter().map(|b| b.width).fold(0.0f64, f64::max);
-        let em = self.size * pad.height;
+        let width = lines.iter().map(|b| b.width).fold(0.0f64, f64::max);
+        let em = style.em();
         let mut out = Block::default();
-        let mut cur_y = 0.0;
-        let mut prev_under = 0.0;
+        let (mut y, mut under) = (0.0, 0.0);
         for (i, line) in lines.into_iter().enumerate() {
             if i > 0 {
-                cur_y += (prev_under + line.over + 0.28 * em).max(1.28 * em);
+                y += (under + line.over + 0.28 * em).max(1.28 * em);
             }
-            let hx = match self.align / 10 {
-                2 => 0.5 * (max_w - line.width),
-                3 => max_w - line.width,
+            let x = match self.align / 10 {
+                2 => 0.5 * (width - line.width),
+                3 => width - line.width,
                 _ => 0.0,
             };
-            prev_under = line.under;
-            out.put(line, hx, cur_y);
+            under = line.under;
+            out.put(line, x, y);
         }
-        out.width = out.width.max(max_w);
+        out.width = out.width.max(width);
         out
     }
 
@@ -185,21 +181,12 @@ impl<'a> Latex<'a> {
                     color,
                     turned,
                 } => {
-                    let (cx, cy) = (ax + *x + dx, ay + *y + dy);
-                    let angle = if *turned { 180.0 } else { 0.0 };
-                    if rotated {
-                        canvas.text(cx, cy, text, *face, px * scale, *color, angle);
-                    } else {
-                        canvas.text(
-                            cx.round(),
-                            cy.round(),
-                            text,
-                            *face,
-                            px * scale,
-                            *color,
-                            angle,
-                        );
+                    let (mut x, mut y) = (ax + x + dx, ay + y + dy);
+                    if !rotated {
+                        (x, y) = (x.round(), y.round());
                     }
+                    let angle = if *turned { 180.0 } else { 0.0 };
+                    canvas.text(x, y, text, *face, px * scale, *color, angle);
                 }
                 Piece::Line {
                     x1,
@@ -209,10 +196,8 @@ impl<'a> Latex<'a> {
                     width,
                     color,
                 } => {
-                    let (mut p, mut q) = (
-                        (ax + *x1 + dx, ay + *y1 + dy),
-                        (ax + *x2 + dx, ay + *y2 + dy),
-                    );
+                    let mut p = (ax + x1 + dx, ay + y1 + dy);
+                    let mut q = (ax + x2 + dx, ay + y2 + dy);
                     // straight unrotated lines sit on whole pixels; rotated/slanted strokes keep exact geometry
                     if !rotated && ((p.0 - q.0).abs() < 1e-9 || (p.1 - q.1).abs() < 1e-9) {
                         p = (p.0.round(), p.1.round());
@@ -294,152 +279,27 @@ enum Node {
     Group(Change, Vec<Node>),
 }
 
-const GREEK: [(&str, char); 54] = [
-    ("alpha", 'α'),
-    ("beta", 'β'),
-    ("gamma", 'γ'),
-    ("delta", 'δ'),
-    ("epsilon", 'ε'),
-    ("zeta", 'ζ'),
-    ("eta", 'η'),
-    ("theta", 'θ'),
-    ("iota", 'ι'),
-    ("kappa", 'κ'),
-    ("lambda", 'λ'),
-    ("mu", 'μ'),
-    ("nu", 'ν'),
-    ("xi", 'ξ'),
-    ("omicron", 'ο'),
-    ("pi", 'π'),
-    ("rho", 'ρ'),
-    ("sigma", 'σ'),
-    ("tau", 'τ'),
-    ("upsilon", 'υ'),
-    ("phi", 'φ'),
-    ("chi", 'χ'),
-    ("psi", 'ψ'),
-    ("omega", 'ω'),
-    ("Alpha", 'Α'),
-    ("Beta", 'Β'),
-    ("Gamma", 'Γ'),
-    ("Delta", 'Δ'),
-    ("Epsilon", 'Ε'),
-    ("Zeta", 'Ζ'),
-    ("Eta", 'Η'),
-    ("Theta", 'Θ'),
-    ("Iota", 'Ι'),
-    ("Kappa", 'Κ'),
-    ("Lambda", 'Λ'),
-    ("Mu", 'Μ'),
-    ("Nu", 'Ν'),
-    ("Xi", 'Ξ'),
-    ("Omicron", 'Ο'),
-    ("Pi", 'Π'),
-    ("Rho", 'Ρ'),
-    ("Sigma", 'Σ'),
-    ("Tau", 'Τ'),
-    ("Upsilon", 'Υ'),
-    ("Phi", 'Φ'),
-    ("Chi", 'Χ'),
-    ("Psi", 'Ψ'),
-    ("Omega", 'Ω'),
-    ("varepsilon", 'ε'),
-    ("vartheta", 'ϑ'),
-    ("varphi", 'ϕ'),
-    ("varsigma", 'ς'),
-    ("varomega", 'ϖ'),
-    ("varUpsilon", 'ϒ'),
-];
+/// The commands that stand for one character: names, each followed by its character.
+const SYMBOLS: &str = "
+    alpha α  beta β  gamma γ  delta δ  epsilon ε  zeta ζ  eta η  theta θ  iota ι  kappa κ  lambda λ  mu μ
+    nu ν  xi ξ  omicron ο  pi π  rho ρ  sigma σ  tau τ  upsilon υ  phi φ  chi χ  psi ψ  omega ω
+    Alpha Α  Beta Β  Gamma Γ  Delta Δ  Epsilon Ε  Zeta Ζ  Eta Η  Theta Θ  Iota Ι  Kappa Κ  Lambda Λ  Mu Μ
+    Nu Ν  Xi Ξ  Omicron Ο  Pi Π  Rho Ρ  Sigma Σ  Tau Τ  Upsilon Υ  Phi Φ  Chi Χ  Psi Ψ  Omega Ω
+    varepsilon ε  vartheta ϑ  varphi ϕ  varsigma ς  varomega ϖ  varUpsilon ϒ
+    pm ±  times ×  divide ÷  leq ≤  le ≤  geq ≥  ge ≥  gg ≫  ll ≪  neq ≠  equiv ≡  approx ≈  propto ∝
+    sim ∼  simeq ≃  lesssim ≲  gtrsim ≳
+    rightarrow →  to →  leftarrow ←  leftrightarrow ↔  uparrow ↑  downarrow ↓
+    Rightarrow ⇒  Leftarrow ⇐  Leftrightarrow ⇔
+    infty ∞  partial ∂  nabla ∇  sum ∑  prod ∏  int ∫  surd √
+    in ∈  notin ∉  cap ∩  cup ∪  subset ⊂  supset ⊃  otimes ⊗  oplus ⊕  wedge ∧  vee ∨  forall ∀  exists ∃
+    circ °  bullet •  upoint ·  cdot ·  3dots …  prime ′  dagger †  doublequote \"
+    aleph ℵ  ell ℓ  hbar ℏ  club ♣  diamond ♦  heart ♥  spade ♠";
 
-const SYMBOLS: [(&str, char); 60] = [
-    ("pm", '±'),
-    ("times", '×'),
-    ("leq", '≤'),
-    ("le", '≤'),
-    ("geq", '≥'),
-    ("ge", '≥'),
-    ("rightarrow", '→'),
-    ("to", '→'),
-    ("leftarrow", '←'),
-    ("leftrightarrow", '↔'),
-    ("Rightarrow", '⇒'),
-    ("Leftarrow", '⇐'),
-    ("Leftrightarrow", '⇔'),
-    ("uparrow", '↑'),
-    ("downarrow", '↓'),
-    ("infty", '∞'),
-    ("approx", '≈'),
-    ("sim", '∼'),
-    ("simeq", '≃'),
-    ("lesssim", '≲'),
-    ("gtrsim", '≳'),
-    ("gg", '≫'),
-    ("ll", '≪'),
-    ("neq", '≠'),
-    ("equiv", '≡'),
-    ("propto", '∝'),
-    ("partial", '∂'),
-    ("circ", '°'),
-    ("bullet", '•'),
-    ("divide", '÷'),
-    ("3dots", '…'),
-    ("sum", '∑'),
-    ("prod", '∏'),
-    ("int", '∫'),
-    ("nabla", '∇'),
-    ("in", '∈'),
-    ("notin", '∉'),
-    ("cap", '∩'),
-    ("cup", '∪'),
-    ("subset", '⊂'),
-    ("supset", '⊃'),
-    ("otimes", '⊗'),
-    ("oplus", '⊕'),
-    ("wedge", '∧'),
-    ("vee", '∨'),
-    ("forall", '∀'),
-    ("exists", '∃'),
-    ("aleph", 'ℵ'),
-    ("surd", '√'),
-    ("upoint", '·'),
-    ("cdot", '·'),
-    ("ell", 'ℓ'),
-    ("dagger", '†'),
-    ("prime", '′'),
-    ("hbar", 'ℏ'),
-    ("club", '♣'),
-    ("diamond", '♦'),
-    ("heart", '♥'),
-    ("spade", '♠'),
-    ("doublequote", '"'),
-];
-
-/// Commands that take `{}` arguments, and those that take a `[]` value before one.
-const ARGUMENTS: [&str; 20] = [
-    "bar",
-    "overline",
-    "hat",
-    "tilde",
-    "vec",
-    "dot",
-    "ddot",
-    "acute",
-    "grave",
-    "check",
-    "slash",
-    "not",
-    "sqrt",
-    "bf",
-    "it",
-    "mbox",
-    "mathcal",
-    "cal",
-    "frac",
-    "splitline",
-];
-const VALUED: [&str; 5] = ["color", "scale", "font", "kern", "lower"];
-/// Signs drawn in their own way: turned, with a fixed slot, angle brackets, or with lines.
-const DRAWN: [&str; 6] = ["mp", "minus", "plus", "perp", "lt", "gt"];
+/// The other commands.
+const COMMANDS: &str = "
+    bar overline hat tilde vec dot ddot acute grave check slash not
+    bf it mbox mathcal cal color scale font kern lower
+    frac splitline sqrt mp minus plus perp lt gt";
 
 /// Parse a `#color[...]` specification: ROOT integer index, `#rrggbb` / `#rgb` hex, or CSS/ROOT colour name.
 fn parse_latex_color(spec: &str) -> Option<Color> {
@@ -494,17 +354,22 @@ fn parse_latex_color(spec: &str) -> Option<Color> {
     Color::hex(hex)
 }
 
-/// The longest command name that `word` starts with.
-fn command_in(word: &str) -> Option<&'static str> {
-    GREEK
+/// The command whose name is the longest one `word` starts with, and the character it stands for if it is a symbol.
+fn command_in(word: &str) -> Option<(&'static str, Option<char>)> {
+    static LONGEST_FIRST: OnceLock<Vec<(&str, Option<char>)>> = OnceLock::new();
+    let commands = LONGEST_FIRST.get_or_init(|| {
+        let mut words = SYMBOLS.split_whitespace();
+        let mut commands: Vec<_> = COMMANDS.split_whitespace().map(|n| (n, None)).collect();
+        while let (Some(name), Some(symbol)) = (words.next(), words.next()) {
+            commands.push((name, symbol.chars().next()));
+        }
+        commands.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        commands
+    });
+    commands
         .iter()
-        .chain(SYMBOLS.iter())
-        .map(|(n, _)| *n)
-        .chain(ARGUMENTS)
-        .chain(VALUED)
-        .chain(DRAWN)
-        .filter(|n| word.starts_with(n))
-        .max_by_key(|n| n.len())
+        .find(|(name, _)| word.starts_with(name))
+        .copied()
 }
 
 /// How many arguments may sit inside each other, and how many scripts may pile up: more than any label has, and few
@@ -663,149 +528,76 @@ impl Reader {
             .iter()
             .take_while(|c| c.is_ascii_alphanumeric())
             .collect();
-        let name = command_in(&word)?;
+        let (name, symbol) = command_in(&word)?;
         self.i += name.len();
-        let lookup = |t: &[(&str, char)]| t.iter().find(|(n, _)| *n == name).map(|(_, c)| *c);
-        if let Some(c) = lookup(&GREEK) {
+        if let Some(c) = symbol {
             return Some(Node::Symbol(c));
         }
-        Some(match name {
-            "mp" => Node::Turned('±'),
-            "minus" => Node::Sign('−'),
-            "plus" => Node::Sign('+'),
-            "perp" => Node::Perp,
-            "lt" => Node::Text("<".into()),
-            "gt" => Node::Text(">".into()),
-            "frac" => {
-                let a = self.argument()?;
-                Node::Frac(a, self.argument()?)
-            }
-            "splitline" => {
-                let a = self.argument()?;
-                Node::SplitLine(a, self.argument()?)
-            }
-            "sqrt" => Node::Sqrt(self.argument()?),
-            "bf" => Node::Group(Change::Bold, self.argument()?),
-            "it" => Node::Group(Change::Italic, self.argument()?),
-            "mbox" => Node::Group(Change::Plain, self.argument()?),
-            "mathcal" | "cal" => Node::Group(Change::Calligraphic, self.argument()?),
-            "color" | "scale" | "font" | "kern" | "lower" => {
-                let v = self.value()?;
-                let v = v.trim();
-                let change = match name {
-                    "color" => Change::Color(parse_latex_color(v)?),
-                    "scale" => Change::Scale(v.parse().ok()?),
-                    "font" => Change::Font(v.parse().ok()?),
-                    "kern" => Change::Kern(v.parse().ok()?),
-                    _ => Change::Lower(v.parse().ok()?),
-                };
-                Node::Group(change, self.argument()?)
-            }
-            _ => match lookup(&SYMBOLS) {
-                Some(c) => Node::Symbol(c),
-                None => {
-                    let a = match name {
-                        "bar" | "overline" => Accent::Bar,
-                        "hat" => Accent::Hat,
-                        "tilde" => Accent::Tilde,
-                        "vec" => Accent::Vec,
-                        "dot" => Accent::Dot,
-                        "ddot" => Accent::Ddot,
-                        "acute" => Accent::Acute,
-                        "grave" => Accent::Grave,
-                        "check" => Accent::Check,
-                        _ => Accent::Slash,
-                    };
-                    Node::Accent(a, self.argument()?)
+        let accent = match name {
+            "bar" | "overline" => Accent::Bar,
+            "hat" => Accent::Hat,
+            "tilde" => Accent::Tilde,
+            "vec" => Accent::Vec,
+            "dot" => Accent::Dot,
+            "ddot" => Accent::Ddot,
+            "acute" => Accent::Acute,
+            "grave" => Accent::Grave,
+            "check" => Accent::Check,
+            "slash" | "not" => Accent::Slash,
+            _ => return self.structure(name),
+        };
+        Some(Node::Accent(accent, self.argument()?))
+    }
+
+    /// A command that is neither a symbol nor an accent.
+    fn structure(&mut self, name: &str) -> Option<Node> {
+        let change = match name {
+            "mp" => return Some(Node::Turned('±')),
+            "minus" => return Some(Node::Sign('−')),
+            "plus" => return Some(Node::Sign('+')),
+            "perp" => return Some(Node::Perp),
+            "lt" => return Some(Node::Text("<".into())),
+            "gt" => return Some(Node::Text(">".into())),
+            "sqrt" => return Some(Node::Sqrt(self.argument()?)),
+            "frac" => return Some(Node::Frac(self.argument()?, self.argument()?)),
+            "splitline" => return Some(Node::SplitLine(self.argument()?, self.argument()?)),
+            "bf" => Change::Bold,
+            "it" => Change::Italic,
+            "mbox" => Change::Plain,
+            "mathcal" | "cal" => Change::Calligraphic,
+            _ => {
+                let value = self.value()?;
+                let value = value.trim();
+                match name {
+                    "color" => Change::Color(parse_latex_color(value)?),
+                    "scale" => Change::Scale(value.parse().ok()?),
+                    "font" => Change::Font(value.parse().ok()?),
+                    "kern" => Change::Kern(value.parse().ok()?),
+                    _ => Change::Lower(value.parse().ok()?),
                 }
-            },
-        })
+            }
+        };
+        Some(Node::Group(change, self.argument()?))
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Laying out
 
-/// The face family and its bold and italic switches.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Font {
-    Sans { bold: bool, italic: bool },
-    Serif,
-    Symbol,
-}
-
-impl Font {
-    fn of(number: u16) -> Font {
-        match Face::of_root(number) {
-            Face::Sans => Font::Sans {
-                bold: false,
-                italic: false,
-            },
-            Face::SansBold => Font::Sans {
-                bold: true,
-                italic: false,
-            },
-            Face::SansItalic => Font::Sans {
-                bold: false,
-                italic: true,
-            },
-            Face::SansBoldItalic => Font::Sans {
-                bold: true,
-                italic: true,
-            },
-            Face::Serif => Font::Serif,
-            Face::Symbol => Font::Symbol,
-        }
-    }
-
-    fn face(self) -> Face {
-        match self {
-            Font::Sans {
-                bold: false,
-                italic: false,
-            } => Face::Sans,
-            Font::Sans {
-                bold: true,
-                italic: false,
-            } => Face::SansBold,
-            Font::Sans {
-                bold: false,
-                italic: true,
-            } => Face::SansItalic,
-            Font::Sans {
-                bold: true,
-                italic: true,
-            } => Face::SansBoldItalic,
-            Font::Serif => Face::Serif,
-            Font::Symbol => Face::Symbol,
-        }
-    }
-}
-
-/// How the current part of a formula is set.
-#[derive(Debug, Clone, Copy)]
-struct Style {
-    /// Text size, a fraction of the pad height.
-    size: f64,
-    /// Script nesting depth.
-    depth: u8,
-    font: Font,
-    color: Color,
-}
-
-impl Style {
-    /// The style of a script: two thirds of the size, down to three levels deep.
-    fn script(&self) -> Style {
-        let size = if self.depth < 3 {
-            self.size * 2.0 / 3.0
-        } else {
-            self.size
-        };
-        Style {
-            size,
-            depth: self.depth + 1,
-            ..*self
-        }
+/// The face for a part of a formula inside `change`.
+fn changed(face: Face, change: &Change) -> Face {
+    use Face::*;
+    match (change, face) {
+        (Change::Bold, Sans) | (Change::Italic, SansBoldItalic) => SansBold,
+        (Change::Bold, SansBold) | (Change::Italic, SansItalic) => Sans,
+        (Change::Bold, SansItalic) | (Change::Italic, SansBold) => SansBoldItalic,
+        (Change::Bold, SansBoldItalic) | (Change::Italic, Sans) => SansItalic,
+        (Change::Plain, Serif) => Serif,
+        (Change::Plain, _) => Sans,
+        (Change::Calligraphic, SansBold | SansBoldItalic) => SansBoldItalic,
+        (Change::Calligraphic, _) => SansItalic,
+        (Change::Font(number), _) => Face::of_root(*number),
+        _ => face,
     }
 }
 
@@ -887,6 +679,14 @@ impl Block {
             color,
         });
     }
+
+    /// A line through several points, given in parts of `scale`.
+    fn path(&mut self, scale: f64, points: &[(f64, f64)], width: f64, color: Color) {
+        let at = |(x, y): (f64, f64)| (x * scale, y * scale);
+        for w in points.windows(2) {
+            self.line(at(w[0]), at(w[1]), width, color);
+        }
+    }
 }
 
 /// What an ASCII character stands for in the Symbol font's encoding (Adobe's standard Symbol encoding: letters are
@@ -901,318 +701,248 @@ fn symbol_encoded(c: char) -> char {
         .unwrap_or(c)
 }
 
-/// Lays nodes out in a pad.
-struct Typesetter<'p> {
-    pad: &'p Pad,
+/// Signs drawn from other characters and lines, because the embedded fonts lack them.
+const COMPOSED: &str = "⊥∼≃≲≳≪≫ℏℒ⇒⇐∧∨∇";
+
+fn is_composed(c: char) -> bool {
+    !c.is_ascii() && COMPOSED.contains(c)
 }
 
-impl Typesetter<'_> {
-    /// The text size in pad pixels (not rounded): the unit of spacings.
-    fn em(&self, st: &Style) -> f64 {
-        st.size * self.pad.height
+/// How the current part of a formula is set.
+#[derive(Debug, Clone, Copy)]
+struct Style<'p> {
+    pad: &'p Pad,
+    /// Text size, a fraction of the pad height.
+    size: f64,
+    /// Script nesting depth.
+    depth: u8,
+    face: Face,
+    color: Color,
+}
+
+impl Style<'_> {
+    /// The style of a script: two thirds of the size, down to three levels deep.
+    fn script(&self) -> Self {
+        let size = if self.depth < 3 {
+            self.size * 2.0 / 3.0
+        } else {
+            self.size
+        };
+        Style {
+            size,
+            depth: self.depth + 1,
+            ..*self
+        }
     }
 
-    fn list(&self, nodes: &[Node], st: &Style) -> Block {
+    /// The text size in pad pixels (not rounded): the unit of spacings.
+    fn em(&self) -> f64 {
+        self.size * self.pad.height
+    }
+
+    /// The whole-pixel size text is drawn with.
+    fn px(&self) -> f64 {
+        self.pad.px(self.size)
+    }
+
+    fn list(&self, nodes: &[Node]) -> Block {
         let mut b = Block::default();
         for n in nodes {
-            b.append(self.node(n, st));
+            b.append(self.node(n));
         }
         b
     }
 
-    fn text(&self, text: &str, face: Face, st: &Style, x: f64, turned: bool) -> Block {
-        let px = self.pad.px(st.size);
-        let (width, over, under) = fonts::ink(text, face, px);
-        let piece = Piece::Text {
+    fn piece(&self, text: &str, face: Face, px: f64, x: f64, y: f64) -> Piece {
+        Piece::Text {
             x,
-            y: 0.0,
+            y,
             text: text.to_string(),
             face,
             px,
-            color: st.color,
-            turned,
-        };
+            color: self.color,
+            turned: false,
+        }
+    }
+
+    /// A run of text, drawn `x` to the right of its slot.
+    fn text(&self, text: &str, face: Face, x: f64) -> Block {
+        let px = self.px();
+        let (width, over, under) = fonts::ink(text, face, px);
         Block {
             width,
             over,
             under,
-            pieces: vec![piece],
+            pieces: vec![self.piece(text, face, px, x, 0.0)],
         }
     }
 
-    /// Composite or vector fallback for math/physics glyphs missing from all embedded fonts so
-    /// they never render as invisible zero-path blanks (used for both `#cmd` symbols and raw Unicode).
-    fn fallback_glyph(&self, c: char, st: &Style) -> Option<Block> {
-        let px = self.pad.px(st.size);
-        let thick = 0.055 * px;
-        let lw = thick / LINE_UNIT;
+    /// Characters above each other, centred in a slot at least 0.58 px wide: text, size, and how far below the
+    /// baseline each stands, in parts of the pixel size.
+    fn stacked(&self, parts: &[(&str, f64, f64)]) -> Block {
+        let px = self.px();
+        let size = |part: f64| (part * px).max(1.0);
+        let width_of = |&(text, part, _): &(&str, f64, f64)| {
+            let (width, _, _) = fonts::ink(text, Face::Sans, size(part));
+            width
+        };
+        let width = parts.iter().map(width_of).fold(0.58 * px, f64::max);
+        let piece = |part: &(&str, f64, f64)| {
+            let x = 0.5 * (width - width_of(part));
+            self.piece(part.0, Face::Sans, size(part.1), x, part.2 * px)
+        };
+        Block {
+            width,
+            pieces: parts.iter().map(piece).collect(),
+            ..Block::default()
+        }
+    }
+
+    /// The sign `c` of [`COMPOSED`], both as a `#` command and as a character of a text.
+    fn composed(&self, c: char) -> Option<Block> {
+        let px = self.px();
+        let line = 0.055 * px / LINE_UNIT;
+        let empty = |width: f64, over: f64| Block {
+            width: width * px,
+            over: over * px,
+            ..Block::default()
+        };
+        let mut b;
         match c {
             '⊥' => {
                 // TeX Gyre Termes has no perpendicular sign: a foot on the baseline and a stem up its middle, in the
                 // box of Symbol's glyph (its ink 0.015-0.652 em wide and 0.674 em tall, strokes about 0.05 em thick)
-                let mut b = self.text("⊥", Face::Symbol, st, 0.0, false);
+                b = self.text("⊥", Face::Symbol, 0.0);
                 b.pieces.clear();
                 let (t, top) = (0.05 * px, 0.674 * px);
-                let width = t / LINE_UNIT;
-                b.line(
-                    (0.015 * px, -0.5 * t),
-                    (0.652 * px, -0.5 * t),
-                    width,
-                    st.color,
-                );
-                b.line((0.3335 * px, -t), (0.3335 * px, -top), width, st.color);
-                Some(b)
+                let (foot, stem) = (-0.5 * t, 0.3335 * px);
+                let line = t / LINE_UNIT;
+                b.line((0.015 * px, foot), (0.652 * px, foot), line, self.color);
+                b.line((stem, -t), (stem, -top), line, self.color);
             }
             '∼' => {
-                let (w, over, _) = fonts::ink("~", Face::Sans, px);
-                let piece = Piece::Text {
-                    x: 0.0,
-                    y: 0.04 * px,
-                    text: "~".into(),
-                    face: Face::Sans,
-                    px,
-                    color: st.color,
-                    turned: false,
-                };
-                Some(Block {
-                    width: w.max(0.56 * px),
+                let (width, over, _) = fonts::ink("~", Face::Sans, px);
+                b = Block {
+                    width: width.max(0.56 * px),
                     over: over.max(0.45 * px),
                     under: 0.0,
-                    pieces: vec![piece],
-                })
+                    pieces: vec![self.piece("~", Face::Sans, px, 0.0, 0.04 * px)],
+                };
             }
             '≃' => {
-                let px_t = (0.92 * px).max(1.0);
-                let (tw, _, _) = fonts::ink("~", Face::Sans, px_t);
-                let w = tw.max(0.58 * px);
-                let mut b = Block {
-                    width: w,
-                    over: 0.58 * px,
-                    under: 0.0,
-                    pieces: vec![],
-                };
-                b.pieces.push(Piece::Text {
-                    x: 0.5 * (w - tw),
-                    y: -0.14 * px,
-                    text: "~".into(),
-                    face: Face::Sans,
-                    px: px_t,
-                    color: st.color,
-                    turned: false,
-                });
-                b.line((0.07 * w, -0.22 * px), (0.93 * w, -0.22 * px), lw, st.color);
-                Some(b)
+                b = self.stacked(&[("~", 0.92, -0.14)]);
+                b.over = 0.58 * px;
+                let (w, y) = (b.width, -0.22 * px);
+                b.line((0.07 * w, y), (0.93 * w, y), line, self.color);
             }
             '≲' | '≳' => {
-                let angle_ch = if c == '≲' { "<" } else { ">" };
-                let px_a = (0.80 * px).max(1.0);
-                let px_t = (0.84 * px).max(1.0);
-                let (aw, _, _) = fonts::ink(angle_ch, Face::Sans, px_a);
-                let (tw, _, _) = fonts::ink("~", Face::Sans, px_t);
-                let w = aw.max(tw).max(0.58 * px);
-                let pieces = vec![
-                    Piece::Text {
-                        x: 0.5 * (w - aw),
-                        y: -0.25 * px,
-                        text: angle_ch.into(),
-                        face: Face::Sans,
-                        px: px_a,
-                        color: st.color,
-                        turned: false,
-                    },
-                    Piece::Text {
-                        x: 0.5 * (w - tw),
-                        y: 0.20 * px,
-                        text: "~".into(),
-                        face: Face::Sans,
-                        px: px_t,
-                        color: st.color,
-                        turned: false,
-                    },
-                ];
-                Some(Block {
-                    width: w,
-                    over: 0.78 * px,
-                    under: 0.04 * px,
-                    pieces,
-                })
+                let angle = if c == '≲' { "<" } else { ">" };
+                b = self.stacked(&[(angle, 0.80, -0.25), ("~", 0.84, 0.20)]);
+                b.over = 0.78 * px;
+                b.under = 0.04 * px;
             }
             '≪' | '≫' => {
-                let angle_ch = if c == '≪' { "<" } else { ">" };
-                let (aw, over, under) = fonts::ink(angle_ch, Face::Sans, px);
+                let angle = if c == '≪' { "<" } else { ">" };
                 let step = 0.36 * px;
-                let pieces = vec![
-                    Piece::Text {
-                        x: 0.0,
-                        y: 0.0,
-                        text: angle_ch.into(),
-                        face: Face::Sans,
-                        px,
-                        color: st.color,
-                        turned: false,
-                    },
-                    Piece::Text {
-                        x: step,
-                        y: 0.0,
-                        text: angle_ch.into(),
-                        face: Face::Sans,
-                        px,
-                        color: st.color,
-                        turned: false,
-                    },
-                ];
-                Some(Block {
-                    width: step + aw,
-                    over: over.max(0.65 * px),
-                    under,
-                    pieces,
-                })
+                b = self.text(angle, Face::Sans, 0.0);
+                b.pieces.push(self.piece(angle, Face::Sans, px, step, 0.0));
+                b.width += step;
+                b.over = b.over.max(0.65 * px);
             }
             'ℏ' => {
-                let mut b = self.text("h", Face::SansItalic, st, 0.0, false);
-                b.line(
-                    (0.09 * px, -0.50 * px),
-                    (0.50 * px, -0.64 * px),
-                    lw,
-                    st.color,
-                );
-                Some(b)
+                b = self.text("h", Face::SansItalic, 0.0);
+                b.path(px, &[(0.09, -0.50), (0.50, -0.64)], line, self.color);
             }
-            'ℒ' => Some(self.text("L", Face::SansItalic, st, 0.0, false)),
+            'ℒ' => b = self.text("L", Face::SansItalic, 0.0),
             '⇒' | '⇐' => {
-                let w = 0.90 * px;
-                let my = -0.28 * px;
-                let d = 0.085 * px;
-                let mut b = Block {
-                    width: w,
-                    over: 0.56 * px,
-                    under: 0.0,
-                    pieces: vec![],
-                };
-                if c == '⇒' {
-                    b.line((0.06 * px, my - d), (0.66 * px, my - d), lw, st.color);
-                    b.line((0.06 * px, my + d), (0.66 * px, my + d), lw, st.color);
-                    b.line((0.55 * px, my - 0.24 * px), (0.84 * px, my), lw, st.color);
-                    b.line((0.55 * px, my + 0.24 * px), (0.84 * px, my), lw, st.color);
+                b = empty(0.90, 0.56);
+                let (from, to, barb, tip) = if c == '⇒' {
+                    (0.06 * px, 0.66 * px, 0.55 * px, 0.84 * px)
                 } else {
-                    b.line((0.24 * px, my - d), (0.84 * px, my - d), lw, st.color);
-                    b.line((0.24 * px, my + d), (0.84 * px, my + d), lw, st.color);
-                    b.line((0.35 * px, my - 0.24 * px), (0.06 * px, my), lw, st.color);
-                    b.line((0.35 * px, my + 0.24 * px), (0.06 * px, my), lw, st.color);
-                }
-                Some(b)
+                    (0.24 * px, 0.84 * px, 0.35 * px, 0.06 * px)
+                };
+                let (y, d, wing) = (-0.28 * px, 0.085 * px, 0.24 * px);
+                b.line((from, y - d), (to, y - d), line, self.color);
+                b.line((from, y + d), (to, y + d), line, self.color);
+                b.line((barb, y - wing), (tip, y), line, self.color);
+                b.line((barb, y + wing), (tip, y), line, self.color);
             }
             '∧' => {
-                let mut b = Block {
-                    width: 0.66 * px,
-                    over: 0.60 * px,
-                    under: 0.0,
-                    pieces: vec![],
-                };
-                b.line((0.08 * px, 0.0), (0.33 * px, -0.58 * px), lw, st.color);
-                b.line((0.33 * px, -0.58 * px), (0.58 * px, 0.0), lw, st.color);
-                Some(b)
+                b = empty(0.66, 0.60);
+                let points = [(0.08, 0.0), (0.33, -0.58), (0.58, 0.0)];
+                b.path(px, &points, line, self.color);
             }
             '∨' => {
-                let mut b = Block {
-                    width: 0.66 * px,
-                    over: 0.60 * px,
-                    under: 0.0,
-                    pieces: vec![],
-                };
-                b.line((0.08 * px, -0.58 * px), (0.33 * px, 0.0), lw, st.color);
-                b.line((0.33 * px, 0.0), (0.58 * px, -0.58 * px), lw, st.color);
-                Some(b)
+                b = empty(0.66, 0.60);
+                let points = [(0.08, -0.58), (0.33, 0.0), (0.58, -0.58)];
+                b.path(px, &points, line, self.color);
             }
             '∇' => {
-                let mut b = Block {
-                    width: 0.72 * px,
-                    over: 0.66 * px,
-                    under: 0.0,
-                    pieces: vec![],
-                };
-                b.line(
-                    (0.06 * px, -0.64 * px),
-                    (0.66 * px, -0.64 * px),
-                    lw,
-                    st.color,
-                );
-                b.line((0.66 * px, -0.64 * px), (0.36 * px, 0.0), lw, st.color);
-                b.line((0.36 * px, 0.0), (0.06 * px, -0.64 * px), lw, st.color);
-                Some(b)
+                b = empty(0.72, 0.66);
+                let points = [(0.06, -0.64), (0.66, -0.64), (0.36, 0.0), (0.06, -0.64)];
+                b.path(px, &points, line, self.color);
             }
-            _ => None,
+            _ => return None,
         }
-    }
-
-    /// Whether `c` has a dedicated vector/composite fallback when embedded fonts lack it.
-    fn is_fallback_char(c: char) -> bool {
-        matches!(
-            c,
-            '⊥' | '∼'
-                | '≃'
-                | '≲'
-                | '≳'
-                | '≪'
-                | '≫'
-                | 'ℏ'
-                | 'ℒ'
-                | '⇒'
-                | '⇐'
-                | '∧'
-                | '∨'
-                | '∇'
-        )
+        Some(b)
     }
 
     /// A symbol-face glyph, centred in the slot of the classic Symbol glyph.
-    fn symbol(&self, c: char, st: &Style) -> Block {
-        if let Some(b) = self.fallback_glyph(c, st) {
-            return b;
-        }
-        let shift = fonts::symbol_shift(c, Face::Symbol) * self.pad.px(st.size);
-        self.text(&c.to_string(), Face::Symbol, st, shift, false)
+    fn symbol(&self, c: char) -> Block {
+        self.composed(c).unwrap_or_else(|| {
+            let shift = fonts::symbol_shift(c, Face::Symbol) * self.px();
+            self.text(c.encode_utf8(&mut [0; 4]), Face::Symbol, shift)
+        })
     }
 
-    fn node(&self, node: &Node, st: &Style) -> Block {
-        let em = self.em(st);
-        match node {
+    /// A run of plain text.
+    fn plain(&self, text: &str) -> Block {
+        let mut b = Block::default();
+        if self.face == Face::Symbol {
             // text in the Symbol font (`#font[122]{^}`): its characters are the font's Greek letters and signs
-            Node::Text(t) if st.font == Font::Symbol => {
-                let mut b = Block::default();
-                for c in t.chars() {
-                    b.append(self.symbol(symbol_encoded(c), st));
-                }
-                b
+            for c in text.chars() {
+                b.append(self.symbol(symbol_encoded(c)));
             }
-            Node::Text(t) => {
-                if !t.chars().any(Self::is_fallback_char) {
-                    return self.text(t, st.font.face(), st, 0.0, false);
-                }
-                let mut b = Block::default();
-                let mut run = String::new();
-                for c in t.chars() {
-                    if Self::is_fallback_char(c) {
-                        if !run.is_empty() {
-                            b.append(self.text(&run, st.font.face(), st, 0.0, false));
-                            run.clear();
-                        }
-                        if let Some(fb) = self.fallback_glyph(c, st) {
-                            b.append(fb);
-                        }
-                    } else {
-                        run.push(c);
-                    }
-                }
-                if !run.is_empty() {
-                    b.append(self.text(&run, st.font.face(), st, 0.0, false));
-                }
-                b
+            return b;
+        }
+        let mut rest = text;
+        while let Some(at) = rest.find(is_composed) {
+            if at > 0 {
+                b.append(self.text(&rest[..at], self.face, 0.0));
             }
-            Node::Symbol(c) => self.symbol(*c, st),
+            let mut after = rest[at..].chars();
+            b.append(
+                after
+                    .next()
+                    .and_then(|c| self.composed(c))
+                    .unwrap_or_default(),
+            );
+            rest = after.as_str();
+        }
+        if rest.len() == text.len() {
+            return self.text(text, self.face, 0.0);
+        }
+        if !rest.is_empty() {
+            b.append(self.text(rest, self.face, 0.0));
+        }
+        b
+    }
+
+    fn node(&self, node: &Node) -> Block {
+        let em = self.em();
+        let mut b = Block::default();
+        match node {
+            Node::Text(t) => return self.plain(t),
+            Node::Symbol(c) => return self.symbol(*c),
+            Node::Accent(kind, arg) => return self.accent(*kind, arg),
+            Node::Group(change, arg) => return self.group(change, arg),
+            Node::Scripts { base, sup, sub, .. } => {
+                return self.scripts(base.as_deref(), sup.as_deref(), sub.as_deref())
+            }
+            Node::Empty => {}
             Node::Turned(c) => {
                 // turned about the middle of its slot: drawn from the opposite corner
-                let mut b = self.symbol(*c, st);
+                b = self.symbol(*c);
                 let (w, top) = (b.width, b.over);
                 for p in &mut b.pieces {
                     if let Piece::Text { x, y, turned, .. } = p {
@@ -1221,117 +951,80 @@ impl Typesetter<'_> {
                         *turned = true;
                     }
                 }
-                b
             }
             Node::Sign(c) => {
-                let mut b = self.symbol(*c, st);
+                b = self.symbol(*c);
                 b.width = 0.5 * em;
-                b
             }
-            Node::Empty => Block::default(),
             Node::Perp => {
                 // an upside-down T hanging across the baseline, its foot 0.4 em below it, then a third of an em of
                 // room. It counts no height (its top stays inside whatever it follows), so as a subscript it sits
                 // on the base's baseline, like a letter-height subscript would hang.
                 let (foot, head) = (0.4 * em, -0.5 * em);
-                let mut b = Block {
-                    width: 0.7 * em + em / 3.0,
-                    over: 0.0,
-                    under: foot,
-                    pieces: vec![],
-                };
-                b.line((0.0, foot), (0.7 * em, foot), 2.0, st.color);
-                b.line((0.35 * em, foot), (0.35 * em, head), 2.0, st.color);
-                b
-            }
-            Node::Scripts { base, sup, sub, .. } => {
-                self.scripts(base.as_deref(), sup.as_deref(), sub.as_deref(), st)
+                b.width = 0.7 * em + em / 3.0;
+                b.under = foot;
+                b.line((0.0, foot), (0.7 * em, foot), 2.0, self.color);
+                b.line((0.35 * em, foot), (0.35 * em, head), 2.0, self.color);
             }
             Node::Frac(num, den) => {
-                let (n, d) = (self.list(num, st), self.list(den, st));
+                let (n, d) = (self.list(num), self.list(den));
                 let w = n.width.max(d.width);
-                let mut b = Block {
-                    width: w,
-                    ..Block::default()
-                };
-                b.line((0.0, -0.25 * em), (w, -0.25 * em), 2.0, st.color);
+                b.width = w;
+                b.line((0.0, -0.25 * em), (w, -0.25 * em), 2.0, self.color);
                 let (nx, ny) = (0.5 * (w - n.width), -(0.375 * em + n.under));
                 let (dx, dy) = (0.5 * (w - d.width), d.over - 0.125 * em);
                 b.put(n, nx, ny);
                 b.put(d, dx, dy);
-                b
             }
-            Node::SplitLine(top, bot) => {
-                let (t, d) = (self.list(top, st), self.list(bot, st));
-                let w = t.width.max(d.width);
-                let mid = -0.32 * em;
-                let half_gap = 0.14 * em;
-                let ty = mid - half_gap - t.under;
-                let dy = mid + half_gap + d.over;
-                let mut b = Block {
-                    width: w,
-                    ..Block::default()
-                };
+            Node::SplitLine(top, bottom) => {
+                let (t, d) = (self.list(top), self.list(bottom));
+                let (middle, half_gap) = (-0.32 * em, 0.14 * em);
+                let ty = middle - half_gap - t.under;
+                let dy = middle + half_gap + d.over;
                 b.put(t, 0.0, ty);
                 b.put(d, 0.0, dy);
-                b
             }
             Node::Sqrt(arg) => {
-                let a = self.list(arg, st);
+                let a = self.list(arg);
                 let (top, bottom, end) = (-(a.over + 0.25 * em), a.under, 0.5 * em + a.width);
-                let width = if self.pad.px(st.size) >= 24.0 {
-                    2.0
-                } else {
-                    1.0
-                };
-                let mut b = Block::default();
+                let width = if self.px() >= 24.0 { 2.0 } else { 1.0 };
                 let mid = -0.5 * a.over;
-                let pts = [
+                let points = [
                     (0.0, mid),
                     (0.1 * em, mid - 0.08 * em),
                     (0.24 * em, bottom),
                     (0.4 * em, top),
                     (end, top),
                 ];
-                for w in pts.windows(2) {
-                    b.line(w[0], w[1], width, st.color);
-                }
+                b.path(1.0, &points, width, self.color);
                 b.put(a, 0.5 * em, 0.0);
                 b.over = b.over.max(-top);
-                b
             }
-            Node::Accent(kind, arg) => self.accent(*kind, arg, st),
-            Node::Group(change, arg) => self.group(change, arg, st),
         }
+        b
     }
 
     /// A base with scripts: the superscript's bottom at 0.6 of the base's height, the subscript's baseline below the
     /// base's depth by 0.6 of its own height; both start after the base.
-    fn scripts(
-        &self,
-        base: Option<&Node>,
-        sup: Option<&[Node]>,
-        sub: Option<&[Node]>,
-        st: &Style,
-    ) -> Block {
+    fn scripts(&self, base: Option<&Node>, sup: Option<&[Node]>, sub: Option<&[Node]>) -> Block {
         let base = base.filter(|n| **n != Node::Empty);
-        let mut b = base.map(|n| self.node(n, st)).unwrap_or_default();
+        let mut b = base.map(|n| self.node(n)).unwrap_or_default();
         let (x, over, under) = (b.width, b.over, b.under);
-        let small = st.script();
+        let small = self.script();
         let mut width = 0.0f64;
         if let Some(s) = sup {
-            let s = self.list(s, &small);
+            let s = small.list(s);
             // Inside nested scripts (e.g. `m_{#tilde{#chi}^{0}_{1}}`), anchor the inner superscript
             // against the accented glyph's body rather than the padded accent box so `0` hugs `χ`
             // instead of floating detached above `~`.
-            let height = if st.depth > 0 && matches!(base, Some(Node::Accent(_, _))) {
-                (over - self.em(st) / 3.0).max(0.5 * over)
-            } else if base.is_some() {
-                over
-            } else {
-                1.5 * s.over
+            let height = match base {
+                Some(Node::Accent(..)) if self.depth > 0 => {
+                    (over - self.em() / 3.0).max(0.5 * over)
+                }
+                Some(_) => over,
+                None => 1.5 * s.over,
             };
-            let s_under = if st.depth > 0 && s.under <= 1.0 {
+            let s_under = if self.depth > 0 && s.under <= 1.0 {
                 0.0
             } else {
                 s.under
@@ -1341,10 +1034,10 @@ impl Typesetter<'_> {
             b.put(s, x, y);
         }
         if let Some(s) = sub {
-            let s = self.list(s, &small);
+            let s = small.list(s);
             // Cap effective subscript ascent so nested subscripts carrying accents + superscripts
             // (like `m_{#tilde{#chi}^{0}_{1}}`) stay tightly anchored to the base baseline.
-            let eff_over = s.over.min(0.78 * self.em(&small));
+            let eff_over = s.over.min(0.78 * small.em());
             let y = under + 0.6 * eff_over;
             width = width.max(s.width);
             b.put(s, x, y);
@@ -1353,12 +1046,13 @@ impl Typesetter<'_> {
         b
     }
 
-    fn accent(&self, kind: Accent, arg: &[Node], st: &Style) -> Block {
-        let em = self.em(st);
-        let mut b = self.list(arg, st);
+    fn accent(&self, kind: Accent, arg: &[Node]) -> Block {
+        let em = self.em();
+        let mut b = self.list(arg);
         let (w, top) = (b.width, -b.over);
-        let c = st.color;
+        let c = self.color;
         let mid = 0.5 * w;
+        let mut room = em / 3.0;
         match kind {
             Accent::Bar => {
                 let y = top - em / 14.0;
@@ -1366,22 +1060,19 @@ impl Typesetter<'_> {
                 b.line((0.0, y), (w, y), (em / 14.0).min(2.0), c);
             }
             Accent::Hat | Accent::Check => {
-                let (ends, tip) = (top - 0.1 * em, top - 0.25 * em);
-                let (ends, tip) = if kind == Accent::Hat {
-                    (ends, tip)
-                } else {
-                    (tip, ends)
-                };
-                b.line((w / 6.0, ends), (mid, tip), 1.0, c);
-                b.line((mid, tip), (5.0 * w / 6.0, ends), 1.0, c);
+                let (mut ends, mut tip) = (top - 0.1 * em, top - 0.25 * em);
+                if kind == Accent::Check {
+                    (ends, tip) = (tip, ends);
+                }
+                let points = [(w / 6.0, ends), (mid, tip), (5.0 * w / 6.0, ends)];
+                b.path(1.0, &points, 1.0, c);
             }
             Accent::Tilde => {
-                let face = if st.font == Font::Symbol {
-                    Face::Serif
-                } else {
-                    st.font.face()
+                let face = match self.face {
+                    Face::Symbol => Face::Serif,
+                    face => face,
                 };
-                let px = self.pad.px(st.size);
+                let px = self.px();
                 let (tw, _, below) = fonts::ink("~", face, px);
                 // Measure unrounded ink bounds so small script sizes don't accumulate whole-pixel
                 // floor/ceil drift that detaches `~` above glyphs like `χ`.
@@ -1392,46 +1083,31 @@ impl Typesetter<'_> {
                 };
                 let (arg_top, gap) = match b.pieces.as_slice() {
                     [Piece::Text {
-                        text,
-                        face: pface,
-                        px: ppx,
-                        y: py,
-                        ..
-                    }] if py.abs() < 1e-9 => {
-                        let asc = fonts::extent(text, *pface, 1000.0).ascent * (*ppx / 1000.0);
-                        let g = if *pface == Face::Symbol {
-                            0.02 * em
-                        } else {
-                            0.06 * em
-                        };
-                        (-asc, g)
+                        text, face, px, y, ..
+                    }] if y.abs() < 1e-9 => {
+                        let ascent = fonts::extent(text, *face, 1000.0).ascent * (*px / 1000.0);
+                        let gap = if *face == Face::Symbol { 0.02 } else { 0.06 };
+                        (-ascent, gap * em)
                     }
                     _ => (top, 0.05 * em),
                 };
-                let y = arg_top - gap + bottom;
-                let x = mid - 0.5 * tw;
-                b.pieces.push(Piece::Text {
-                    x,
-                    y,
-                    text: "~".into(),
-                    face,
-                    px,
-                    color: c,
-                    turned: false,
-                });
+                let (x, y) = (mid - 0.5 * tw, arg_top - gap + bottom);
+                b.pieces.push(self.piece("~", face, px, x, y));
             }
             Accent::Vec => {
                 let y = top - 0.12 * em;
+                let (back, wing) = (w - 0.15 * em, 0.08 * em);
                 b.line((0.0, y), (w, y), 1.0, c);
-                b.line((w - 0.15 * em, y - 0.08 * em), (w, y), 1.0, c);
-                b.line((w - 0.15 * em, y + 0.08 * em), (w, y), 1.0, c);
+                b.line((back, y - wing), (w, y), 1.0, c);
+                b.line((back, y + wing), (w, y), 1.0, c);
+                room = 0.25 * em;
             }
             Accent::Dot | Accent::Ddot => {
                 let y = top - 0.15 * em;
-                let xs: &[f64] = if kind == Accent::Dot {
-                    &[mid]
-                } else {
-                    &[mid - 0.15 * em, mid + 0.15 * em]
+                let apart = 0.15 * em;
+                let xs: &[f64] = match kind {
+                    Accent::Dot => &[mid],
+                    _ => &[mid - apart, mid + apart],
                 };
                 for &x in xs {
                     b.line((x - 0.04 * em, y), (x + 0.04 * em, y), 2.0, c);
@@ -1447,51 +1123,20 @@ impl Typesetter<'_> {
                 return b;
             }
         }
-        b.over += if kind == Accent::Vec {
-            0.25 * em
-        } else {
-            em / 3.0
-        };
+        b.over += room;
         b
     }
 
-    fn group(&self, change: &Change, arg: &[Node], st: &Style) -> Block {
-        let mut inner = *st;
-        match *change {
-            Change::Bold | Change::Italic => {
-                if let Font::Sans { bold, italic } = &mut inner.font {
-                    if *change == Change::Bold {
-                        *bold = !*bold;
-                    } else {
-                        *italic = !*italic;
-                    }
-                }
-            }
-            Change::Plain => {
-                inner.font = match inner.font {
-                    Font::Serif => Font::Serif,
-                    Font::Sans { .. } | Font::Symbol => Font::Sans {
-                        bold: false,
-                        italic: false,
-                    },
-                };
-            }
-            Change::Calligraphic => {
-                inner.font = match inner.font {
-                    Font::Sans { bold, .. } => Font::Sans { bold, italic: true },
-                    Font::Serif | Font::Symbol => Font::Sans {
-                        bold: false,
-                        italic: true,
-                    },
-                };
-            }
-            Change::Color(col) => inner.color = col,
-            Change::Scale(f) => inner.size *= f,
-            Change::Font(n) => inner.font = Font::of(n),
-            Change::Kern(_) | Change::Lower(_) => {}
+    fn group(&self, change: &Change, arg: &[Node]) -> Block {
+        let mut inner = *self;
+        inner.face = changed(self.face, change);
+        match change {
+            Change::Color(color) => inner.color = *color,
+            Change::Scale(factor) => inner.size *= factor,
+            _ => {}
         }
-        let a = self.list(arg, &inner);
-        let (dx, dy) = match *change {
+        let a = inner.list(arg);
+        let (dx, dy) = match change {
             Change::Kern(d) => (d * a.width, 0.0),
             Change::Lower(d) => (0.0, d * (a.over + a.under)),
             _ => (0.0, 0.0),
