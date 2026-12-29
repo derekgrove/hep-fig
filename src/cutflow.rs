@@ -151,14 +151,14 @@ impl SumRow {
         })
     }
 
-    /// Whether the patterns select this process.
+    /// Returns whether any pattern in `self.include` matches `process`.
     fn includes(&self, process: &str) -> bool {
         self.include
             .iter()
             .any(|pattern| wildcard(pattern, process))
     }
 
-    /// The place of this row among `rows`, which are in top-to-bottom order.
+    /// Returns the insertion index for this summary row within top-to-bottom `rows`.
     fn place(&self, rows: &[Row]) -> usize {
         let below = |row: Option<usize>| row.map(|i| i + 1);
         match &self.after {
@@ -279,12 +279,12 @@ pub fn parse(text: &str) -> Result<Yields, String> {
     parse_as(text, single)
 }
 
-/// A bin's content as a `TH1F` keeps it: in single precision (but its error in double).
+/// Rounds a bin value to `f32` precision (matching `TH1F` storage, while errors remain `f64`).
 fn single(content: f64) -> f64 {
     f64::from(content as f32)
 }
 
-/// `content` rounds the events and the yields.
+/// Parses per-bin yields from JSON, rounding raw counts and weighted yields through `content`.
 fn parse_as(text: &str, content: impl Fn(f64) -> f64) -> Result<Yields, String> {
     let json: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
     let bins = json
@@ -377,7 +377,7 @@ pub fn group(y: &Yields, groups: &Groups) -> Vec<Group> {
     out.into_values().collect()
 }
 
-/// `MergeProcessesInBin`: the yields of one bin, merged by the rules.
+/// Merges processes in a single bin according to `rules` (matching `MergeProcessesInBin`).
 fn merge(bin: &BTreeMap<String, Yield>, rules: &[Pattern]) -> BTreeMap<String, Yield> {
     merge_processes(bin.clone(), rules, |_, parts| {
         let sum = parts.iter().fold(Yield::default(), |sum, part| Yield {
@@ -465,7 +465,7 @@ impl Summation {
 }
 
 impl Summation {
-    /// The size of errors taken together: the finite ones added in quadrature.
+    /// Combines finite uncertainties in quadrature.
     fn quadrature(self, errors: impl Iterator<Item = f64>) -> f64 {
         let squares = errors.filter(|error| error.is_finite()).map(|e| e * e);
         self.sum(squares).sqrt()
@@ -523,7 +523,7 @@ impl Group {
         if mode == Mode::Zbi && has_data {
             return None;
         }
-        // per bin, the yield shown and its error
+        // Per-bin displayed yield and uncertainty.
         let cells_of = |process: &str| -> Vec<(f64, f64)> {
             let yields = self.processes[process].iter();
             let shown = |y: &Yield| if mode == Mode::Raw { y.raw } else { y.value };
@@ -562,7 +562,7 @@ impl Group {
         };
         let total = || row("Total Bkg", Kind::Total, &totals);
 
-        // From top to bottom, as "the rows above" of a summary row is meant.
+        // Order top-to-bottom so summary rows can sum preceding rows cleanly.
         let mut rows: Vec<Row> = Vec::new();
         let add_rows = |rows: &mut Vec<Row>, names: &[&str], kind: Kind| {
             let names = names.iter().rev();

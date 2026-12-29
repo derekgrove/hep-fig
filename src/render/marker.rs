@@ -8,7 +8,7 @@ use super::canvas::{Canvas, Color, Stroke};
 /// Half the extent of a marker of size 1, in pixels.
 const HALF: f64 = 4.0;
 
-/// The corners of a five-pointed star with points of radius `outer` (inner radius `inner`), one point straight up.
+/// Vertices of a 5-pointed star with outer/inner radii `(outer, inner)` and one apex pointing straight up.
 fn star(x: f64, y: f64, outer: f64, inner: f64) -> Vec<(f64, f64)> {
     (0..10)
         .map(|k| {
@@ -79,13 +79,13 @@ pub fn draw(c: &mut Canvas, style: i32, x: f64, y: f64, size: f64, color: Color)
             return c.path(&d, None, Some(&pen));
         }
         _ => {
-            // a plus, a cross or both
+            // Plus, cross, or combined star/asterisk.
             if style != 5 {
                 c.line(x - r, y, x + r, y, &pen);
                 c.line(x, y - r, x, y + r, &pen);
             }
             if matches!(style, 3 | 5 | 31) {
-                // its arms reach as far from the centre as those of a plus
+                // Scale diagonal arms by ~1/sqrt(2) to match plus arm reach.
                 let d = 0.7 * r;
                 c.line(x - d, y - d, x + d, y + d, &pen);
                 c.line(x - d, y + d, x + d, y - d, &pen);

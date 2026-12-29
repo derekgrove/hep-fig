@@ -56,8 +56,7 @@ fn shrunk(size: f32, step: f32, free: usize, floor: f32, bins: usize) -> f64 {
 /// Minimum column width (pixels) when widening dense tables so cell numbers and tilted x-labels never collide.
 pub(super) const MIN_COL_PX: f64 = 56.0;
 
-/// The width of a frame of `nx` columns, at least `base` pixels, and how many of these columns fit in `base`: the
-/// count that sets the text sizes.
+/// Computes frame width for `nx` columns (at least `base` px) and the effective column count scaling text sizes.
 pub(super) fn frame_width(nx: usize, base: f64) -> (f64, usize) {
     let width = base.max(nx as f64 * MIN_COL_PX);
     let column = width / nx.max(1) as f64;
@@ -107,7 +106,7 @@ pub(super) fn fit_text_size<'a>(
     size
 }
 
-/// The size of the column labels and how they are turned, shrunk as needed so that neighbours never collide.
+/// Chooses column label font size and orientation, shrinking as needed so adjacent labels never collide.
 pub(super) fn x_label_layout(look: &Look) -> (f64, Turn) {
     let (pad, f) = (look.pad(), look.frame());
     let column = (f.x1 - f.x0) / look.x_labels.len().max(1) as f64;
@@ -120,7 +119,7 @@ pub(super) fn x_label_layout(look: &Look) -> (f64, Turn) {
     let (max_w, max_h) = if turn == UPRIGHT {
         (0.90 * column, f64::INFINITY)
     } else {
-        // tilted baselines are this far apart, measured across them
+        // Perpendicular spacing between adjacent tilted label baselines.
         let apart = column * turn.0.to_radians().sin().abs();
         (f64::INFINITY, 0.88 * apart)
     };
@@ -129,7 +128,7 @@ pub(super) fn x_label_layout(look: &Look) -> (f64, Turn) {
     (size, turn)
 }
 
-/// How far column labels of size `size`, tilted down, reach to the right and downwards, in pixels.
+/// Computes horizontal right overhang and downward depth (px) of tilted column labels at `size`.
 pub(super) fn x_label_bounds(look: &Look, size: f64) -> (f64, f64) {
     let (pad, f) = (look.pad(), look.frame());
     let y = pix(f.bottom + 3.0 * 0.005 * (f.bottom - f.top));
@@ -140,7 +139,7 @@ pub(super) fn x_label_bounds(look: &Look, size: f64) -> (f64, f64) {
             continue;
         }
         let ext = Latex::new(label, 0.0, 0.0, size, look.font, TILTED.1).size(&pad);
-        // the box of a text centred on its anchor's row, one pixel lower
+        // Vertical ink box centered on the anchor row, shifted 1 px down to match ROOT.
         let half = 0.5 * ext.height();
         let x = pix(f.px(i as f64 + 1.0));
         reach.0 = reach.0.max(x + ext.width * cos + (1.0 - half) * sin);
@@ -187,7 +186,7 @@ impl Look<'_> {
         }
     }
 
-    /// The frame: column i is centred on x = i, row j (from the bottom) on y = j.
+    /// Builds the table coordinate frame (column `i` centered at `x = i`, bottom-up row `j` at `y = j`).
     pub fn frame(&self) -> Frame {
         let (w, h) = self.canvas;
         let (l, r, b, t) = self.margins;
@@ -240,7 +239,7 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Painter, String> {
     let f = look.frame();
     let (width, height) = (f.x1 - f.x0, f.bottom - f.top);
     let (dx, dy) = (width / nx as f64, height / ny as f64);
-    // lengths are fractions of the standard width, so that widened tables keep their proportions
+    // Express lengths relative to `standard_w` so widened tables keep uniform visual proportions.
     let pad = PadRect::canvas(w.min(W), h);
     let mut p = Painter::new(page(w, h, PT), pad, f, &theme(Preset::Ku, None));
     (p.text, p.font) = (look.pad(), look.font);
@@ -296,7 +295,7 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Painter, String> {
         }
     }
 
-    // ---- the colour bar with its axis and title
+    // ---- Color bar with axis and title ----
     let bar = (f.x1 + 0.1 * 0.05 * pad.w, f.x1 + 0.05 * pad.w);
     scale.draw_bar(&mut p, bar);
     let x = bar.1 + 1.6 * look.z_title_size * look.z_title_offset * pad.w;
@@ -305,7 +304,7 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Painter, String> {
 
     draw_numbers(&mut p, look, t, &scale);
 
-    // thick rules above and below every summary row, except along the frame
+    // Draw thick divider rules above and below each summary row (skipping frame borders).
     let rule = Stroke::solid(Color::BLACK, 2.5 * p.canvas.line_unit());
     for (j, _) in t.rows.iter().enumerate().filter(|r| r.1.kind.is_summary()) {
         for (edge, inside) in [(j as f64 + 1.5, j + 1 < ny), (j as f64 + 0.5, j > 0)] {
@@ -318,9 +317,8 @@ pub(super) fn paint(look: &Look, t: &Table) -> Result<Painter, String> {
     Ok(p)
 }
 
-/// The numbers in the cells: red, or black or white after the cell's colour with `look.auto_contrast`. Ratio tables
-/// print anything under 1e-5 as 0. In the Z_bi table the background totals are not significances: their cells are
-/// masked white and the numbers written in black.
+/// Draws cell values (red in classic mode, or contrast-selected black/white with `auto_contrast`).
+/// Ratio tables print values `< 1e-5` as `0`; in `Z_bi` tables, background totals render in black on white cells.
 fn draw_numbers(p: &mut Painter, look: &Look, t: &Table, scale: &ColorScale) {
     let f = p.frame;
     let counts = matches!(t.mode, Mode::Yield | Mode::Raw);
@@ -382,7 +380,7 @@ fn z_scale(t: &Table) -> (f64, f64) {
     (lo, hi)
 }
 
-/// The colours of a table: its scale (logarithmic for `t.mode.log()`) in 20 levels of a palette.
+/// Discrete 20-level color scale for a cutflow table (logarithmic when `t.mode.log()`).
 struct ColorScale<'a> {
     lo: f64,
     hi: f64,
@@ -402,8 +400,8 @@ impl ColorScale<'_> {
         }
     }
 
-    /// The colour of a cell, or none when it stays white: below the scale, or 0 where that means empty. On a log
-    /// scale a negative value takes the lowest colour.
+    /// Maps cell value `v` to a fill color, or `None` to leave white (below minimum, or zero where zero means empty).
+    /// Negative values on a log scale map to the lowest color level.
     fn fill(&self, v: f64) -> Option<Color> {
         let (lo, hi, log) = (self.lo, self.hi, self.log);
         let usable = lo.is_finite() && hi.is_finite() && !(log && lo <= 0.0);
@@ -421,8 +419,7 @@ impl ColorScale<'_> {
         Some(self.colors[zaxis::level_index(level, LEVELS, self.colors.len())])
     }
 
-    /// The colour bar over the frame's height between the columns `x`, its axis on the right and, on a linear scale,
-    /// the power of ten of its labels.
+    /// Draws the color bar spanning `x` beside the frame, along with its right axis and linear power-of-ten exponent.
     fn draw_bar(&self, p: &mut Painter, x: (f64, f64)) {
         let Some((lo, hi)) = zaxis::scale(self.lo, self.hi, self.log) else {
             return;

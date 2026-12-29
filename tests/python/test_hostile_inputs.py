@@ -1,4 +1,4 @@
-"""Hostile input for the Python API: it must be drawn right or raise a clear ValueError or TypeError."""
+"""Hostile-input validation tests for the Python API: must render cleanly or raise ValueError/TypeError."""
 
 from __future__ import annotations
 
@@ -30,13 +30,13 @@ def _layer(fig: Figure, kind: str, panel: int = 0) -> dict[str, Any]:
 
 
 def _counts(data: Any = (5, 6), **data_kwargs: Any) -> Figure:
-    """Two bins with a histogram as the model and data."""
+    """Build a minimal 2-bin figure containing a histogram model and data points."""
     fig = Figure()
     fig.main.add_hist([4.0, 5.0]).add_data(data, **data_kwargs)
     return fig
 
 
-# ---- Arrays that do not fit together ----
+# ---- Mismatched array lengths ----
 
 
 @pytest.mark.parametrize(
@@ -101,7 +101,7 @@ def test_uncertainty_of_another_binning_is_not_used() -> None:
 
 @pytest.mark.parametrize("side", ["errors_lo", "errors_hi"])
 def test_errors_with_one_side_only(side: str) -> None:
-    """The engine draws the side that is given on both sides, so the pads use it on both."""
+    """When only one error side is supplied, mirror it to both sides for pad calculations to match the engine."""
     fig = _counts(**{side: [1.0, 2.0]})
     fig.add_ratio_pad()
     ratio = _layer(fig, "data", 1)
@@ -109,7 +109,7 @@ def test_errors_with_one_side_only(side: str) -> None:
     fig.render()
 
 
-# ---- Things that are not a list of numbers ----
+# ---- Non-numeric and wrong-dimensionality inputs ----
 
 
 @pytest.mark.parametrize("values", [{0: 5.0, 1: 6.0}, {"a": 1}, 5, 5.0, None, "12", b"12", object(), [[1, 2]], [None]])
@@ -162,7 +162,7 @@ def test_x_axis_categories() -> None:
     fig.render()
 
 
-# ---- Empty, extreme and undefined numbers ----
+# ---- Empty, extreme, and non-finite numbers ----
 
 
 @pytest.mark.parametrize("bad", [NAN, INF, -INF])
@@ -209,7 +209,7 @@ def test_empty_input() -> None:
 
 @pytest.mark.parametrize("log", [False, True])
 def test_cut_arrow_starts_on_its_line(log: bool) -> None:
-    """Without bins or a range, the arrow must follow the range that the engine chooses from the points."""
+    """Without explicit bins or x_range, place the cut arrow using the engine's auto-inferred point range."""
     fig = Figure()
     fig.main.set_x_axis(log=log).add_curve([1.0, 10.0], [3.0, 4.0]).add_cut_arrow(2.0)
     drawn = fig.to_svg()
@@ -290,7 +290,7 @@ class _Axis:
 
 
 class _Histogram:
-    """The least that a UHI histogram has."""
+    """Minimal duck-typed UHI PlottableHistogram stub."""
 
     def __init__(self, values: Any, *edges: list[float], variances: Any = None) -> None:
         self.axes = [_Axis(e, "p_T") for e in edges]
@@ -305,7 +305,7 @@ class _Histogram:
 
 @pytest.fixture
 def specs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The specs that reach the engine, which draws nothing here."""
+    """Capture spec dicts dispatched to the native engine without rendering."""
     seen: list[dict[str, Any]] = []
     monkeypatch.setattr(hep_fig, "render_json", lambda kind, text: seen.append(json.loads(text)))
     return seen
@@ -427,7 +427,7 @@ def test_long_input() -> None:
     assert time.perf_counter() - start < 60.0
 
 
-# ---- A failed call ----
+# ---- Rollback on failed calls ----
 
 
 @pytest.mark.parametrize(
@@ -456,7 +456,7 @@ def test_failed_call_leaves_the_figure_alone(call: Callable[[Figure], Any]) -> N
 
 
 def test_without_the_native_module() -> None:
-    """A checkout that is not built can still build specs, and says what is missing when it should draw."""
+    """Unbuilt checkouts can still construct Figure specs and raise ImportError when rendering."""
     code = """
 import sys
 sys.modules["hep_fig._native"] = None
@@ -513,7 +513,7 @@ def _random_call(rng: random.Random, target: Any) -> None:
 
 @pytest.mark.parametrize("block", range(10))
 def test_random_calls_draw_or_raise(block: int) -> None:
-    """Whatever the calls are, they raise an ordinary exception or leave a figure that can be drawn."""
+    """Randomized API sequences either raise expected validation errors or leave a renderable Figure."""
     ordinary = (TypeError, ValueError, KeyError, IndexError, AttributeError, OverflowError)
     for seed in range(block * 60, block * 60 + 60):
         rng = random.Random(seed)

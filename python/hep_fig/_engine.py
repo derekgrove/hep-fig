@@ -1,4 +1,4 @@
-"""The native Rust engine, or stand-ins that raise a clear ``ImportError`` in a checkout where it is not built."""
+"""Native Rust extension imports with placeholder stubs raising ``ImportError`` when unbuilt."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-//! The legend of a panel: its entries, its size and its place.
+//! Panel legend entry collection, sizing, and automatic placement.
 
 use serde_json::Value;
 
@@ -12,7 +12,7 @@ use crate::scene::spec::{DataErrorMode, HistDraw, HistErrorStyle, LayerKind, Pan
 
 use super::{default_hatch_color, drawable, map_x, map_y, stack_hatch_alpha, visible, Painter};
 
-/// The legend entries of the labelled layers. Beside a stack, the data come first and the stack follows.
+/// Collects legend entries from labeled layers, placing data before stacked backgrounds when paired.
 pub(super) fn layer_entries(panel: &PanelSpec) -> Vec<UnifiedLegendEntry> {
     let mut layers: Vec<&LayerKind> = panel.layers.iter().map(|layer| &layer.kind).collect();
     let is_stack = |kind: &LayerKind| matches!(kind, LayerKind::HistStack { .. });
@@ -33,7 +33,7 @@ fn entries_of(kind: &LayerKind) -> Vec<UnifiedLegendEntry> {
             uncertainty,
             ..
         } => {
-            // From top to bottom, as the stack is drawn.
+            // List stacked components top-to-bottom to match their visual order.
             let stacked = series.iter().rev().map(|s| {
                 let color = s.line_color.unwrap_or(Color(0.2, 0.2, 0.2));
                 UnifiedLegendEntry {
@@ -228,7 +228,7 @@ fn entries_of(kind: &LayerKind) -> Vec<UnifiedLegendEntry> {
 }
 
 impl Painter<'_> {
-    /// Draw the legend inside or beside the frame, clear of the header that ends at `header_bottom`.
+    /// Draws the panel legend inside or outside the frame, clearing `header_bottom` and data obstacles.
     pub(super) fn legend(&mut self, entries: &[UnifiedLegendEntry], header_bottom: f64) {
         let spec = self.panel.legend.clone().unwrap_or_default();
         if entries.is_empty() || spec.placement == LegendPlacement::None {
@@ -286,14 +286,14 @@ impl Painter<'_> {
                 obstacles,
             )
         };
-        // A see-through legend gets a white ground where a reference line would run through its text.
+        // Add a white backing behind transparent legends when a reference line crosses their bounding box.
         let see_through = !framed && spec.alpha.is_none() && self.cells.is_none();
         if see_through && spec.placement != At::OutsideRight && self.has_reference_lines() {
             let at = match spec.placement {
                 At::Auto => At::TopRight,
                 at => at,
             };
-            // Placed on a scratch canvas to learn where it goes.
+            // Dry-run placement on a scratch canvas to obtain the resolved bounding rectangle.
             let placed = place(&mut Canvas::new(1.0, 1.0, 1.0), at, &legend);
             if placed.is_some_and(|(_, rect)| self.reference_line_crosses(rect)) {
                 legend = legend.bg_color(Color::WHITE).bg_alpha(0.92);
@@ -302,7 +302,7 @@ impl Painter<'_> {
         place(self.c, spec.placement, &legend);
     }
 
-    /// The header texts and the theme, as the placement of legends wants them.
+    /// Builds lightweight [`Meta`] metadata carrying header text and theme for legend placement.
     fn header_meta(&self) -> Meta {
         let mut meta = Meta::from_json(&Value::Null, "", "", false);
         meta.theme = self.spec.theme;
@@ -323,7 +323,7 @@ impl Painter<'_> {
             .any(|l| matches!(l.kind, LayerKind::VLine { .. } | LayerKind::HLine { .. }))
     }
 
-    /// Whether a vertical or horizontal line passes through `rect` or within two pixels of it.
+    /// Returns `true` if any vertical or horizontal reference line intersects `rect` (with a 2 px margin).
     fn reference_line_crosses(&self, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> bool {
         self.panel.layers.iter().any(|layer| {
             let f = self.frames.of(&layer.kind);
@@ -352,8 +352,8 @@ impl Painter<'_> {
     }
 }
 
-/// Bring `legend` down to a width of `room` pixels, first with smaller gaps, then with smaller text, but not below
-/// a readable size. Returns the distance it should keep from the frame.
+/// Shrinks legend spacing and font size (down to a legible minimum) to fit within `room` pixels,
+/// returning the adjusted frame inset.
 fn squeeze(legend: &mut UnifiedLegend, room: f64, pad: Pad) -> f64 {
     let has_columns = legend.ncol > 1;
     if has_columns {

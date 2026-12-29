@@ -83,7 +83,7 @@ impl Setup<'_> {
             .map_or(name, |(_, to)| to.as_str())
     }
 
-    /// A row's +1σ and -1σ impacts as the right frame shows them (relative to the POI's errors with `--relative`).
+    /// Returns `(plus_1sigma, minus_1sigma)` impacts for the right-hand panel (normalized by POI errors when `--relative`).
     fn impacts(&self, r: &Row) -> (f64, f64) {
         if self.o.relative {
             (r.impact_rel_hi, r.impact_rel_lo)
@@ -128,7 +128,7 @@ pub(super) fn draw(file: &impacts::Impacts, o: &ImpactsOptions) -> Result<Vec<Fi
     }])
 }
 
-/// The colour of the band of row `k`, counted from the bottom.
+/// Alternating row-stripe background color for bottom-indexed row `k`.
 fn band(k: usize) -> Color {
     if k.is_multiple_of(2) {
         colour(18)
@@ -181,12 +181,12 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
     p.canvas
 }
 
-/// The rows from the top with their slots: slot k (0 at the bottom) is y in [k, k + 1].
+/// Iterates page rows top-to-bottom paired with their y-axis slot index `k` (`0` at bottom, covering `[k, k + 1]`).
 fn slots(rows: &[Row]) -> impl Iterator<Item = (usize, &Row)> {
     (0..rows.len()).rev().zip(rows)
 }
 
-/// The names of the parameters and the frame with their fits and pulls.
+/// Draws parameter names and the left pull/fit panel.
 fn draw_pulls(s: &Setup, p: &mut Painter, rows: &[Row]) {
     let f = p.frame;
     draw_axes(p, 506, true);
@@ -245,7 +245,7 @@ fn draw_pulls(s: &Setup, p: &mut Painter, rows: &[Row]) {
     graph::markers(&mut p.canvas, &f, &pulls, &pull_look);
 }
 
-/// The frame with the impacts: boxes over the grid, then the ticks and grid lines again on top.
+/// Draws the right impact panel (bars over grid, then ticks and grid lines redrawn on top).
 fn draw_impacts(s: &Setup, p: &mut Painter, rows: &[Row]) {
     let f = p.frame;
     draw_axes(p, 505, true);
@@ -272,7 +272,7 @@ fn draw_impacts(s: &Setup, p: &mut Painter, rows: &[Row]) {
     draw_axes(p, 505, false);
 }
 
-/// Above the frames: the experiment with the figure's status, and the fitted POI.
+/// Draws the experiment stamp, status, and fitted POI value above the panels.
 fn draw_header(s: &Setup, p: &mut Painter, pulls: &Frame, right: &Frame) {
     let margin = MARGIN_TOP * HEIGHT;
     let y = pulls.top - 0.2 * margin;
@@ -337,8 +337,8 @@ fn draw_legends(s: &Setup, p: &mut Painter, types: bool) {
     }
 }
 
-/// The outline and axes of the painter's frame: the bottom axis with its grid lines, the top axis with its ticks
-/// pointing down, and the left edge; without `labels`, the axes alone and no numbers.
+/// Draws frame border, bottom axis with grid lines, top axis with inward ticks, and left edge
+/// (omitting tick numbers when `labels` is false).
 fn draw_axes(p: &mut Painter, ndiv: i32, labels: bool) {
     if labels {
         p.outline(None);
@@ -363,7 +363,7 @@ fn draw_axes(p: &mut Painter, ndiv: i32, labels: bool) {
     p.left_line();
 }
 
-/// The frame's x title: right-aligned to its right edge, centred about 31 pixels below it.
+/// Draws the x-axis title right-aligned to the frame's right edge, 31 px below the bottom axis.
 fn draw_title(p: &mut Painter, title: &str) {
     p.write(title, p.frame.x1, p.frame.bottom + 31.0, 0.04, 32);
 }

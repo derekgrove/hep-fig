@@ -38,7 +38,7 @@ const UPPER_LABEL: f64 = 0.04;
 const UPPER_TITLE: f64 = 0.045;
 const LOWER_LABEL: f64 = 0.085;
 const LOWER_TITLE: f64 = 0.09;
-/// ROOT's line of width 1, in pixels.
+/// ROOT line width 1 in canvas pixels.
 const LINE: f64 = 0.75 / PT;
 const BLUE: Color = Color(0.0, 0.0, 1.0);
 
@@ -46,7 +46,7 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     if h.bins() == 0 {
         return Err(format!("{}: no bins", h.name));
     }
-    // a bin that holds no number, or one the axis cannot reach beyond, counts as empty
+    // Treat bins with non-finite or overflow-prone contents/variances as empty.
     let mut h = h.clone();
     for v in h.contents.iter_mut().chain(&mut h.sumw2) {
         if !(1.25 * *v).is_finite() {
@@ -69,14 +69,14 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     let half_width = (2.0 * reach).ceil() / 2.0;
 
     let mut canvas = Canvas::new(W, H, PT);
-    // ROOT rounds the page to whole points (488.47 x 566.93 -> 488 x 567)
+    // Match ROOT's whole-point page rounding (488.47 x 566.93 -> 488 x 567).
     canvas.set_page((W * PT).round(), (H * PT).round());
     let pad = PadRect::of_canvas(W, H, 0.0, 0.30, 1.0, 1.0);
     let (first, last) = hist::zoom_bins(h.bins(), |i| h.low_edge(i), -half_width, half_width);
     let largest = (first..=last)
         .map(|i| h.content(i))
         .fold(-f64::MAX, f64::max);
-    // THistPainter: equal limits become 0..1
+    // Match THistPainter: degenerate equal axis limits fall back to 0..1.
     let ymax = if 0.0 >= largest { 1.0 } else { largest * 1.25 };
     let (xmin, xmax) = (h.low_edge(first), h.low_edge(last) + h.width(last));
     let widths = [xmax - xmin, h.xaxis.max - h.xaxis.min];
@@ -143,7 +143,7 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     }])
 }
 
-/// The upper pad's histogram, bins `first` to `last`, with its axes. The pad stays the clipping region.
+/// Draws the upper pad's histogram (`first..=last`) and axes, leaving the pad clip active.
 fn draw_histogram(p: &mut Painter, ku: &Ku, h: &Histogram, (first, last): (usize, usize)) {
     let (pad, f) = (p.pad, p.frame);
     p.blank_pad();
@@ -174,7 +174,7 @@ fn draw_histogram(p: &mut Painter, ku: &Ku, h: &Histogram, (first, last): (usize
         // no bin with an error: THistPainter drops the error option and draws the outline
         hist::outline(&mut p.canvas, &f, &bins, &p.line);
     }
-    // the classic figure keeps the fonts of the histogram's own axes
+    // Classic KU mode preserves the ROOT histogram's own axis font numbers.
     let theme_font = p.font;
     let font = |own: i16| match ku.preset {
         Preset::Generic => theme_font,
@@ -197,7 +197,7 @@ fn draw_histogram(p: &mut Painter, ku: &Ku, h: &Histogram, (first, last): (usize
     p.font = theme_font;
 }
 
-/// The lower pad: the pulls over the zoomed range.
+/// Draws the lower pull pad over the zoomed x-axis range.
 fn draw_pulls(p: &mut Painter, half_width: f64, pulls: &[Point]) {
     let pad = PadRect::of_canvas(W, H, 0.0, 0.0, 1.0, 0.30);
     // an empty histogram zooms to [0, 0]: TPad::Range refuses that range, so the pad keeps its default
@@ -226,7 +226,7 @@ fn draw_pulls(p: &mut Painter, half_width: f64, pulls: &[Point]) {
     let (xdiv, ydiv) = (linear(g.xmin, g.xmax, 510), linear(g.ymin, g.ymax, 510));
     p.draw_grid(&xdiv, &ydiv);
     if !degenerate {
-        // the frame histogram (one empty bin): a line at 0
+        // Empty 1-bin frame histogram drawing the baseline at y = 0.
         let y = g.py(0.0);
         p.canvas
             .line(g.x0, y, g.x1, y, &Stroke::solid(HIST_LINE, LINE));
@@ -247,7 +247,7 @@ fn draw_pulls(p: &mut Painter, half_width: f64, pulls: &[Point]) {
             ..p.left_axis(&ydiv, label_size)
         });
         if label_size > 0.0 {
-            // centred in every theme
+            // Always center the pull-pad y-axis title regardless of theme alignment.
             let x = g.x0 - 1.6 * f32v(LOWER_TITLE) * f32v(0.4) * pad.w;
             let y = 0.5 * (g.top + g.bottom);
             p.write_up("#frac{Data - Model}{Error}", x, y, f32v(LOWER_TITLE), 22);
@@ -322,7 +322,7 @@ mod tests {
             edges: edges.into(),
             ..histogram([0.0, 1.0, 0.0, 0.0, 0.0])
         };
-        // edges far below the range of the axis: the first bin shown would start right of the last one
+        // Bin edges entirely below the axis range (so `first` would exceed `last`).
         let mut apart = edges([0.0, 1.0, 2.0, 3.0]);
         (apart.xaxis.min, apart.xaxis.max) = (100.0, 103.0);
         for h in [edges([0.0; 4]), edges([-1.0, f64::NAN, 0.5, 1.0]), apart] {

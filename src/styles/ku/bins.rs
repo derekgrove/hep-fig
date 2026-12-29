@@ -11,7 +11,7 @@ use std::ops::RangeInclusive;
 use crate::groups::Pattern;
 use crate::render::axis::format_g;
 
-/// The digits `s` starts with.
+/// Leading ASCII digits of `s`.
 pub fn leading_digits(s: &str) -> &str {
     let end = s.find(|c: char| !c.is_ascii_digit());
     &s[..end.unwrap_or(s.len())]
@@ -36,7 +36,7 @@ fn r_values(s: &str) -> impl Iterator<Item = i32> + '_ {
     tagged(s, "_R").map(|(_, digits)| digits.parse().unwrap_or(0))
 }
 
-/// An R value in percent: a single digit counts tens.
+/// Parses an `R_ISR` threshold in percent (a single digit denotes tens of percent).
 fn percent(r: i32) -> i32 {
     if r < 10 {
         10 * r
@@ -101,8 +101,7 @@ fn mperp_of(s: &str) -> f64 {
     range.or_else(ending).map_or(MPERP_NONE, |v| v.0)
 }
 
-/// What a channel name says about its bin (section 1), ordered as the channels are; absent values hold the stand-ins
-/// above.
+/// Parsed channel-name fields ordered to match KU channel sorting; absent fields use the sentinel defaults above.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 struct Attrs {
     /// run, lepton class, quality, jets, PTISR, RISR, M-perp: the order that both sorting and the tier contexts use
@@ -301,7 +300,7 @@ struct Figure<'a> {
 }
 
 impl Figure<'_> {
-    /// The smallest value of `level` above `head`'s own among the bins that agree with it on the levels before.
+    /// Finds the next higher threshold of `level` above `head` among bins sharing all preceding hierarchy fields.
     fn next_value(&self, head: &Attrs, level: usize) -> Option<f64> {
         let near = self.bins.iter().filter(|b| b.agree(head, level));
         let values = near.map(|b| b.levels[level]);

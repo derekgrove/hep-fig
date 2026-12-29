@@ -104,11 +104,11 @@ pub struct SpectrumSpec {
     pub legend_pos: LegendPos,
 }
 
-/// Colour of the box for the global normalization uncertainty.
+/// Color of the global normalization uncertainty box.
 const NORM_COLOR: Color = Color(0.65, 0.65, 0.65);
 
 impl SpectrumSeries {
-    /// Reads `series[i]`.
+    /// Parses `series[i]`.
     fn from_json(item: &Value, i: usize, theme: Theme) -> Result<Self, String> {
         let x = json_f64_vec(item, "x")?;
         let y = json_f64_vec(item, "y")?;
@@ -162,7 +162,7 @@ impl SpectrumSeries {
 }
 
 impl TheoryCurve {
-    /// Reads `theory[i]`, whose default colour is number `color` of the theme.
+    /// Parses `theory[i]`, using theme palette index `color` as its default color.
     fn from_json(item: &Value, i: usize, color: usize, theme: Theme) -> Result<Self, String> {
         let x = json_f64_vec(item, "x")?;
         let y = json_f64_vec(item, "y")?;
@@ -183,7 +183,7 @@ impl TheoryCurve {
         })
     }
 
-    /// The lower and upper errors, if there are both: only then does the curve have a band.
+    /// Extracts `(err_lo, err_hi)` when both bounds are present (required to draw a theory band).
     fn errors(&self) -> Option<(&[f64], &[f64])> {
         self.err_lo.as_deref().zip(self.err_hi.as_deref())
     }
@@ -260,7 +260,7 @@ impl SpectrumSpec {
         }
     }
 
-    /// The y range with all points, their uncertainties and the reference line in it, and room above for the labels.
+    /// Computes the y-axis range spanning all points, error bars, bands, and reference line with headroom.
     fn y_range(&self) -> (f64, f64) {
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for s in &self.series {
@@ -309,7 +309,7 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
     for curve in &spec.theory {
         draw_theory(&mut s, curve);
     }
-    // the boxes of all series go behind all bars and markers
+    // Draw systematic boxes for all series behind statistical error bars and markers.
     for series in &spec.series {
         draw_boxes(&mut s, series);
     }
@@ -346,7 +346,7 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
     Ok(s.canvas)
 }
 
-/// The dashed line at `y`, with a box for the normalization uncertainty at its right end.
+/// Draws the dashed horizontal reference line at `y` with a global normalization box at its right end.
 fn draw_reference(s: &mut Sheet, y: f64, norm_err: Option<f64>) {
     s.level(y, (Color(0.42, 0.42, 0.42), 1.6, LineStyle::Dashed));
     if let Some(error) = norm_err {
@@ -379,7 +379,7 @@ fn draw_theory(s: &mut Sheet, curve: &TheoryCurve) {
     s.curve(points, (curve.color, 2.3, curve.style), 0.9);
 }
 
-/// The boxes of the systematic uncertainties.
+/// Draws systematic uncertainty boxes for one series.
 fn draw_boxes(s: &mut Sheet, series: &SpectrumSeries) {
     let f = s.frame;
     let outline = Stroke::solid(series.color, 1.15 * s.canvas.line_unit());
@@ -401,7 +401,7 @@ fn draw_boxes(s: &mut Sheet, series: &SpectrumSeries) {
     }
 }
 
-/// A translucent box around `x` with a solid outline.
+/// Draws a translucent rectangle centered at `x` with a solid outline.
 fn outlined_box(
     c: &mut Canvas,
     x: f64,

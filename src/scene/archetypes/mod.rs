@@ -12,7 +12,7 @@
 //! - [`summary1d`]: 1D categorical horizontal (forest/impacts) and vertical (significance/pulls)
 //!   multi-series parameter summaries with optional signed bars and reference bands.
 
-/// What every archetype module offers around its `compile`, which turns the JSON object into a [`FigureSpec`].
+/// Generates standard spec wrapper, JSON parser, and `draw` entrypoint around each archetype's `compile`.
 macro_rules! entry_points {
     ($spec:ident, $name:literal) => {
         #[doc = concat!("Parsed `", $name, "` specification holding its compiled [`FigureSpec`].")]
@@ -105,7 +105,7 @@ pub fn draw_json(kind: &str, text: &str) -> Result<Canvas, String> {
 
 type Object = Map<String, Value>;
 
-/// The object of a `json!({..})` literal.
+/// Unwraps a JSON object from a `json!({..})` literal.
 fn object(literal: Value) -> Object {
     match literal {
         Value::Object(fields) => fields,
@@ -118,12 +118,12 @@ fn as_object<'a>(v: &'a Value, name: Arguments) -> Result<&'a Object, String> {
         .ok_or_else(|| format!("{name} must be a JSON object"))
 }
 
-/// The entries of the list at `key`; none if there is no list.
+/// Returns the array slice at `key`, or an empty slice if absent.
 fn list<'a>(src: &'a Object, key: &str) -> &'a [Value] {
     src.array_at(key).map_or(&[], Vec::as_slice)
 }
 
-/// The field at `key` as it is, even `null`, or `default` if it is not there.
+/// Returns the raw field value at `key` (preserving `null`), or `default` if absent.
 fn field_or(src: &Object, key: &str, default: impl Into<Value>) -> Value {
     src.get(key).cloned().unwrap_or_else(|| default.into())
 }
@@ -146,7 +146,7 @@ fn copy_if_present(dst: &mut Object, src: &Object, keys: &[&str]) {
     }
 }
 
-/// The numbers at `values`, which `owner` must have.
+/// Reads a required numeric `"values"` array from `owner`.
 fn required_values(src: &Object, owner: &str) -> Result<Vec<f64>, String> {
     let values = src
         .get("values")
@@ -154,7 +154,7 @@ fn required_values(src: &Object, owner: &str) -> Result<Vec<f64>, String> {
     number_list(values, format_args!("{owner}.values"))
 }
 
-/// The errors of `n` values from the fields `keys`: symmetric, lower and upper.
+/// Reads symmetric/asymmetric error arrays for `n` values using `keys` (`[both, lo, hi]`).
 fn errors_of(
     src: &Object,
     owner: &str,
@@ -174,13 +174,13 @@ fn errors_of(
 
 const ERRORS: [&str; 3] = ["errors", "errors_lo", "errors_hi"];
 
-/// Give `layer` the fields `{name}_lo` and `{name}_hi`.
+/// Inserts `{name}_lo` and `{name}_hi` error arrays into `layer`.
 fn insert_pair(layer: &mut Object, name: &str, (lo, hi): &ErrorPair) {
     layer.insert(format!("{name}_lo"), json!(lo));
     layer.insert(format!("{name}_hi"), json!(hi));
 }
 
-/// The errors that counting gives `values`, by the name of an `error_mode`.
+/// Computes counting errors for `values` according to `error_mode` (`"garwood"`, `"sqrt"`, `"none"`).
 fn counting_errors(mode: &str, values: &[f64]) -> Option<ErrorPair> {
     match mode {
         "garwood" | "poisson" => Some(values.iter().map(|&n| garwood(n)).unzip()),
@@ -194,11 +194,11 @@ fn counting_errors(mode: &str, values: &[f64]) -> Option<ErrorPair> {
 }
 
 // ---------------------------------------------------------------------------
-// Layers, axes and figures as scene JSON. The scene parser reads a field that is `null` as one that is not there, so
-// what a spec leaves out can stand in a `json!` literal as `None`.
+// Scene JSON builders: the scene parser treats `null` fields as omitted, so `Option` fields can be
+// embedded directly in `json!` literals.
 // ---------------------------------------------------------------------------
 
-/// `src` as a scene layer of this kind, at `zorder` unless it says otherwise.
+/// Wraps `src` as a scene layer of `kind`, setting `zorder` unless already specified.
 fn as_layer(src: &Object, kind: &str, zorder: f64) -> Object {
     let mut layer = src.clone();
     layer.insert("kind".into(), json!(kind));
@@ -206,7 +206,7 @@ fn as_layer(src: &Object, kind: &str, zorder: f64) -> Object {
     layer
 }
 
-/// The objects in the list at `key` as scene layers of this kind. `owner` goes before the key in error messages.
+/// Converts an array of JSON objects at `key` into scene layers of `kind` (`owner` prefixes error paths).
 fn push_layers(
     layers: &mut Vec<Value>,
     src: &Object,
@@ -224,7 +224,7 @@ fn push_layers(
     Ok(())
 }
 
-/// The `vlines` and `hlines` of `src`, each a number or an object, as scene layers.
+/// Converts `vlines` and `hlines` (each a number or object) into scene reference-line layers.
 fn push_lines(layers: &mut Vec<Value>, src: &Object, zorder: f64) -> Result<(), String> {
     let nothing = Object::new();
     for (key, kind, axis, own_fields) in [
@@ -261,7 +261,7 @@ fn push_lines(layers: &mut Vec<Value>, src: &Object, zorder: f64) -> Result<(), 
     Ok(())
 }
 
-/// The reference lines, spans, arrows and annotations that a main panel can have.
+/// Appends optional reference lines, spans, arrows, and annotations to a main panel's layer list.
 fn push_marks(layers: &mut Vec<Value>, src: &Object) -> Result<(), String> {
     push_lines(layers, src, 7.0)?;
     push_layers(layers, src, "", "vspans", "vspan", 2.0)?;
@@ -270,7 +270,7 @@ fn push_marks(layers: &mut Vec<Value>, src: &Object) -> Result<(), String> {
     push_layers(layers, src, "", "annotations", "annotation", 14.0)
 }
 
-/// The `legend` of a panel: the field itself, or else one made of the flat `legend_*` fields.
+/// Resolves a panel's `"legend"` object from either a nested `"legend"` field or flat `legend_*` keys.
 fn legend_value(src: &Object) -> Option<Value> {
     if let Some(legend) = src.given("legend") {
         return Some(legend.clone());
@@ -289,14 +289,14 @@ fn axis(title: Option<&str>, range: Option<(f64, f64)>, log: bool) -> Object {
     object(json!({"title": title, "range": range, "log": log}))
 }
 
-/// The panel of `fields` with its layers.
+/// Combines panel metadata `fields` with its compiled `layers`.
 fn panel(fields: Value, layers: Vec<Value>) -> Value {
     let mut panel = object(fields);
     panel.insert("layers".into(), Value::Array(layers));
     panel.into()
 }
 
-/// The grid of a lower pad: its own, or that of the figure, or lines across.
+/// Resolves the grid config for a lower pad (pad override > figure grid > default horizontal grid).
 fn pad_grid(pad: &Object, figure: &Object) -> Value {
     match pad.get("grid").or_else(|| figure.get("grid")) {
         None | Some(Value::Null) => json!({"x": false, "y": true}),
@@ -304,7 +304,7 @@ fn pad_grid(pad: &Object, figure: &Object) -> Value {
     }
 }
 
-/// The dashed line at 1 that ratios are read against.
+/// Dashed horizontal reference line at `y = 1.0` for ratio pads.
 fn unity_line() -> Value {
     json!({
         "kind": "hline",
@@ -316,7 +316,7 @@ fn unity_line() -> Value {
     })
 }
 
-/// The titles, labels, theme and size that every archetype passes on to the scene.
+/// Copies shared figure chrome (titles, experiment labels, theme, dimensions) into a scene root object.
 fn figure_fields(src: &Object) -> Object {
     let mut figure = Object::new();
     copy_if_present(
@@ -344,14 +344,14 @@ fn figure_fields(src: &Object) -> Object {
     figure
 }
 
-/// The figure with the chrome of `src` and one panel, if need be with insets.
+/// Compiles a single-panel figure (plus optional insets) with shared chrome from `src`.
 fn single_figure(mut fields: Object, panels: Vec<Value>) -> Result<FigureSpec, String> {
     fields.insert("layout".into(), json!({"kind": "single"}));
     fields.insert("panels".into(), Value::Array(panels));
     FigureSpec::from_value(&fields.into())
 }
 
-/// The figure of a main panel over lower pads, given with their heights.
+/// Compiles a stacked multi-panel figure with a main panel over weighted lower pads.
 fn stacked_figure(src: &Object, pads: Vec<(Value, f64)>) -> Result<FigureSpec, String> {
     let (panels, heights): (Vec<Value>, Vec<f64>) = pads.into_iter().unzip();
     let mut fields = figure_fields(src);

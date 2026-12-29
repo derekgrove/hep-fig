@@ -1,5 +1,5 @@
-//! Inputs nobody should give, but somebody will: every one must end in a figure or in an error message, soon, and
-//! never in a panic, a hang or a runaway allocation.
+//! Hostile-input stress suite: every pathological input must either render a valid figure or
+//! return a clean error quickly, never panicking, hanging, or blowing up memory.
 
 mod curves;
 mod plots;
@@ -13,7 +13,7 @@ mod yields_report;
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Run `work` on its own thread and return what it returns; a panic or 20 seconds without an answer fails the test.
+/// Runs `work` on a worker thread, failing the test if it panics or exceeds 20 seconds.
 fn soon<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = mpsc::channel();
     let worker = std::thread::spawn(move || sender.send(work()));

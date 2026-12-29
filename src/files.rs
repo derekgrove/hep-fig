@@ -1,26 +1,26 @@
-//! Finding and reading input files, with the file named in every complaint.
+//! Input file lookup and loading helpers with file-path error context.
 
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
-/// `<path>: <what is wrong with it>`
+/// Prefixes an error message with `<path>: `.
 pub fn in_file(path: &Path, error: impl Display) -> String {
     format!("{}: {error}", path.display())
 }
 
-/// What `parse` makes of a text file.
+/// Reads a UTF-8 text file and parses its contents with `parse`, prefixing any error with `path`.
 pub fn read<T>(path: &Path, parse: impl FnOnce(&str) -> Result<T, String>) -> Result<T, String> {
     let text = std::fs::read_to_string(path).map_err(|e| in_file(path, e))?;
     parse(&text).map_err(|e| in_file(path, e))
 }
 
-/// The ending of a file name in lower case, empty if there is none.
+/// Returns the lowercase file extension, or an empty string if none is present.
 pub fn extension(path: &Path) -> String {
     let extension = path.extension().and_then(|e| e.to_str());
     extension.unwrap_or_default().to_ascii_lowercase()
 }
 
-/// What is in a folder, in name order; nothing if it cannot be read.
+/// Lists directory entries sorted by path, returning an empty list if the directory cannot be read.
 pub fn entries(folder: &Path) -> Vec<PathBuf> {
     let found = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let mut paths: Vec<PathBuf> = found.map(|entry| entry.path()).collect();
@@ -28,7 +28,7 @@ pub fn entries(folder: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// The file an input path stands for: itself or, for a folder, the first of `names` that is in it.
+/// Resolves `input` to itself if it is a file, or to the first matching filename in `names` if it is a directory.
 pub fn find(input: &Path, names: &[&str]) -> Result<Option<PathBuf>, String> {
     if input.is_file() {
         return Ok(Some(input.to_path_buf()));
@@ -40,8 +40,8 @@ pub fn find(input: &Path, names: &[&str]) -> Result<Option<PathBuf>, String> {
     Ok(files.find(|file| file.is_file()))
 }
 
-/// The files called `name` that an input path stands for: itself, the one in the folder, or those of a run folder's
-/// `datacards/*/` (one per signal point, in name order).
+/// Finds files named `name` at `input`: `input` itself if it is a file, `<input>/<name>`, or
+/// `<input>/datacards/*/<name>` (one per signal point, sorted by path).
 pub fn find_per_point(input: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     if let Some(file) = find(input, &[name])? {
         return Ok(vec![file]);

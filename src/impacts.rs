@@ -104,12 +104,15 @@ fn read_param(param: &Value, pois: &[(String, [f64; 3])]) -> Result<Param, Strin
     };
     let groups = param.array_at("groups").into_iter().flatten();
     let (mut poi, mut impact) = (Vec::new(), Vec::new());
-    for (of, _) in pois {
-        if let Some(values) = param.get(of) {
-            poi.push((of.clone(), triple(values, &format!("{name} {of}"))?));
+    for (poi_name, _) in pois {
+        if let Some(values) = param.get(poi_name) {
+            poi.push((
+                poi_name.clone(),
+                triple(values, &format!("{name} {poi_name}"))?,
+            ));
         }
-        if let Some(size) = param.f64_at(&format!("impact_{of}")) {
-            impact.push((of.clone(), size));
+        if let Some(size) = param.f64_at(&format!("impact_{poi_name}")) {
+            impact.push((poi_name.clone(), size));
         }
     }
     Ok(Param {

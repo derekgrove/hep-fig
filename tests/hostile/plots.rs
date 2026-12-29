@@ -1,11 +1,11 @@
-//! The binned specs (`hep-fig hist`, `hist2d`, `overlay`, `spectrum`, `massfit`) and what all specs share.
+//! Binned plot specs (`hist`, `hist2d`, `overlay`, `spectrum`, `massfit`) and shared plot validation.
 
 use hep_fig::plots::{hist, hist2d, massfit, overlay, spectrum};
 use serde_json::{json, Value};
 
 use super::soon;
 
-/// The SVG of the figure that the JSON `text` describes for `hep-fig <plot>`, or why there is none.
+/// Renders `text` for plot `kind` and returns its SVG string or error message.
 fn draw(plot: &str, text: &str) -> Result<String, String> {
     let (plot, text) = (plot.to_string(), text.to_string());
     soon(&format!("{plot} {text}"), move || {
@@ -21,7 +21,7 @@ fn draw(plot: &str, text: &str) -> Result<String, String> {
     })
 }
 
-/// A plot, a spec it refuses, and why.
+/// Invalid `(plot_kind, spec_json, expected_error_substring)` test case.
 const REFUSED: &[(&str, &str, &str)] = &[
     (
         "hist",
@@ -380,7 +380,7 @@ fn refused_specs_get_a_message_that_names_the_field() {
     }
 }
 
-/// A small valid spec of every plot.
+/// Minimal valid spec for each binned plot kind.
 fn small_specs() -> [(&'static str, Value); 6] {
     [
         (
@@ -417,7 +417,7 @@ fn small_specs() -> [(&'static str, Value); 6] {
     ]
 }
 
-/// Calls `visit` with a copy of `spec` for every number in it, that number replaced by `value`.
+/// Invokes `visit` with a copy of `spec` for each numeric leaf replaced by `value`.
 fn with_each_number_replaced(spec: &Value, value: f64, visit: &mut dyn FnMut(&Value)) {
     fn numbers(v: &Value, at: String, found: &mut Vec<String>) {
         match v {
@@ -475,7 +475,7 @@ fn an_error_far_beyond_the_axis_is_hatched_with_a_bounded_number_of_lines() {
     };
     let far = hatched(1e9);
     assert!(far.len() < 200_000, "{} bytes", far.len());
-    // the hatch on the page is the same, however far the error goes beyond it
+    // Clipped hatching on the page stays identical regardless of how large the off-scale error is.
     assert_eq!(hatched(1e12), far);
     assert_eq!(hatched(1e300), far);
     let lines = |svg: &str| svg.matches("<line").count();
@@ -498,7 +498,7 @@ fn a_theory_band_needs_an_error_for_every_point() {
         draw("spectrum", &spec(json!([1, 1, 1]), json!([]))),
         refused
     );
-    // one of the two alone draws no band, and more errors than points do no harm
+    // Only one error side draws no band; trailing extra errors are ignored safely.
     assert!(draw("spectrum", &spec(json!([1]), Value::Null)).is_ok());
     assert!(draw("spectrum", &spec(json!([1, 1, 1, 1]), json!([1, 1, 1, 1]))).is_ok());
 }
@@ -512,7 +512,7 @@ fn very_small_contents_have_a_log_colour_scale_of_their_own() {
         draw("hist2d", &spec.to_string()).unwrap()
     };
     svg(json!([[0, 0], [0, 1e-300]]), Value::Null);
-    // values at the same places of a range look the same, however low the range starts
+    // Identical relative positions across scaled log ranges map to identical colors.
     let expected = svg(json!([[1.0, 1e10, 1e20]]), json!([1.0, 1e20]));
     for (cells, range) in [
         (json!([[1e-20, 1e-10, 1.0]]), json!([1e-20, 1.0])),
@@ -525,7 +525,7 @@ fn very_small_contents_have_a_log_colour_scale_of_their_own() {
 
 #[test]
 fn samples_draw_the_same_figure_as_their_counts() {
-    // a sample on an edge belongs to the bin above it, except on the last edge
+    // A sample on an internal edge belongs to the upper bin; the final edge belongs to the last bin.
     let edges = json!([0, 1, 2, 4]);
     let samples = json!([-1.0, 0.0, 0.5, 1.0, 3.9, 4.0, 4.5]);
     for (flow, counts) in [("ignore", [2, 1, 2]), ("clamp", [3, 1, 3])] {

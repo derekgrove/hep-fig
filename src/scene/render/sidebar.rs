@@ -1,4 +1,4 @@
-//! The blocks of the sidebar: legends, keys of styles, and notes.
+//! Sidebar block rendering: legends, line-style keys, and wrapped text notes.
 
 use crate::plots::{UnifiedLegend, UnifiedLegendEntry};
 use crate::render::pad::PadRect;
@@ -8,11 +8,11 @@ use crate::scene::spec::SidebarBlock;
 
 use super::text::rounded_box;
 
-/// Space between two blocks, and between the text of a block and its edges.
+/// Vertical spacing between sidebar blocks and internal text padding.
 const GAP: f64 = 12.0;
 const PADDING: (f64, f64) = (11.0, 9.0);
 
-/// Draw `blocks` below each other in `rect`. `legends` holds the entries of each panel's layers.
+/// Draws stacked sidebar `blocks` inside `rect`, sourcing auto-collected panel legend entries from `legends`.
 pub(super) fn draw_sidebar(
     c: &mut Canvas,
     blocks: &[SidebarBlock],
@@ -29,8 +29,7 @@ pub(super) fn draw_sidebar(
     }
 }
 
-/// Draw a legend as wide as the sidebar, with smaller text if needed. Returns its height, if it is one and has
-/// something to show.
+/// Draws a sidebar legend fitted to the sidebar width, returning its height if non-empty.
 fn draw_legend(
     c: &mut Canvas,
     block: &SidebarBlock,
@@ -101,7 +100,7 @@ fn draw_legend(
     Some(h)
 }
 
-/// Draw a note with its lines wrapped to the width of the sidebar. Returns its height, if it is one.
+/// Draws a word-wrapped sidebar note block, returning its rendered height if applicable.
 fn draw_note(
     c: &mut Canvas,
     block: &SidebarBlock,
@@ -163,7 +162,7 @@ fn draw_note(
     Some(height)
 }
 
-/// Break `text` at spaces into lines at most `width` pixels wide, unless a single word is wider.
+/// Word-wraps `text` on spaces to fit within `width` pixels (single overlong words stay intact).
 fn wrapped(text: &str, width: f64, size: f64, letters: Lettering) -> Vec<String> {
     let fits = |line: &str| letters.measure(line, size).width <= width;
     let mut lines = Vec::new();

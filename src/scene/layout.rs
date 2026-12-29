@@ -53,13 +53,13 @@ pub struct SolvedLayout {
     pub panels: Vec<PanelLayout>,
 }
 
-/// Text size of the labels and captions of brackets below a categorical axis.
+/// Relative font size for bracket labels and captions below a categorical x-axis.
 const BRACKET_FONT_SIZE: f64 = 0.028;
 
-/// More rows or columns than this are not a grid but a slip of the pen, and are ignored.
+/// Upper bound on grid rows/columns to guard against pathological layout allocations.
 const MAX_GRID: usize = 10_000;
 
-/// A font at the size of a pad: what the texts of a panel are measured and drawn with.
+/// Pad-scaled font helper used to measure and draw panel typography.
 #[derive(Clone, Copy)]
 pub(super) struct Lettering {
     pub font: u16,
@@ -67,7 +67,7 @@ pub(super) struct Lettering {
 }
 
 impl Lettering {
-    /// Lettering for a pad `height` pixels high.
+    /// Creates a [`Lettering`] context for a pad of `height` pixels.
     fn new(font: u16, height: f64) -> Self {
         let pad = Pad {
             height,
@@ -80,24 +80,24 @@ impl Lettering {
         Latex::new(text, 0.0, 0.0, size, self.font, 11).size(&self.pad)
     }
 
-    /// The width of the widest of `texts`.
+    /// Returns the maximum rendered width in pixels across `texts`.
     pub fn widest<'t>(self, texts: impl IntoIterator<Item = &'t String>, size: f64) -> f64 {
         let widths = texts.into_iter().map(|t| self.measure(t, size).width);
         widths.fold(0.0, f64::max)
     }
 
-    /// A text anchored at whole pixels.
+    /// Builds a [`Latex`] label snapped to integer canvas pixels.
     pub fn label<'t>(self, text: &'t str, x: f64, y: f64, size: f64, align: u8) -> Latex<'t> {
         Latex::new(text, pixel(x), pixel(y), size, self.font, align)
     }
 
-    /// The height kept for a title, at least `least`; `None` without a title.
+    /// Returns vertical height reserved for `title` (at least `least` px), or `None` if empty.
     fn title_height(self, title: &str, size: f64, least: f64) -> Option<f64> {
         (!title.is_empty()).then(|| self.measure(title, size).height().max(least))
     }
 }
 
-/// The font of a suptitle: bold, unless the text sets its own.
+/// Selects bold Helvetica for figure suptitles unless the text already specifies markup styling.
 pub(super) fn suptitle_font(text: &str, font: u16) -> u16 {
     if font == 42 && !text.contains("#bf") && !text.contains("#it") {
         62
@@ -169,7 +169,7 @@ pub fn panel_has_colorbar(panel: &PanelSpec) -> bool {
     }
 }
 
-/// Whether the figure has a header of its own above the top panels.
+/// Returns `true` if the figure defines a top-level `header_left` or `header_right`.
 fn has_figure_header(spec: &FigureSpec) -> bool {
     spec.header_left.is_some() || spec.header_right.is_some()
 }
@@ -190,7 +190,7 @@ pub fn panel_label_loc(spec: &FigureSpec, panel: &PanelSpec) -> LabelLoc {
     own.unwrap_or(spec.theme.label_loc)
 }
 
-/// The experiment stamp, the luminosity and the extra lines of a panel's header: its own, or the figure's.
+/// Resolves `(stamp, lumi, extra_lines)` for a panel header, falling back to figure-level values.
 pub(super) fn header_texts<'a>(
     spec: &'a FigureSpec,
     panel: &'a PanelSpec,
@@ -222,7 +222,7 @@ fn panel_needs_above_header(spec: &FigureSpec, panel_idx: usize, first_main_idx:
     }
 }
 
-/// How far a tick `len` long reaches out of the frame.
+/// Outward protrusion of a tick of length `len` beyond the frame edge.
 pub(super) fn tick_outward_px(dir: TickDir, len: f64) -> f64 {
     match dir {
         TickDir::In => 0.0,
@@ -278,8 +278,7 @@ fn categorical_right_overhang(panel: &PanelSpec, frame_w: f64, text: Lettering) 
             continue;
         }
         let sz = text.measure(label, size);
-        // The label's box around its anchor, as `CategoricalAxis` aligns it: centred above, or by the end or the
-        // start of a turned label.
+        // Bounding box around the anchor matching `CategoricalAxis` alignment (centered above, or anchored at end/start when rotated).
         let (left, base) = if angle.abs() < 1e-3 {
             (-(0.5 * sz.width).floor(), 0.0)
         } else {
@@ -369,8 +368,8 @@ fn measure_right_margin(
         return base;
     }
 
-    // Turned category labels may stick out on the right. How far depends on the frame's width, which depends on
-    // the margin: the second pass corrects the first.
+    // Rotated category labels can overhang to the right by an amount that depends on frame width;
+    // run a second pass to refine the right margin.
     let cap = (0.30 * avail_w).max(base);
     let mut right = base;
     for _ in 0..2 {
@@ -426,7 +425,7 @@ fn measure_top_margin(
     (12.0 + x2_res + stamp_h + title_h).max(26.0)
 }
 
-/// The space below a frame: all of it, and the parts taken by category labels and by brackets.
+/// Vertical clearance below a panel frame: total bottom margin, category label span, and bracket tier span.
 #[derive(Clone, Copy, Default)]
 struct BottomMargin {
     total: f64,
@@ -457,10 +456,10 @@ fn measure_bottom_margin(panel: &PanelSpec, est_frame_w: f64, text: Lettering) -
     margin
 }
 
-/// What stands above the panels: the suptitle and the figure-level header.
+/// Top-level figure chrome above the panels (suptitle and figure-level header).
 struct TopChrome {
     height: f64,
-    /// Top edge and width of the suptitle.
+    /// `(top_y, measured_width)` of the suptitle, if present.
     suptitle: Option<(f64, f64)>,
     header_y: Option<f64>,
 }
@@ -495,7 +494,7 @@ impl TopChrome {
     }
 }
 
-/// Rows and columns of a grid of `n` panels: as asked for, with rows added when they do not fit.
+/// Computes `(rows, cols)` for a grid of `n` panels, expanding rows if needed so `rows * cols >= n`.
 fn grid_shape(layout: &LayoutSpec, n: usize) -> (usize, usize) {
     let (rows, cols) = (layout.rows.min(MAX_GRID), layout.cols.min(MAX_GRID));
     let cols = match (rows, cols) {
@@ -506,8 +505,7 @@ fn grid_shape(layout: &LayoutSpec, n: usize) -> (usize, usize) {
     (rows.max(n.div_ceil(cols)), cols)
 }
 
-/// Each row's share of the height: `heights` as weights, 1 where they run out. Without any, the first row weighs
-/// `first` and the others 1.
+/// Returns relative height weights for `n` rows, defaulting to `first` for row 0 and `1.0` for remaining rows.
 fn height_shares(heights: &[f64], rows: usize, first: f64) -> Vec<f64> {
     let mut weights: Vec<f64> = heights.iter().copied().take(rows).collect();
     if weights.is_empty() {
@@ -521,14 +519,14 @@ fn height_shares(heights: &[f64], rows: usize, first: f64) -> Vec<f64> {
 /// Solve the full pixel layout for `spec` before data rendering begins.
 ///
 /// # Panics
-/// When every panel is an inset; [`FigureSpec::from_json`] and [`draw`](super::render::draw) refuse such a figure.
+/// Panics if every panel is an inset; [`FigureSpec::from_json`] and [`draw`](super::render::draw) reject such figures.
 pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
     let mains: Vec<usize> = (0..spec.panels.len())
         .filter(|&i| spec.panels[i].inset.is_none())
         .collect();
     let n_main = mains.len();
     let kind = match spec.layout.kind {
-        // There is room for one panel only: several go below each other.
+        // `LayoutKind::Single` with multiple non-inset panels falls back to vertical stacking.
         LayoutKind::Single if n_main > 1 => LayoutKind::StackV,
         kind => kind,
     };
@@ -654,19 +652,19 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
     }
 }
 
-/// Where the main panels go: below the figure's titles, above its footnote and left of its sidebar.
+/// Available layout region for main (non-inset) panels inside figure chrome and sidebar.
 struct PlotArea<'a> {
     spec: &'a FigureSpec,
-    /// The panels that are not insets, at least one.
+    /// Indices of non-inset panels (guaranteed non-empty).
     mains: &'a [usize],
     text: Lettering,
-    /// Size of the canvas.
+    /// Total canvas `(width, height)`.
     width: f64,
     height: f64,
     right: f64,
     top: f64,
     bottom: f64,
-    /// Height between `top` and `bottom`.
+    /// Available vertical height (`bottom - top`).
     inner_h: f64,
 }
 
@@ -684,7 +682,7 @@ impl PlotArea<'_> {
         measure_top_margin(self.spec, idx, first_main, is_top_row, self.text)
     }
 
-    /// The right margin of a panel whose left one is `left`.
+    /// Computes the right margin for a panel given its resolved `left` margin.
     fn right_margin(
         &self,
         pos: usize,
@@ -739,7 +737,7 @@ impl PlotArea<'_> {
         )
     }
 
-    /// Panels below each other, their frames aligned left and right.
+    /// Solves a vertical stack of panels with aligned left and right frame edges.
     fn stack(&self) -> Vec<PanelLayout> {
         let n = self.mains.len();
         let shared_x = self.spec.layout.shared_x;
@@ -804,7 +802,7 @@ impl PlotArea<'_> {
             .collect()
     }
 
-    /// Panels in equally wide columns, row by row, their frames aligned along rows and columns.
+    /// Solves an equal-width column grid with aligned row and column frame edges.
     fn grid(&self, rows: usize, cols: usize) -> Vec<PanelLayout> {
         let layout = &self.spec.layout;
         let col_gap = resolve_gap(layout.col_gap, self.width, 16.0);
@@ -865,7 +863,7 @@ impl PlotArea<'_> {
         solved
     }
 
-    /// Panel `idx` at `rect`, in fractions of the frame `parent`.
+    /// Solves an inset panel `idx` placed at normalized `rect` inside `parent`.
     fn inset(&self, idx: usize, rect: [f64; 4], parent: Frame) -> PanelLayout {
         let p = &self.spec.panels[idx];
         let [fx, fy, fw, fh] = rect;
@@ -916,7 +914,7 @@ impl PlotArea<'_> {
         }
     }
 
-    /// The layout of panel `idx` with its frame spanning `x` and `y`.
+    /// Builds a [`PanelLayout`] for panel `idx` with frame bounds `x` and `y`.
     fn panel(
         &self,
         idx: usize,

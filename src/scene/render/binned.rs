@@ -1,4 +1,4 @@
-//! Layers with one value per bin, point or row: histograms, bars, data and error bars.
+//! Binned and point-based layers: histograms, bars, data points, and error bars.
 
 use crate::render::pad::Frame;
 use crate::render::{Color, Stroke};
@@ -9,10 +9,10 @@ use super::{
     Painter, Points, Rect,
 };
 
-/// A bin of a histogram: its number and its edges in pixels.
+/// Single histogram bin with its index and pixel `[left, right]` edges.
 type Bin = (usize, f64, f64);
 
-/// The `n` bins between `edges`, or `n` bins of width one. Those below zero have no place on a log axis.
+/// Maps `n` bins (using `edges` or unit-width `[0..n]`) into pixel-space [`Bin`]s, skipping non-positive bins on log-x.
 fn bins(edges: &Option<Vec<f64>>, n: usize, f: &Frame) -> Vec<Bin> {
     let unit: Vec<f64>;
     let edges = match edges {
@@ -28,7 +28,7 @@ fn bins(edges: &Option<Vec<f64>>, n: usize, f: &Frame) -> Vec<Bin> {
         .collect()
 }
 
-/// The outline of `bins` with their tops at `y_of` their numbers.
+/// Builds a stepped polyline across `bins` with tops at `y_of(bin_index)`.
 fn steps(bins: &[Bin], y_of: impl Fn(usize) -> f64) -> Points {
     let step = |&(i, x0, x1): &Bin| {
         let y = y_of(i);
@@ -37,7 +37,7 @@ fn steps(bins: &[Bin], y_of: impl Fn(usize) -> f64) -> Points {
     bins.iter().flat_map(step).collect()
 }
 
-/// Bring both ends of an outline down to `base`.
+/// Drops both endpoints of a stepped polyline down to `base`.
 fn close_at(base: f64, outline: &mut Points) {
     if let (Some(first), Some(last)) = (outline.first().copied(), outline.last().copied()) {
         outline.insert(0, (first.0, base));
@@ -45,8 +45,7 @@ fn close_at(base: f64, outline: &mut Points) {
     }
 }
 
-/// The centres and half widths of `n` bins or points: from `edges`, or half way to the neighbours in `at`, or one
-/// unit wide.
+/// Computes `(centers, half_widths)` for `n` bins or points from `edges`, neighbor midpoints in `at`, or unit width.
 fn places(edges: &Option<Vec<f64>>, at: &Option<Vec<f64>>, n: usize) -> Vec<(f64, f64)> {
     if let Some(edges) = edges.as_ref().filter(|edges| edges.len() == n + 1) {
         let bins = edges.windows(2);
@@ -67,14 +66,14 @@ fn places(edges: &Option<Vec<f64>>, at: &Option<Vec<f64>>, n: usize) -> Vec<(f64
     (0..n).map(|i| (i as f64 + 0.5, 0.5)).collect()
 }
 
-/// The ends of the error bar of bin `i`, not below `floor`.
+/// Returns `(low, high)` error bar endpoints for bin `i`, floored at `floor`.
 fn error_ends(values: &[f64], lo: &[f64], hi: &[f64], floor: f64, i: usize) -> (f64, f64) {
     let error = |errors: &[f64]| errors.get(i).map_or(0.0, |e| e.max(0.0));
     let (v, lo, hi) = (values[i], error(lo), error(hi));
     ((v - lo).max(floor), (v + hi).max(floor))
 }
 
-/// The boxes around the error bars of `bins`, for those that have an error.
+/// Builds error-band boxes for bins with non-zero uncertainty.
 fn error_boxes(
     bins: &[Bin],
     values: &[f64],
@@ -90,7 +89,7 @@ fn error_boxes(
     bins.iter().filter_map(error_box).collect()
 }
 
-/// Value `i` of a list that may be missing.
+/// Returns element `i` of an optional slice, or `None`.
 fn value_at(list: &Option<Vec<f64>>, i: usize) -> Option<f64> {
     list.as_ref()?.get(i).copied()
 }
@@ -222,7 +221,7 @@ impl Painter<'_> {
 
         if matches!(draw, HistDraw::Step | HistDraw::StepFilled) && visible(*style, *width) {
             let pen = style.stroke(self.c, *color, *width);
-            // On a log axis the outline drops to the bottom of the frame at bins that are not above zero.
+            // On log-y, drop the step outline to the frame bottom at non-positive bins.
             for run in bins.split(|bin| f.logy && values[bin.0] <= 0.0) {
                 let mut outline = steps(run, y_of);
                 if f.logy {
@@ -307,7 +306,7 @@ impl Painter<'_> {
         };
         let pen = self.pen(*color, 1.6);
         let marker = marker.map(|style| Marker(style, *marker_size, *color, *marker_edge));
-        // Arrows at black points are red.
+        // Draw off-scale arrows in red for black data series so they stand out.
         let arrow = Some(*color).filter(|&color| color != Color::BLACK);
         let arrow = arrow.or(Color::hex("#BD1F01")).unwrap_or(*color);
         let floor = if f.logy {
@@ -403,7 +402,7 @@ impl Painter<'_> {
         };
         let outer = self.pen(*color, 1.9);
         let inner = self.pen(*color, 4.2);
-        // Beside categories, the rows 0, 1, 2 mean the middles of these.
+        // For categorical y-axes, indices 0, 1, 2 align with category row centers.
         let axis = &self.panel.y_axis;
         let counts_rows = !axis.categories.is_empty()
             && axis.range.is_none()

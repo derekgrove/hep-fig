@@ -353,7 +353,7 @@ def _axis_fields(
     categories: Sequence[str] | None = None,
     **options: Any,
 ) -> dict[str, Any]:
-    """The given properties of one axis; *range_name* is what an error message calls its limits."""
+    """Build an axis config dict; *range_name* identifies the range parameter in error messages."""
     return _clean_dict(
         {
             "title": title,
@@ -366,7 +366,7 @@ def _axis_fields(
 
 
 def _layer_x_values(layer: Mapping[str, Any]) -> list[float]:
-    """The x values of a layer without bins that count for the automatic x range."""
+    """Extract x coordinates from an unbinned layer for automatic x-range estimation."""
     if layer["kind"] in ("vline", "vspan"):
         return [layer[key] for key in ("x", "x0", "x1") if key in layer]
     if layer["kind"] not in ("curve", "data", "band", "bars") or layer.get("horizontal"):
@@ -464,7 +464,7 @@ class Panel:
         self._fig._invalidate()
 
     def _add_layer(self, kind: str, zorder: float, **fields: Any) -> Panel:
-        """Append one layer; ``None`` values and the default y-axis are left out of the spec."""
+        """Append a layer spec dict, omitting ``None`` fields and default ``y1`` axis tags."""
         layer = _clean_dict({"kind": kind, **fields, "zorder": float(zorder)})
         if layer.get("axis") == "y1":
             del layer["axis"]
@@ -473,20 +473,20 @@ class Panel:
         return self
 
     def _color(self, color: Any) -> str:
-        """*color*, or the next one of the palette."""
+        """Return *color* if provided, otherwise advance and return the next default palette color."""
         if color is None:
             color = DEFAULT_PALETTE[self._color_idx % len(DEFAULT_PALETTE)]
             self._color_idx += 1
         return str(color)
 
     def _edges_for(self, n_bins: int) -> list[float]:
-        """The panel's default edges if they fit *n_bins* bins, else ``0, 1, 2, ...``."""
+        """Return the panel's default bin edges if they match *n_bins*, else unit edges ``[0, 1, ..., n_bins]``."""
         if self._default_edges is not None and len(self._default_edges) == n_bins + 1:
             return list(self._default_edges)
         return _index_edges(n_bins)
 
     def _resolve_edges(self, edges: Any, n_bins: int) -> list[float]:
-        """Edges of a new layer. The first ones become the default of the panel."""
+        """Resolve bin edges for a new layer, caching the first edges seen as the panel default."""
         if edges is not None:
             own = _to_float_list(edges, name="edges")
             _check_edges(own, n_bins)
@@ -534,7 +534,7 @@ class Panel:
         )
 
     def _x_bounds(self) -> tuple[float, float]:
-        """The x range that the engine will draw: the given one, the bins, or all points with a margin."""
+        """Estimate the x-axis range the engine will draw (explicit range, bin span, or padded point extent)."""
         if "range" in self._x_axis:
             return self._x_axis["range"][0], self._x_axis["range"][1]
         if self._default_edges is not None and len(self._default_edges) >= 2:
@@ -558,7 +558,7 @@ class Panel:
         return lo - margin, hi + margin
 
     def _cut_arrow_layer(self, cut: Mapping[str, Any], bounds: tuple[float, float]) -> dict[str, Any]:
-        """The arrow of :meth:`add_cut_arrow`, from the cut line on, at a height relative to the frame."""
+        """Build a horizontal cut-arrow layer starting at the cut line at relative frame height *y_frac*."""
         lo, hi = bounds
         x, y = cut["x"], cut["y"]
         if hi > lo:
@@ -1089,7 +1089,7 @@ class Panel:
         obs_segs = [] if obs is None else _normalize_contour_segments(obs)
         exp_segs = [] if exp is None else _normalize_contour_segments(exp)
         if exp_segs and obs_segs:
-            # The observed contour carries the legend entry and the glow; the expected one is thinner and just below it.
+            # Observed contour carries the legend entry and optional glow; expected contour sits slightly beneath it.
             self.add_curve(
                 segments=exp_segs,
                 style=exp_style,
@@ -1666,7 +1666,7 @@ class Panel:
         return _normalize(self._fields())
 
     def _fields(self) -> dict[str, Any]:
-        """This panel's part of the spec. Its containers are the ones of the panel, not copies."""
+        """Return this panel's spec dict referencing its live internal containers (shallow view)."""
         bounds = self._x_bounds() if self._cut_arrows else (0.0, 0.0)
         return _clean_dict(
             {
@@ -1687,12 +1687,12 @@ class Panel:
 
 
 # ---------------------------------------------------------------------------
-# Data and model of a panel, for the ratio, significance and pull pads
+# Panel data and model extraction for ratio, significance, and pull pads
 # ---------------------------------------------------------------------------
 
 
 class _Bins(NamedTuple):
-    """Data and model per bin with their lower and upper errors, and either the edges or the centres of the bins."""
+    """Per-bin data and model values with asymmetric errors, plus bin edges or bin centers."""
 
     data: list[float]
     data_lo: list[float]
@@ -1707,7 +1707,7 @@ class _Bins(NamedTuple):
 def _layer_errors(
     layer: Mapping[str, Any] | None, n: int, name: str
 ) -> tuple[list[float], list[float]] | None:
-    """Errors stored in a layer. As in the engine, a missing side takes ``errors``, else the other side."""
+    """Read asymmetric errors from a layer dict, matching the engine's fallback between ``errors`` and the opposite side."""
     if layer is None:
         return None
     lo, hi, both = layer.get("errors_lo"), layer.get("errors_hi"), layer.get("errors")
@@ -1716,7 +1716,7 @@ def _layer_errors(
 
 
 def _count_errors(counts: Sequence[float], mode: str) -> tuple[list[float], list[float]]:
-    """Statistical errors of *counts*: ``"sqrt"``, ``"none"``, or Garwood for any other *mode*."""
+    """Compute statistical errors for *counts* according to *mode* (``"sqrt"``, ``"none"``, or Garwood default)."""
     if mode == "none":
         return [0.0] * len(counts), [0.0] * len(counts)
     if mode == "sqrt":
@@ -1737,7 +1737,7 @@ def _compare(
     data_err: Any = None,
     error_mode: str | None = None,
 ) -> _Bins:
-    """Collect data and model from the arguments, or from the first stack, histogram and data layer of *src*."""
+    """Resolve data and model arrays from explicit arguments or from the first stack, histogram, and data layers of *src*."""
     layers: dict[str, dict[str, Any]] = {}
     for layer in src._layers:
         if layer.get("draw") != "none":
@@ -1813,7 +1813,7 @@ def _pad_bars(
     x: Sequence[float] | None,
     **sources: Any,
 ) -> tuple[list[float], list[float] | None, list[float] | None]:
-    """Values, edges and x of a pad: the given *values*, or ``per_bin(data, lo, hi, model, lo, hi)`` for each bin."""
+    """Compute pad values, edges, and x positions from explicit *values* or by evaluating *per_bin* on each bin."""
     edges, x = _floats(edges, "edges"), _floats(x, "x")
     if values is None:
         bins = _compare(src, edges=edges, x=x, **sources)
@@ -1825,9 +1825,10 @@ def _pad_bars(
 
 
 def _share_x_axis(panels: Sequence[dict[str, Any]]) -> None:
-    """Let the pads of a vertical stack share the x-axis.
+    """Link pads in a vertical stack to share one x-axis.
 
-    ``x_title``, categories, brackets, range and log scale may be set on the top panel; the bottom one draws them.
+    ``x_title``, categories, brackets, range, and log scale may be configured on the top panel and
+    are rendered on the bottom panel.
     """
     if len(panels) < 2:
         return
@@ -2076,7 +2077,7 @@ class Figure(metaclass=abc.ABCMeta):
     # ---- Ratio / Significance / Pull pads ----
 
     def _add_pad(self, name: str, src: Panel, **panel_kwargs: Any) -> Panel:
-        """Append a pad with the x-axis of *src*, without header and legend."""
+        """Append a lower pad sharing *src*'s x-axis without a header or legend."""
         pad = self.panel(
             id=name,
             log_x=bool(src._x_axis.get("log")),
@@ -2160,7 +2161,7 @@ class Figure(metaclass=abc.ABCMeta):
                     **band,
                 )
 
-        # Ratio points. An empty bin keeps its upward Garwood error; a bin without prediction has no ratio.
+        # Ratio points: empty bins keep their upward Garwood error; bins with zero prediction have no ratio.
         filled = [i for i, m in enumerate(bins.model) if m > 0.0]
         where: dict[str, Any] = {"edges": bins.edges}
         if bins.edges is None:

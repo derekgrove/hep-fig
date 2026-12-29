@@ -1,4 +1,4 @@
-"""Read histogram objects of PyROOT, uproot, hist, boost-histogram and NumPy, without importing any of them."""
+"""Duck-typed converters for PyROOT, uproot, hist, boost-histogram, and NumPy histograms (zero imports)."""
 
 from __future__ import annotations
 
@@ -24,19 +24,19 @@ def _check_dimension(expected: int, found: int, kind: str) -> None:
 
 
 def _with_bins(edges: list[list[float]], values: Any) -> dict[str, Any]:
-    """The spec of a histogram with ``values[ix]`` or ``values[ix][iy]``."""
+    """Build a 1D or 2D histogram spec from *edges* and ``values[ix]`` / ``values[ix][iy]``."""
     if len(edges) == 1:
         return {"edges": edges[0], "values": [float(v) for v in values]}
     nx, ny = len(edges[0]) - 1, len(edges[1]) - 1
     if len(values) != nx or any(len(column) != ny for column in values):
         raise ValueError(f"histogram values must have shape ({nx}, {ny}) to fit the edges")
-    # hep-fig wants values[iy][ix], bottom to top.
+    # hep-fig expects row-major values[iy][ix] ordered bottom-to-top.
     rows = [[float(column[iy]) for column in values] for iy in range(ny)]
     return {"x_edges": edges[0], "y_edges": edges[1], "values": rows}
 
 
 def _from_root(obj: Any, dim: int) -> dict[str, Any]:
-    """A PyROOT ``TH1`` or ``TH2``."""
+    """Convert a PyROOT ``TH1`` or ``TH2`` object to a spec dict."""
     _check_dimension(dim, int(obj.GetDimension()) if _has_method(obj, "GetDimension") else dim, "ROOT")
     edges = []
     for letter in "XY"[:dim]:
@@ -74,7 +74,7 @@ def _uhi_edges(axis: Any) -> list[float]:
 
 
 def _from_uhi(obj: Any, dim: int) -> dict[str, Any]:
-    """A UHI PlottableHistogram (uproot, hist.Hist, boost_histogram, custom)."""
+    """Convert a UHI PlottableHistogram (uproot, hist.Hist, boost_histogram, custom) to a spec dict."""
     axes = obj.axes
     _check_dimension(dim, len(axes), "UHI")
     out = _with_bins([_uhi_edges(axis) for axis in axes], _normalize(obj.values()))
@@ -91,7 +91,7 @@ def _from_uhi(obj: Any, dim: int) -> dict[str, Any]:
 
 
 def _from_numpy(obj: tuple[Any, ...]) -> dict[str, Any] | None:
-    """The result of ``np.histogram`` or ``np.histogram2d``; ``None`` for any other tuple."""
+    """Convert a ``np.histogram`` or ``np.histogram2d`` return tuple to a spec dict, or ``None`` otherwise."""
     values, *edges = _normalize(obj)
     if not all(isinstance(array, list) for array in (values, *edges)) or not values:
         return None
@@ -106,7 +106,7 @@ def _from_numpy(obj: tuple[Any, ...]) -> dict[str, Any] | None:
 
 
 def _read_histogram(obj: Any, dim: int) -> dict[str, Any] | None:
-    """Convert a histogram object with *dim* axes to a spec dict; ``None`` if *obj* is no histogram."""
+    """Convert a *dim*-dimensional histogram object to a spec dict, or return ``None`` if unrecognized."""
     root_methods = ("GetNbinsX", "GetXaxis", "GetBinContent", "GetNbinsY", "GetYaxis")[: 3 if dim == 1 else 5]
     if callable(getattr(obj, "GetNbinsX", None)) and all(hasattr(obj, name) for name in root_methods):
         return _from_root(obj, dim)
@@ -118,7 +118,7 @@ def _read_histogram(obj: Any, dim: int) -> dict[str, Any] | None:
 
 
 def _coerce_histogram(spec: Any, dim: int) -> Any:
-    """Turn a histogram object, or for ``dim=1`` a list of them, into a spec dict; leave anything else alone."""
+    """Convert a histogram object (or list of 1D histograms for ``dim=1``) into a spec dict, leaving other inputs unchanged."""
     if spec is None or isinstance(spec, (Mapping, Figure, str, os.PathLike)):
         return spec
     single = _read_histogram(spec, dim)

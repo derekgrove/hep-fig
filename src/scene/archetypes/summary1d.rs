@@ -164,7 +164,7 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
             "categories".into(),
             labels.iter().rev().map(String::as_str).collect(),
         );
-        // Labels shrink with the rows of a long list.
+        // Shrink category labels progressively for long row lists.
         let auto_size = (n > 14).then(|| (0.032 * (12.0 / n as f64).sqrt()).clamp(0.015, 0.032));
         let size = spec.given("label_size").cloned();
         y_axis.insert("label_size".into(), size.unwrap_or(json!(auto_size)));
@@ -212,7 +212,7 @@ fn check_count(values: &[f64], owner: &str, n: usize) -> Result<(), String> {
     ))
 }
 
-/// Signed bars, one per label. In a horizontal summary the first label is the top row.
+/// Builds signed bar layers (one per category; in horizontal mode, index 0 sits at the top).
 fn bar_layer(src: &Object, owner: &str, n: usize, horizontal: bool) -> Result<Value, String> {
     let mut values = required_values(src, owner)?;
     check_count(&values, owner, n)?;
@@ -243,8 +243,7 @@ fn bar_layer(src: &Object, owner: &str, n: usize, horizontal: bool) -> Result<Va
     Ok(layer.into())
 }
 
-/// The points of series `index` out of `count`, moved off the middle of the rows or columns so that series do not
-/// cover each other.
+/// Builds point and error-bar layers for series `index` of `count`, staggered transversely to prevent overlap.
 fn push_series(
     layers: &mut Vec<Value>,
     src: &Object,
@@ -308,7 +307,7 @@ fn push_series(
                 "width": field_or(src, "width", 1.8),
             }));
         }
-        // Boxes show the systematic error, or what the statistical one leaves of the total.
+        // Draw systematic uncertainty boxes directly, or infer them by subtracting stat from total in quadrature.
         let boxes = syst.or_else(|| {
             let rest = |total: f64, stat: f64| (total * total - stat * stat).max(0.0).sqrt();
             let boxes = combined(total.as_ref()?, stat.as_ref()?, rest);
@@ -333,13 +332,13 @@ fn push_series(
     Ok(())
 }
 
-/// `f` of two errors, value by value and side by side.
+/// Applies binary function `f` element-wise to both lower and upper sides of two error pairs.
 fn combined(a: &ErrorPair, b: &ErrorPair, f: impl Fn(f64, f64) -> f64) -> ErrorPair {
     let side = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(&a, &b)| f(a, b)).collect();
     (side(&a.0, &b.0), side(&a.1, &b.1))
 }
 
-/// A line at a value: upright in a horizontal summary, level in a vertical one.
+/// Builds a reference line at a value (vertical for horizontal summaries, horizontal for vertical ones).
 fn reference_line(v: &Value, horizontal: bool) -> Result<Value, String> {
     let (kind, axis) = if horizontal {
         ("vline", "x")
@@ -371,7 +370,7 @@ fn reference_line(v: &Value, horizontal: bool) -> Result<Value, String> {
     Ok(line.into())
 }
 
-/// A band of values, given by its ends or by its middle and half its width.
+/// Builds a shaded value band from `[lo, hi]` endpoints or `(center, half_width)`.
 fn reference_band(v: &Value, horizontal: bool) -> Result<Value, String> {
     let (kind, from, to) = if horizontal {
         ("vspan", "x0", "x1")

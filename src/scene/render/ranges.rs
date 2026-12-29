@@ -1,4 +1,4 @@
-//! The ranges of the axes: as asked for, or wide enough for what the layers show.
+//! Axis range resolution from explicit overrides, categories, and layer data extents.
 
 use crate::plots::{AnnotationCoords, LegendPlacement, UnifiedLegendEntry};
 use crate::render::pad::Frame;
@@ -7,7 +7,7 @@ use crate::scene::spec::{FigureSpec, LayerKind, LayoutKind, PanelSpec, YAxisRef}
 
 use super::data_error;
 
-/// The frame of a panel as its left and its right y axis see it.
+/// Primary (`y1`) and optional secondary (`y2`) coordinate frames for a panel.
 #[derive(Clone, Copy)]
 pub(super) struct Frames {
     pub y1: Frame,
@@ -15,7 +15,7 @@ pub(super) struct Frames {
 }
 
 impl Frames {
-    /// The frame a layer is drawn in.
+    /// Selects the frame (`y1` or `y2`) targeted by `axis`.
     pub fn of(&self, kind: &LayerKind) -> Frame {
         match y_axis_of(kind) {
             YAxisRef::Y1 => self.y1,
@@ -37,14 +37,14 @@ fn y_axis_of(kind: &LayerKind) -> YAxisRef {
     }
 }
 
-/// The smallest and the largest finite value seen.
+/// Tracks observed finite value bounds along one axis.
 #[derive(Clone, Copy)]
 pub(super) struct Extent {
     pub min: f64,
     pub max: f64,
-    /// The smallest value above zero, for log scales.
+    /// Smallest strictly positive finite value seen (for log scales).
     pub min_pos: f64,
-    /// The values are the ends of bins: an axis needs no margin around them.
+    /// True when bounds came from bin edges (requiring no extra axis padding).
     tight: bool,
 }
 
@@ -76,7 +76,7 @@ impl Extent {
         values.into_iter().for_each(|&v| self.push(v));
     }
 
-    /// The bins between `edges`, or `n` bins of width one.
+    /// Records bin edges from `edges`, or `[0, n]` for `n` unit-width bins.
     fn push_bins(&mut self, edges: Option<&Vec<f64>>, n: usize) {
         let unit = [0.0, n as f64];
         let edges = edges.map_or(&unit[..], Vec::as_slice);
@@ -86,7 +86,7 @@ impl Extent {
         }
     }
 
-    /// Where `n` values go: in bins, at the points `at`, or in bins of width one.
+    /// Records x positions for `n` values from `edges`, explicit `at` points, or unit-width bins.
     fn push_places(&mut self, edges: Option<&Vec<f64>>, at: Option<&Vec<f64>>, n: usize) {
         match (edges, at) {
             (None, Some(at)) => self.extend(at),
@@ -95,7 +95,7 @@ impl Extent {
         }
     }
 
-    /// The far ends of the error bars of `values`; `sign` tells which side.
+    /// Records error-bar endpoints (`value + sign * err`) for `values`.
     fn push_errors(&mut self, values: &[f64], errors: Option<&Vec<f64>>, sign: f64) {
         for (v, e) in values.iter().zip(errors.into_iter().flatten()) {
             self.push(v + sign * e.max(0.0));
@@ -103,7 +103,7 @@ impl Extent {
     }
 }
 
-/// What the layers of a panel cover along x and along the two y axes.
+/// Aggregates data extents across all layers of a panel along `x`, `y1`, and `y2`.
 struct Covered {
     x: Extent,
     y1: Extent,
@@ -280,7 +280,7 @@ impl Covered {
     }
 }
 
-/// A range that was asked for; on a log scale it starts above zero and spans at least a decade.
+/// Sanitizes an explicit `[lo, hi]` range (enforcing positive start and at least one decade on log scales).
 pub(super) fn shown((lo, hi): (f64, f64), log: bool) -> (f64, f64) {
     if !log {
         return (lo, hi);
@@ -289,8 +289,7 @@ pub(super) fn shown((lo, hi): (f64, f64), log: bool) -> (f64, f64) {
     (lo, hi.max(lo * 10.0))
 }
 
-/// The x range that all panels of `group` show, and whether it is logarithmic. Ranges asked for come before
-/// categories, and these before the layers; the lowest panel that says something decides.
+/// Resolves the shared `(x_range, log_x)` for `group` (explicit range > categories > layer extents; lowest panel wins).
 fn x_range(group: &[(&PanelSpec, &Covered)]) -> ((f64, f64), bool) {
     let axes = || group.iter().rev().map(|(panel, _)| &panel.x_axis);
     let log = axes().any(|axis| axis.log);
@@ -336,7 +335,7 @@ fn fitted_x(seen: &Extent, log: bool) -> (f64, f64) {
     }
 }
 
-/// The y range that shows all of `seen`, with more room at the top if `headroom` is wanted.
+/// Resolves an automatic y-axis range from `seen`, adding top headroom for headers/legends when `headroom` is true.
 fn fitted_y(seen: &Extent, log: bool, headroom: bool) -> (f64, f64) {
     if seen.is_empty() {
         return if log { (0.1, 10.0) } else { (0.0, 1.0) };
@@ -375,7 +374,7 @@ fn fitted_y(seen: &Extent, log: bool, headroom: bool) -> (f64, f64) {
     }
 }
 
-/// Whether a header or a legend inside the frame needs room above the data.
+/// Returns `true` if an in-frame header or legend requires top headroom above data points.
 fn wants_headroom(
     spec: &FigureSpec,
     pl: &PanelLayout,
@@ -397,8 +396,7 @@ fn wants_headroom(
     !has_heatmap && (header || legend)
 }
 
-/// The frames of all panels with their ranges. `legends` holds the legend entries of each panel, `in_sidebar` the
-/// panels whose legend goes into the sidebar.
+/// Resolves primary and secondary [`PanelFrames`] for every panel, accounting for shared x-axis groups.
 pub(super) fn panel_frames(
     spec: &FigureSpec,
     layout: &SolvedLayout,

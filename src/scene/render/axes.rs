@@ -1,4 +1,4 @@
-//! The frame of a panel with its axes, their titles, and the grid lines.
+//! Panel frame, axes, titles, and grid lines.
 
 use crate::plots::theme::LabelLoc;
 use crate::plots::{LineStyle, TitleAlign};
@@ -11,7 +11,7 @@ use crate::scene::layout::{build_categorical_x_axis, panel_label_loc, tick_outwa
 
 use super::{x_ndiv, Painter};
 
-/// Ticks and labels between `lo` and `hi` on an axis `length` text heights long.
+/// Computes tick [`Divisions`] over `[lo, hi]` for an axis spanning `length` in pad-height units.
 pub(super) fn divisions(lo: f64, hi: f64, log: bool, ndiv: i32, length: f64) -> Divisions {
     if log {
         axis::log(lo, hi, 6, length)
@@ -24,7 +24,7 @@ fn options(ticks: TickDir, color: Option<Color>) -> AxisOptions {
     AxisOptions::new().tick_dir(ticks).with_color(color)
 }
 
-/// Where grid lines go on an axis `size` pixels long: the distance from its start and the rank of the tick.
+/// Returns `(pixel_offset, tick_rank)` positions for grid lines along an axis `size` pixels long.
 fn grid_marks(divisions: &Divisions, n_categories: usize, size: f64) -> Vec<(f64, u8)> {
     if n_categories > 0 {
         let width = size / n_categories as f64;
@@ -38,7 +38,7 @@ fn grid_marks(divisions: &Divisions, n_categories: usize, size: f64) -> Vec<(f64
 }
 
 impl Painter<'_> {
-    /// Draw the grid lines, under the layers or on top of a heatmap. A heatmap gets them only if asked for.
+    /// Draws major/minor grid lines either behind data layers or above heatmaps (only when requested).
     pub(super) fn grid_lines(&mut self, has_heatmap: bool) {
         let grid = self.panel.grid;
         if grid.style.is_none() || (has_heatmap && !grid.explicit) {
@@ -77,7 +77,7 @@ impl Painter<'_> {
         }
     }
 
-    /// Draw the frame and its four axes.
+    /// Draws the panel frame and all configured axes.
     pub(super) fn axes(&mut self) {
         let f = self.frames.y1;
         let pen = self.pen(Color::BLACK, self.spec.theme.frame_width);
@@ -192,7 +192,7 @@ impl Painter<'_> {
                     let y = below + extent.over;
                     let label = self.text.label(&text, f.x1, y, 0.032, 31);
                     label.draw(self.c, &pad);
-                    // A title in the middle goes below the exponent, one at the end beside it.
+                    // Place centered titles below the exponent and end-aligned titles beside it.
                     if self.spec.theme.title_align == TitleAlign::Center {
                         below = y + extent.under + 4.0;
                     }
@@ -213,7 +213,7 @@ impl Painter<'_> {
         }
     }
 
-    /// Draw the second x axis on the top edge.
+    /// Draws the secondary top x-axis.
     fn x2_axis(&mut self, below: &HorizontalAxis, tick: f64, pen: &Stroke) {
         let Some(axis) = &self.panel.x2_axis else {
             return;
@@ -253,7 +253,7 @@ impl Painter<'_> {
         let (f, pad) = (self.frames.y1, self.text.pad);
         let axis = &self.panel.y_axis;
         let options = options(axis.tick_dir, axis.color);
-        // Right below another panel, a label at the top edge would run into that panel.
+        // Suppress tick labels right on the top edge when another panel sits directly above.
         let mut thinned = numeric.divisions.clone();
         (thinned.labels).retain(|label| f.bottom - label.at * self.h > f.top + 3.0);
         let is_thinned =
@@ -278,7 +278,7 @@ impl Painter<'_> {
         let exponent = numeric.divisions.exponent;
         if !f.logy && exponent != 0 {
             let text = axis::exponent_text(exponent);
-            // Left of the frame if a header starts right above its corner.
+            // Shift left of the frame when a header sits directly above the top-left corner.
             let header_loc = panel_label_loc(self.spec, self.panel);
             let below_stamp =
                 self.pl.show_header && matches!(header_loc, LabelLoc::AboveLeft | LabelLoc::Split);
@@ -302,7 +302,7 @@ impl Painter<'_> {
         }
     }
 
-    /// Draw the y axis of a panel with named rows.
+    /// Draws categorical y-axis row labels.
     fn y_categories(&mut self, label_size: f64, tick: f64) {
         let (f, pad) = (self.frames.y1, self.text.pad);
         let axis = &self.panel.y_axis;
@@ -331,7 +331,7 @@ impl Painter<'_> {
         title.angle(90.0).color(color).draw(self.c, &pad);
     }
 
-    /// Draw the second y axis on the right edge.
+    /// Draws the secondary right-hand y-axis.
     fn y2_axis(&mut self, left: &VerticalAxis, pen: &Stroke) {
         let (Some(axis), Some(f)) = (&self.panel.y2_axis, self.frames.y2) else {
             return;

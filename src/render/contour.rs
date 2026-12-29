@@ -44,21 +44,21 @@ enum GridEdge {
     Vert(usize, usize),
 }
 
-/// Two points of a contour closer than this (in parts of the grid's extent) are the same.
+/// Relative distance threshold below which two contour vertices are treated as coincident.
 const SAME: f64 = 1e-10;
 
-/// A grid of values and the level its contours are drawn at.
+/// Scalar 2D grid and target iso-contour level.
 struct Field<'a> {
     xs: &'a [f64],
     ys: &'a [f64],
     grid: &'a [Vec<f64>],
     level: f64,
-    /// The extent of the grid.
+    /// Grid `(x_span, y_span)` for normalized coincidence checks.
     span: (f64, f64),
 }
 
 impl Field<'_> {
-    /// Where the level crosses an edge, by linear interpolation from its lower or left end.
+    /// Linearly interpolates the contour crossing along `edge` from its lower/left endpoint.
     fn crossing(&self, edge: GridEdge) -> (f64, f64) {
         let along = |a: f64, b: f64| {
             let d = b - a;
@@ -81,13 +81,13 @@ impl Field<'_> {
         }
     }
 
-    /// The pieces of contour through the cells: from each grid edge to the next one, with the values at or above the
-    /// level on the left. An edge has at most one piece leaving it and one reaching it.
+    /// Builds directed cell contour edges mapping each entry `GridEdge` to its exit `GridEdge`,
+    /// oriented with values `>= level` on the left (at most one outgoing and incoming edge per crossing).
     fn segments(&self) -> BTreeMap<GridEdge, GridEdge> {
         let mut next = BTreeMap::new();
         for j in 0..self.ys.len() - 1 {
             for i in 0..self.xs.len() - 1 {
-                // the corners counter-clockwise from the bottom left, and side k from corner k to corner k + 1
+                // Corners ordered CCW from bottom-left; side k runs from corner k to corner (k + 1) % 4.
                 let v = [
                     self.grid[j][i],
                     self.grid[j][i + 1],
@@ -105,14 +105,14 @@ impl Field<'_> {
                     GridEdge::Vert(i, j),
                 ];
                 let high = v.map(|v| v >= self.level);
-                // Two high corners across a saddle are joined when the bilinear value at the saddle is high, which
-                // is when their distances from the level have the larger product.
+                // Asymptotic decider: connect opposite high corners across a saddle when the
+                // bilinear saddle value exceeds `level` (equivalent to the high-corner product exceeding the low-corner product).
                 let product = |k: usize| (v[k] - self.level) * (v[k + 2] - self.level);
                 let saddle = high[0] == high[2] && high[1] == high[3] && high[0] != high[1];
                 let (above, below) = if high[0] { (0, 1) } else { (1, 0) };
                 let apart = saddle && product(above) < product(below);
                 for k in 0..4 {
-                    // out where a high corner is followed by a low one, back in where the next high one comes
+                    // Enter on an edge transitioning high -> low; exit on the matching low -> high edge.
                     if high[k] && !high[(k + 1) % 4] {
                         let back = |n: &usize| high[(k + n + 1) % 4];
                         let turn = if apart {
@@ -128,7 +128,7 @@ impl Field<'_> {
         next
     }
 
-    /// The crossings from `start` on for as long as `next` leads further; the pieces used are taken out of it.
+    /// Follows directed edge crossings starting at `start`, removing visited edges from `next`.
     fn trace(
         &self,
         start: GridEdge,
@@ -144,12 +144,12 @@ impl Field<'_> {
         self.dedup(points, closed)
     }
 
-    /// Whether two points are the same but for rounding.
+    /// Returns whether `a` and `b` coincide within normalized tolerance [`SAME`].
     fn same(&self, a: (f64, f64), b: (f64, f64)) -> bool {
         ((a.0 - b.0) / self.span.0).hypot((a.1 - b.1) / self.span.1) < SAME
     }
 
-    /// Deduplicate consecutive near-coincident points along a polyline; a closed one ends with its first point.
+    /// Deduplicates consecutive near-coincident points; closed loops repeat their first vertex at the end.
     fn dedup(&self, mut points: Vec<(f64, f64)>, closed: bool) -> Vec<(f64, f64)> {
         points.dedup_by(|p, previous| self.same(*previous, *p));
         if closed {
@@ -181,8 +181,8 @@ fn smooth_polyline(pts: &[(f64, f64)], closed: bool) -> Vec<(f64, f64)> {
     let sy = if ymax > ymin { ymax - ymin } else { 1.0 };
     let (first, last) = (pts[0], pts[pts.len() - 1]);
 
-    // `curve::smooth_curve` closes a line whose ends are within 1% of its extent, so an open one like that is
-    // smoothed here
+    // `curve::smooth_curve` auto-closes polylines whose endpoints are within 1% of span; smooth
+    // nearly-closed open contours directly here to keep them open.
     if !closed && ((first.0 - last.0).abs() / sx) < 0.01 && ((first.1 - last.1).abs() / sy) < 0.01 {
         let scaled: Vec<(f64, f64)> = pts
             .iter()
@@ -256,7 +256,7 @@ pub fn extract_contours(
     };
     let mut next = field.segments();
 
-    // 1. The open chains start at the edges no piece reaches.
+    // 1. Trace open chains starting from edges with in-degree 0.
     let reached: BTreeSet<GridEdge> = next.values().copied().collect();
     let starts: Vec<GridEdge> = next
         .keys()
@@ -292,7 +292,7 @@ pub fn extract_contours(
         }
     }
 
-    // 3. What remains are closed loops.
+    // 3. Remaining unvisited edges form closed loops.
     while let Some((&start, _)) = next.first_key_value() {
         loops.push(field.trace(start, &mut next, true));
     }
@@ -311,7 +311,7 @@ pub fn extract_contours(
     out
 }
 
-/// The point at arc length `s` along `pts`, whose arc lengths are `lengths`.
+/// Samples `pts` at arc length `s` given cumulative arc lengths `lengths`.
 fn sample_at_arc_length(pts: &[(f64, f64)], lengths: &[f64], s: f64) -> (f64, f64) {
     let k = lengths.partition_point(|&v| v < s);
     if k == 0 || k >= pts.len() {
@@ -380,7 +380,7 @@ pub fn contour_label_placement(
     let delta = (0.04 * total_len).clamp(1e-4, 0.05);
     let mut best: Option<(f64, (f64, f64, f64))> = None;
 
-    // evenly spaced, without the two ends of an open contour
+    // Sample evenly along the contour, excluding the two endpoints on open curves.
     let (samples, parts) = if poly.closed {
         (0..65, 65.0)
     } else {
@@ -536,7 +536,7 @@ pub fn delaunay_to_grid(
         if cross(sub(pa, pc), sub(pb, pc)).abs() <= 1e-30 {
             continue;
         }
-        // the grid centres within the triangle's bounding box along one axis
+        // Grid cell center indices covered by the triangle's bounding box along one axis.
         let within = |centers: &[f64], axis: usize| {
             let (lo, hi) = bounds(corners.iter().map(|p| p[axis]));
             let first = centers.partition_point(|&v| v < lo - BOX_EPS);

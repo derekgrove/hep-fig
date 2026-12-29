@@ -1,4 +1,4 @@
-//! Laying out and drawing scenes (`hep-fig figure`).
+//! Scene IR layout and rendering stress tests (`hep-fig figure`).
 
 use hep_fig::scene::{render, FigureSpec, LayerKind};
 use serde_json::{json, Value};
@@ -12,7 +12,7 @@ fn draw(spec: Value) -> Result<String, String> {
     })
 }
 
-/// A panel with one histogram.
+/// Builds a minimal single-panel scene containing one histogram.
 fn hist_panel() -> Value {
     json!({"layers": [{"kind": "hist", "values": [1, 3, 2], "label": "Signal"}]})
 }
@@ -191,7 +191,7 @@ fn errors_missing_from_a_spec_built_in_code_count_as_zero() {
     soon("short errors", move || render::draw(&spec).map(|c| c.svg())).unwrap();
 }
 
-/// One layer of every kind, made of the numbers `a` and `b`.
+/// Builds one layer of each supported kind populated with `a` and `b`.
 fn layers_of(a: &Value, b: &Value) -> Vec<Value> {
     vec![
         json!({"kind": "hist", "values": [a, b, 1], "errors": [b, a, 1], "error_style": "hatch", "hatch": "/"}),

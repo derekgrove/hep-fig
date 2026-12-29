@@ -109,7 +109,7 @@ pub struct RefLine {
 }
 
 impl RefLine {
-    /// A line from a bare number or from an object with its position at `axis_key`, `pos` or `value`.
+    /// Parses a reference line from a bare number or an object with position at `axis_key`, `pos`, or `value`.
     fn parse_one(item: &Value, axis_key: &str, theme: Theme) -> Option<Self> {
         let pos = item
             .as_f64()
@@ -154,8 +154,8 @@ impl RefLine {
     }
 }
 
-/// The `color`, `width` (or `line_width`) and `style` (or `line_style`) of a line, with `default` for what is
-/// missing.
+/// Reads line `(color, width, style)` from `v` (accepting `line_width`/`line_style` aliases),
+/// falling back to `default` for omitted fields.
 fn parse_line_look(
     v: &impl Fields,
     default: (Color, f64, LineStyle),
@@ -182,7 +182,7 @@ pub enum LegendPos {
 }
 
 impl LegendPos {
-    /// The positions that name a place.
+    /// Named legend anchor positions (excluding `Auto` and `None`).
     const PLACES: [Self; 5] = [
         Self::TopRight,
         Self::TopLeft,
@@ -205,7 +205,7 @@ impl LegendPos {
     }
 }
 
-/// A word in lower case with dashes between its parts: "Top_Right" and "top right" read as "top-right".
+/// Normalizes a keyword to lowercase kebab-case (e.g. `"Top_Right"` / `"top right"` -> `"top-right"`).
 fn dashed_word(s: &str) -> String {
     s.trim().to_ascii_lowercase().replace(['_', ' '], "-")
 }
@@ -241,7 +241,7 @@ pub struct Annotation {
     pub bg: Option<(Color, f64)>,
 }
 
-/// ROOT's text alignment code, given as such or in words; centred both ways if it is neither.
+/// Parses a ROOT text alignment code (integer 11..33 or named string), defaulting to centered (`22`).
 pub(crate) fn parse_align(v: Option<&Value>) -> u8 {
     const CENTERED: u8 = 22;
     let Some(v) = v else {
@@ -323,8 +323,8 @@ impl Annotation {
             .unwrap_or(0.0)
     }
 
-    /// The screen angle of a small step from the anchor (from the middle of the frame, if the anchor is not a data
-    /// point) in the data-space direction `(dx, dy)`.
+    /// Computes the screen angle (degrees CCW) along data-space direction `(dx, dy)` at the annotation anchor
+    /// (or frame center if the anchor is not in data coordinates).
     fn angle_along(&self, f: &Frame, (dx, dy): (f64, f64)) -> Option<f64> {
         let (x, y) = match self.coords {
             AnnotationCoords::Data => (self.x, self.y),
@@ -369,7 +369,7 @@ impl Annotation {
         Some((x0, y0, x0 + w, y0 + h))
     }
 
-    /// The share of the text's width that lies before the anchor.
+    /// Fraction of text width lying to the left of the horizontal anchor (`0.0`, `0.5`, or `1.0`).
     fn share_before(&self) -> f64 {
         match self.align / 10 {
             1 => 0.0,
@@ -686,7 +686,7 @@ pub fn draw_hatch_rect(
     let (mut top, mut bottom) = (y1.min(y2), y1.max(y2));
     let step = spacing.max(4.0);
     if (right - left) + (bottom - top) > MOST_LINES * step {
-        // an error far beyond the axis makes a very long box, of which only the part on the page shows
+        // Clip off-scale error boxes to canvas bounds so huge errors do not emit millions of lines.
         (left, right) = (left.max(0.0), right.min(c.width()));
         (top, bottom) = (top.max(0.0), bottom.min(c.height()));
     }
@@ -811,7 +811,7 @@ pub fn draw_grid_lines(
     );
     let mut lines = |divisions: &Divisions, line: &dyn Fn(f64) -> (f64, f64, f64, f64)| {
         for tick in &divisions.ticks {
-            // the frame itself is at both ends
+            // Skip the two endpoints, which coincide with the frame border.
             if tick.at <= 1e-6 || tick.at >= 1.0 - 1e-6 {
                 continue;
             }
@@ -838,7 +838,7 @@ pub fn draw_grid_lines(
     }
 }
 
-/// Draw a vertical reference line without its label, if it lies in the frame. Returns its pixel x then.
+/// Draws a vertical reference line (without label) if inside `f`, returning its pixel x.
 pub(crate) fn draw_vline(c: &mut Canvas, f: &Frame, line: &RefLine) -> Option<f64> {
     let u = f.ux(line.pos);
     if (f.logx && line.pos <= 0.0) || u < f.ux_min() || u > f.ux_max() {
@@ -852,7 +852,7 @@ pub(crate) fn draw_vline(c: &mut Canvas, f: &Frame, line: &RefLine) -> Option<f6
     Some(x)
 }
 
-/// [`draw_vline`] for a horizontal line.
+/// Draws a horizontal reference line (without label) if inside `f`, returning its pixel y.
 fn draw_hline(c: &mut Canvas, f: &Frame, line: &RefLine) -> Option<f64> {
     let u = f.uy(line.pos);
     if (f.logy && line.pos <= 0.0) || u < f.uy_min() || u > f.uy_max() {
@@ -921,8 +921,7 @@ pub fn draw_header_above(c: &mut Canvas, pad: &Pad, f: &Frame, meta: &Meta, size
     above.draw_experiment_header(c, pad, f, &meta.cms_label, &meta.lumi_label, &[], size);
 }
 
-/// The divisions of the x and y axis of a frame; `y_ndiv` counts them on a linear y axis (510: about ten labels,
-/// each interval split in five).
+/// Computes x and y [`Divisions`] for `f`; `y_ndiv` controls linear y-axis tick density (e.g. `510`).
 pub(crate) fn frame_divisions(
     f: &Frame,
     pad_rect: &PadRect,
@@ -950,8 +949,7 @@ pub(crate) fn outline_frame(c: &mut Canvas, f: &Frame, pen: &Stroke) {
     c.rect(f.x0, f.top, w, h, None, Some(pen));
 }
 
-/// Ticks into the frame from all four sides: each axis' divisions with the length of its major ticks (a fraction
-/// of the pad).
+/// Draws inward ticks along all four frame edges given each axis's divisions and major tick fraction.
 pub(crate) fn draw_mirrored_ticks(
     c: &mut Canvas,
     pad_rect: &PadRect,
@@ -976,7 +974,7 @@ pub(crate) fn draw_mirrored_ticks(
     }
 }
 
-/// Text sizes of the main frame's axes: the numbers, the power of ten taken out of them, the titles.
+/// Relative font sizes for the main frame's tick labels, linear exponent, and axis titles.
 const NUMBER_SIZE: f64 = 0.038;
 const EXPONENT_SIZE: f64 = 0.034;
 const TITLE_SIZE: f64 = 0.044;
@@ -1063,8 +1061,8 @@ pub fn draw_axes_with_grid(
     }
 }
 
-/// The power of ten of a linear y axis: above the frame's corner, or left of it above the numbers if the
-/// experiment's name is there.
+/// Draws a linear y-axis power-of-ten exponent above the top-left corner, shifting left of the frame
+/// when an external experiment header occupies that corner.
 fn draw_y_exponent(
     c: &mut Canvas,
     pad: &Pad,
@@ -1090,7 +1088,7 @@ fn draw_y_exponent(
     Latex::new(&text, pix(x), pix(y), EXPONENT_SIZE, theme.font, align).draw(c, pad);
 }
 
-/// The title of the x axis, and its power of ten (`exponent`, 0 for none) at the right end, which the title avoids.
+/// Draws the x-axis title and optional power-of-ten exponent at the bottom-right corner without overlap.
 fn draw_x_title(
     c: &mut Canvas,
     pad: &Pad,
@@ -1113,9 +1111,9 @@ fn draw_x_title(
         let exponent_y = numbers_end + size.over + 3.0;
         latex(pix(f.x1), pix(exponent_y)).draw(c, pad);
         match theme.title_align {
-            // left of the power of ten, on the usual baseline
+            // Fits to the left of the exponent on the normal baseline.
             TitleAlign::End => x = (f.x1 - (size.width + 14.0)).max(f.x0 + 20.0),
-            // a title so wide that they would meet goes below it, as far as the page allows
+            // Too wide to sit beside the exponent: drop below it within page bounds.
             TitleAlign::Center => {
                 let title = Latex::new(title, 0.0, 0.0, TITLE_SIZE, theme.font, 22).size(pad);
                 if 0.5 * title.width > 0.5 * (f.x1 - f.x0) - size.width - 8.0 {
@@ -1234,7 +1232,7 @@ pub fn parse_explicit_legend_entries(v: &Value, theme: Theme) -> Option<Vec<Rich
 fn parse_legend_entry(item: &Value, theme: Theme) -> RichLegendItem {
     let color = item.color_at("color", theme).unwrap_or(Color::BLACK);
     let width = item.clamped_at("line_width", 2.2, 0.4, 10.0);
-    // a style or a line colour is enough to ask for a line
+    // Specifying a style or line color is sufficient to enable a line swatch.
     let line = match item.str_of(&["style", "line_style"]) {
         Some(style) => {
             let color = item
@@ -1264,7 +1262,7 @@ fn parse_legend_entry(item: &Value, theme: Theme) -> RichLegendItem {
 }
 
 impl RichLegendItem {
-    /// A row with nothing but its label.
+    /// Creates a text-only legend row (section heading or note).
     pub(crate) fn text(label: &str) -> Self {
         Self {
             label: label.to_string(),
@@ -1319,12 +1317,12 @@ impl LegendBoxStyle {
     }
 }
 
-/// The height in pixels of a row of the plots' legends.
+/// Computes legend row height in pixels for standardized plots.
 fn legend_row_height(pad: &Pad, text_size: f64) -> f64 {
     (text_size * pad.height * 1.48).max(24.0)
 }
 
-/// The plots' own legend look: one column of `items` with swatches 34 pixels wide and 0.68 rows tall.
+/// Builds a single-column [`UnifiedLegend`] configured with standardized plot swatch dimensions.
 fn plot_legend(
     items: &[RichLegendItem],
     pad: &Pad,
@@ -1430,7 +1428,7 @@ pub struct LegendObstacles {
     pub prefer: Vec<LegendPos>,
 }
 
-/// The corners in the order in which an automatic legend prefers them.
+/// Candidate legend corners in automatic placement preference order.
 const CORNERS: [LegendPos; 4] = [
     LegendPos::TopRight,
     LegendPos::TopLeft,
@@ -1817,7 +1815,7 @@ where
         if candidates.is_empty() {
             candidates.extend(CORNERS);
         }
-        // a later candidate has to be better, not just as good
+        // Require strictly lower penalty so earlier preferred corners win ties.
         let mut best = (LegendPlacement::from(candidates[0]), f64::INFINITY);
         for placement in candidates.into_iter().map(LegendPlacement::from) {
             let rect = rect_for(placement);
@@ -1888,20 +1886,20 @@ pub fn json_opt_f64_vec(v: &Value, key: &str) -> Result<Option<Vec<f64>>, String
     }
 }
 
-/// The decimals under "precision", 2 if not given. No double has more than 1074.
+/// Parses `"precision"` decimal places (default 2), capped at 1074 (max `f64` subnormal decimals).
 pub(crate) fn precision(v: &Value) -> usize {
     let given = v.get("precision").and_then(Value::as_u64);
     given.map_or(2, |n| n.min(1074) as usize)
 }
 
-/// The indices of `x` in rising order of x.
+/// Returns indices sorting `x` in ascending order (`total_cmp`).
 pub(crate) fn rising_order(x: &[f64]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..x.len()).collect();
     order.sort_by(|&a, &b| x[a].total_cmp(&x[b]));
     order
 }
 
-/// The colour of an `#RRGGBB` constant.
+/// Parses a compile-time `#RRGGBB` hex literal into a [`Color`].
 pub(crate) fn hex(code: &str) -> Color {
     Color::hex(code).expect("a colour constant")
 }

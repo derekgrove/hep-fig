@@ -20,7 +20,7 @@ fn round_step(want: f64) -> f64 {
     if want.is_nan() {
         return want;
     }
-    // the power underflows for the smallest numbers
+    // 10^floor(log10(want)) underflows to 0 for the smallest subnormal floats; clamp to MIN_POSITIVE_SUBNORMAL.
     let mut decade = 10f64.powf(want.log10().floor()).max(f64::from_bits(1));
     loop {
         for m in [1.0, 2.0, 5.0] {
@@ -119,7 +119,7 @@ fn parts(step: f64, n: i32) -> i64 {
         .unwrap_or(1)
 }
 
-/// `s` without the zeros at the end of its decimals.
+/// Strips trailing fractional zeros and any trailing decimal point from `s`.
 fn drop_zeros(s: &str) -> &str {
     if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.')
@@ -139,7 +139,7 @@ fn label_text(v: f64, decimals: usize) -> String {
     }
 }
 
-/// The decimal places a step of `step` needs (no number has more than 324 before its first digit).
+/// Number of decimal places needed for `step`, capped at 324 (max leading zeros of an `f64`).
 fn decimals_for(step: f64) -> usize {
     (-(step.log10() + 1e-9).floor()).clamp(0.0, 324.0) as usize
 }
@@ -232,7 +232,7 @@ pub fn label_ticks(nbins: usize) -> Vec<Tick> {
         .collect()
 }
 
-/// A power of ten as markup, with a real minus sign.
+/// Formats a power of ten as TLatex markup using a true minus sign (`10^{#minus3}`).
 pub(super) fn ten_to(exp: i32) -> String {
     let sign = if exp < 0 { "#minus" } else { "" };
     format!("10^{{{sign}{}}}", exp.unsigned_abs())
@@ -262,7 +262,7 @@ pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
     let (l0, l1) = (wmin.log10(), wmax.log10());
     let at = |v: f64| (v.log10() - l0) / (l1 - l0);
     let tol = 1e-4 / length.max(1e-3);
-    // where a value is drawn, if it is on the axis
+    // Normalized axis coordinate in [0, 1], if within tolerance of the axis span.
     let place = |v: f64| {
         let a = at(v);
         (-tol..=1.0 + tol).contains(&a).then(|| a.clamp(0.0, 1.0))
@@ -410,8 +410,8 @@ pub struct VerticalAxis<'a> {
     pub grid_to: Option<f64>,
 }
 
-/// The ends of a tick relative to the axis line, for one that reaches `length` into the frame when it points inward
-/// (negative: to the left or up).
+/// Returns tick endpoint offsets `(a, b)` relative to the axis line for a tick whose inward
+/// length is `length` (negative points left or up).
 fn tick_span(dir: TickDir, length: f64) -> (f64, f64) {
     match dir {
         TickDir::In => (0.0, length),
@@ -420,30 +420,30 @@ fn tick_span(dir: TickDir, length: f64) -> (f64, f64) {
     }
 }
 
-/// How far the ticks stick out of the axis line on the side of its labels (1: right or below, -1: left or above).
+/// Returns how far ticks protrude past the axis line on the label side (`1`: right/bottom, `-1`: left/top).
 fn clearance(dir: TickDir, length: f64, side: f64) -> f64 {
     let (a, b) = tick_span(dir, length);
     (side * a).max(side * b).max(0.0)
 }
 
-/// The size of a text, wherever it is drawn.
+/// Measures a TLatex label's bounding box in `pad`.
 pub(super) fn measure(text: &str, size: f64, font: u16, align: u8, pad: &Pad) -> FormSize {
     Latex::new(text, 0.0, 0.0, size, font, align).size(pad)
 }
 
-/// An axis of either direction, for its line, ticks and grid lines.
+/// Shared geometry for drawing an axis line, ticks, and grid lines in either orientation.
 struct Spine<'a> {
     divisions: &'a Divisions,
-    /// Its x if it is vertical, its y if it is horizontal.
+    /// Fixed axis coordinate (`x` for vertical axes, `y` for horizontal axes).
     position: f64,
-    /// The length of a major tick, as [`tick_span`] takes it.
+    /// Signed inward length of a major tick (passed to [`tick_span`]).
     tick: f64,
     grid_to: Option<f64>,
 }
 
 impl Spine<'_> {
-    /// Draw the axis from one end to the other. `point` gives the canvas point at a tick's place along the axis and
-    /// at an x (or y) across it.
+    /// Draws the axis line, ticks, and optional grid lines; `point(t, across)` maps normalized
+    /// position `t` along the axis and transverse pixel coordinate `across` to canvas coordinates.
     fn draw(
         &self,
         c: &mut Canvas,
@@ -488,7 +488,7 @@ impl VerticalAxis<'_> {
         self.draw_with_options(c, pad, line, grid, AxisOptions::new().tick_dir(tick_dir));
     }
 
-    /// The side the labels are on (-1 left, 1 right) and their alignment.
+    /// Returns `(side_sign, align)` for tick labels (`-1` left / `1` right).
     fn label_side(&self) -> (f64, u8) {
         match self.side {
             Side::Left => (-1.0, 32),
@@ -496,15 +496,14 @@ impl VerticalAxis<'_> {
         }
     }
 
-    /// The length of a major tick, as [`tick_span`] takes it: a fraction of the axis, measured across the canvas so
-    /// both axes' ticks match.
+    /// Signed major tick length (scaled across canvas width so vertical and horizontal ticks match).
     fn tick(&self) -> f64 {
         let (w, h) = self.canvas;
         let major = self.tick_size * (self.bottom - self.top) / h * w;
         -self.label_side().0 * major
     }
 
-    /// The room between the axis line and the labels.
+    /// Gap in pixels between the axis line and the tick labels.
     fn label_gap(&self, opts: &AxisOptions) -> f64 {
         let w = self.canvas.0;
         let clear = clearance(opts.tick_dir, self.tick(), self.label_side().0);
@@ -916,10 +915,10 @@ impl CategoricalAxis {
         let (ang, align) = self.label_align();
         let floor = (self.label_size * 0.42).max(0.012);
         let size = self.label_size;
-        let largest = |of: fn(&FormSize) -> f64| {
+        let largest = |measure_dim: fn(&FormSize) -> f64| {
             let labels = self.labels.iter().filter(|s| !s.is_empty());
             labels
-                .map(|s| of(&measure(s, size, self.font, align, &pad)))
+                .map(|s| measure_dim(&measure(s, size, self.font, align, &pad)))
                 .fold(0.0f64, f64::max)
         };
         let flat = ang.abs() < 15.0;
@@ -978,7 +977,7 @@ impl CategoricalAxis {
         if self.line_width > 0.0 {
             let pen = Stroke::solid(self.color, self.line_width * c.line_unit());
             c.line(self.x0, self.y, self.x1, self.y, &pen);
-            // `count` ticks a bin apart, the first one `shift` bins from the left end
+            // Draw `count` ticks spaced one bin apart, starting `shift` bins from `self.x0`.
             let mut ticks = |count: usize, shift: f64, length: f64| {
                 let (y0, y1) = tick_span(self.tick_dir, -length);
                 for k in 0..count {

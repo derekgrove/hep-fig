@@ -23,7 +23,7 @@ use crate::render::{Canvas, Color};
 use crate::styles::painter::{drawable, label, theme, Painter, BIN_LABEL, TILTED};
 use crate::styles::Preset;
 
-/// The drawing area of a 1600x700 TCanvas, and points per pixel.
+/// Drawing area and points-per-pixel scale for a 1600x700 `TCanvas`.
 const W: f64 = 1596.0;
 const H: f64 = 672.0;
 const PT: f64 = PAPER_WIDTH / W;

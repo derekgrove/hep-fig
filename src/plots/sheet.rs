@@ -1,5 +1,4 @@
-//! What the framed plots do around their marks: the page, the frame with its axes, the clipping, the header, the
-//! title, the legend, and a lower pad on the same x axis.
+//! Shared page, frame, axis, header, legend, and lower-pad scaffolding for framed plots.
 
 use crate::render::axis::{pixel as pix, Divisions, HorizontalAxis, Side, VerticalAxis};
 use crate::render::pad::{Frame, PadRect};
@@ -12,7 +11,7 @@ use super::{
     LegendObstacles, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, TitleAlign, PAPER_WIDTH,
 };
 
-/// The margins around the frame, as fractions of the page.
+/// Frame margins as fractions of the page dimensions.
 pub(crate) struct Margins {
     pub left: f64,
     pub right: f64,
@@ -20,13 +19,13 @@ pub(crate) struct Margins {
     pub top: f64,
 }
 
-/// The colour of a line, its width in line units and its style.
+/// Line stroke specification: `(color, width_in_line_units, line_style)`.
 pub(crate) type Pen = (Color, f64, LineStyle);
 
-/// How a marker looks, and whether the frame cuts it.
+/// Marker appearance and frame-clipping behavior.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Marker {
-    /// ROOT's marker code.
+    /// ROOT marker style code.
     pub style: i32,
     pub size: f64,
     pub color: Color,
@@ -34,7 +33,7 @@ pub(crate) struct Marker {
     pub clip: bool,
 }
 
-/// The empty page of a figure, `size` pixels unless `meta` asks for another width or height.
+/// Creates a blank canvas and pad rectangle of `size` pixels (overridden by `meta.width`/`meta.height`).
 pub(crate) fn page(meta: &Meta, size: (f64, f64)) -> (Canvas, PadRect) {
     let (w, h) = (meta.width.unwrap_or(size.0), meta.height.unwrap_or(size.1));
     let pt = PAPER_WIDTH / w;
@@ -43,22 +42,22 @@ pub(crate) fn page(meta: &Meta, size: (f64, f64)) -> (Canvas, PadRect) {
     (canvas, PadRect::canvas(w, h))
 }
 
-/// A figure in the making: its page, and the frame that is being filled.
+/// Stateful drawing sheet holding the canvas, active frame, legend obstacles, and deferred unclipped markers.
 pub(crate) struct Sheet<'a> {
     pub canvas: Canvas,
     pub meta: &'a Meta,
     pub rect: PadRect,
-    /// The text metrics of `rect`.
+    /// Text layout metrics for `rect`.
     pub pad: Pad,
     pub frame: Frame,
-    /// What an automatically placed legend should not cover.
+    /// Rendered data geometry that auto-placed legends should avoid covering.
     pub obstacles: LegendObstacles,
-    /// Markers that the frame does not cut, with their pixels: they are drawn once its clipping has ended.
+    /// Unclipped markers deferred until after [`Self::end_clip`] so frame borders do not slice them.
     whole_markers: Vec<(Marker, f64, f64)>,
 }
 
 impl<'a> Sheet<'a> {
-    /// A [`page`] with a white frame showing the ranges `x` and `y`, on the scales that `meta` asks for.
+    /// Creates a [`page`] and opens a white plot frame spanning `x` and `y` using `meta`'s axis scales.
     pub fn new(
         meta: &'a Meta,
         size: (f64, f64),
@@ -78,7 +77,7 @@ impl<'a> Sheet<'a> {
         Self::with_frame(canvas, rect, meta, frame)
     }
 
-    /// A sheet on an empty [`page`], for a frame that needs more care than [`Self::new`] takes.
+    /// Creates a sheet from a pre-built canvas and custom [`Frame`].
     pub fn with_frame(canvas: Canvas, rect: PadRect, meta: &'a Meta, frame: Frame) -> Self {
         let mut sheet = Self {
             canvas,
@@ -93,7 +92,7 @@ impl<'a> Sheet<'a> {
         sheet
     }
 
-    /// Go on in `frame`, painted white, with its ranges made [`showable`].
+    /// Activates `frame` (sanitizing degenerate/infinite ranges via [`showable`]) and fills it white.
     fn open_frame(&mut self, frame: Frame) {
         let (xmin, xmax) = showable(frame.xmin, frame.xmax, frame.logx);
         let (ymin, ymax) = showable(frame.ymin, frame.ymax, frame.logy);
@@ -109,7 +108,7 @@ impl<'a> Sheet<'a> {
             .rect(frame.x0, frame.top, w, h, Some(Color::WHITE), None);
     }
 
-    /// The axes with their titles; without `x_labels`, the x axis belongs to a lower pad.
+    /// Draws the frame axes, grid, and titles; set `x_labels = false` when a lower pad owns the x-axis labels.
     pub fn axes(&mut self, x_labels: bool, grid: GridConfig) {
         draw_axes_with_grid(
             &mut self.canvas,
@@ -124,7 +123,7 @@ impl<'a> Sheet<'a> {
         );
     }
 
-    /// The bottom axis alone, with dotted lines from its major ticks up to `grid_to`.
+    /// Draws the bottom x-axis alone, with optional dotted grid lines extending up to `grid_to`.
     pub fn x_axis(&mut self, divisions: &Divisions, label_offset: f64, grid_to: Option<f64>) {
         let theme = self.meta.theme;
         let (pen, grid) = (self.frame_pen(), dotted_grid(&self.canvas));
@@ -146,7 +145,7 @@ impl<'a> Sheet<'a> {
         .draw(&mut self.canvas, &self.pad, &pen, &grid);
     }
 
-    /// The title of the x axis with its baseline at `y`, for figures that draw this axis themselves.
+    /// Draws `meta.x_title` with baseline at `y` for figures managing their own x-axis.
     pub fn x_title(&mut self, y: f64) {
         let f = &self.frame;
         let (x, align) = match self.meta.theme.title_align {
@@ -157,7 +156,7 @@ impl<'a> Sheet<'a> {
             .draw(&mut self.canvas, &self.pad);
     }
 
-    /// The pen of the frame and its ticks.
+    /// Returns the themed stroke used for frame borders and ticks.
     pub fn frame_pen(&self) -> Stroke {
         frame_pen(&self.canvas, self.meta.theme)
     }
@@ -167,17 +166,17 @@ impl<'a> Sheet<'a> {
         outline_frame(&mut self.canvas, &self.frame, &pen);
     }
 
-    /// A label in the font of the theme, on whole pixels.
+    /// Creates a [`Latex`] label in the theme font snapped to integer pixels.
     pub fn text<'t>(&self, text: &'t str, x: f64, y: f64, size: f64, align: u8) -> Latex<'t> {
         Latex::new(text, pix(x), pix(y), size, self.meta.theme.font, align)
     }
 
-    /// How wide a label is, in pixels.
+    /// Measures `text` width in pixels at `size`.
     pub fn text_width(&self, text: &str, size: f64) -> f64 {
         self.text(text, 0.0, 0.0, size, 12).size(&self.pad).width
     }
 
-    /// The pixel of a point of the plot, however far outside the frame that is.
+    /// Maps data `(x, y)` to canvas pixels (clamping overflowed coordinates via [`finite`]).
     pub fn at(&self, x: f64, y: f64) -> (f64, f64) {
         (self.px(x), self.py(y))
     }
@@ -190,17 +189,17 @@ impl<'a> Sheet<'a> {
         finite(self.frame.py(self.frame.uy(y)))
     }
 
-    /// Whether the y axis has a place for `y`, inside or outside the frame.
+    /// Returns `true` if `y` is representable on the active y-axis (strictly positive for log-y).
     pub fn shows(&self, y: f64) -> bool {
         !(self.frame.logy && y <= 0.0)
     }
 
-    /// The low end of the y axis for marks that reach below it. On a log axis that is somewhat below the frame.
+    /// Lower y baseline for marks extending to or below the bottom of the frame (half `ymin` on log-y).
     pub fn floor(&self) -> f64 {
         axis_floor(self.frame.logy, self.frame.ymin)
     }
 
-    /// Pixel x of an edge; on a log axis, not further left than somewhat outside the frame.
+    /// Maps bin edge `x` to canvas pixel x, flooring below `xmin` on log-x axes.
     pub fn edge_x(&self, x: f64) -> f64 {
         self.px(if self.frame.logx {
             x.max(axis_floor(true, self.frame.xmin))
@@ -209,7 +208,7 @@ impl<'a> Sheet<'a> {
         })
     }
 
-    /// Pixel y of an edge; on a log axis, not below the floor.
+    /// Maps edge `y` to canvas pixel y, flooring at [`Self::floor`] on log-y axes.
     pub fn edge_y(&self, y: f64) -> f64 {
         if self.frame.logy {
             self.y_above_floor(y)
@@ -218,12 +217,12 @@ impl<'a> Sheet<'a> {
         }
     }
 
-    /// Pixel y of `y`, or of the floor if `y` is below it.
+    /// Maps `y` (clamped at [`Self::floor`]) to canvas pixel y.
     pub fn y_above_floor(&self, y: f64) -> f64 {
         self.py(y.max(self.floor()))
     }
 
-    /// The pixels of a curve, which goes along the floor where it is below it.
+    /// Maps `(x, y)` series coordinates to canvas pixels, clamping y at [`Self::floor`].
     pub fn pixels(&self, x: &[f64], y: &[f64]) -> Vec<(f64, f64)> {
         let points = x.iter().zip(y);
         points
@@ -231,7 +230,7 @@ impl<'a> Sheet<'a> {
             .collect()
     }
 
-    /// From here on, nothing shows outside the frame.
+    /// Begins clipping subsequent drawing calls to the active frame rectangle.
     pub fn begin_clip(&mut self) {
         let f = &self.frame;
         self.canvas
@@ -250,21 +249,21 @@ impl<'a> Sheet<'a> {
         );
     }
 
-    /// A line across the frame at height `y` of the plot.
+    /// Draws a horizontal reference line across the frame at data value `y`.
     pub fn level(&mut self, y: f64, (color, width, style): Pen) {
         let (f, y) = (self.frame, self.py(y));
         let pen = style.stroke(&self.canvas, color, width);
         self.canvas.line(f.x0, y, f.x1, y, &pen);
     }
 
-    /// A curve through canvas pixels, which the legend avoids with `weight`.
+    /// Draws a polyline in canvas pixels and registers it as a legend obstacle with `weight`.
     pub fn curve(&mut self, pixels: Vec<(f64, f64)>, (color, width, style): Pen, weight: f64) {
         let pen = style.stroke(&self.canvas, color, width);
         self.canvas.polyline(&pixels, &pen);
         self.obstacles.push_polyline(pixels, weight);
     }
 
-    /// A marker at the data point `at` on a bar from `low` to `high`.
+    /// Draws a data point at `at` with a vertical error bar spanning `[low, high]`.
     pub fn data_point(
         &mut self,
         at: (f64, f64),
@@ -280,13 +279,12 @@ impl<'a> Sheet<'a> {
         self.marker_at((x, y), on_frame(&self.frame, at), marker);
     }
 
-    /// A marker at the data point `at`. One that the frame must not cut is left out when the point is outside, and
-    /// drawn by [`Self::whole_markers`] otherwise.
+    /// Draws a marker at data point `at`, deferring unclipped markers inside the frame to [`Self::whole_markers`].
     pub fn marker(&mut self, at: (f64, f64), marker: Marker) {
         self.marker_at(self.at(at.0, at.1), on_frame(&self.frame, at), marker);
     }
 
-    /// The same for a marker at a canvas pixel that is known to be `inside` the frame or not.
+    /// Draws or defers a marker at canvas coordinates `(x, y)` given whether it lies inside the frame.
     pub fn marker_at(&mut self, (x, y): (f64, f64), inside: bool, marker: Marker) {
         if marker.clip {
             draw_marker(&mut self.canvas, marker, x, y);
@@ -295,14 +293,14 @@ impl<'a> Sheet<'a> {
         }
     }
 
-    /// Draw the markers that were waiting for the clipping to end.
+    /// Renders all unclipped markers deferred during the clipped drawing phase.
     pub fn whole_markers(&mut self) {
         for (marker, x, y) in std::mem::take(&mut self.whole_markers) {
             draw_marker(&mut self.canvas, marker, x, y);
         }
     }
 
-    /// The annotations of the spec that are clipped to the frame, or those that are not.
+    /// Draws spec annotations belonging to either the clipped (`true`) or unclipped (`false`) pass.
     pub fn annotations(&mut self, clipped: bool) {
         draw_annotations(
             &mut self.canvas,
@@ -315,26 +313,26 @@ impl<'a> Sheet<'a> {
         );
     }
 
-    /// End the clipping and draw the frame again on top of the marks.
+    /// Draws clipped annotations, closes frame clipping, and redraws frame border and ticks on top.
     pub fn end_clip(&mut self) {
         self.annotations(true);
         self.canvas.end_clip();
         redraw_frame_ticks(&mut self.canvas, &self.rect, &self.frame, self.meta.theme);
     }
 
-    /// [`Self::end_clip`], and what goes on top of the finished frame: whole markers and annotations.
+    /// Calls [`Self::end_clip`], then draws deferred unclipped markers and unclipped annotations.
     pub fn finish_frame(&mut self) {
         self.end_clip();
         self.whole_markers();
         self.annotations(false);
     }
 
-    /// The experiment's header. Returns the bottom of its lines inside the frame.
+    /// Draws the experiment header and returns the bottom pixel y of any lines placed inside the frame.
     pub fn header(&mut self) -> f64 {
         draw_meta_header(&mut self.canvas, &self.pad, &self.frame, self.meta, 0.042)
     }
 
-    /// The title, centred above the frame, and above the header if that is there too.
+    /// Draws `meta.title` centered above the frame (and above the header when the header sits outside).
     pub fn title(&mut self) {
         if self.meta.title.is_empty() {
             return;
@@ -352,8 +350,8 @@ impl<'a> Sheet<'a> {
             .draw(&mut self.canvas, &self.pad);
     }
 
-    /// Place and draw the legend, `inset` pixels from the frame and clear of a header that ends at `header_bottom`.
-    /// Returns where it went.
+    /// Places and draws the legend `inset` pixels from the frame, avoiding `header_bottom` and data obstacles.
+    /// Returns the chosen position and bounding box if drawn.
     pub fn legend(
         &mut self,
         header_bottom: f64,
@@ -365,7 +363,7 @@ impl<'a> Sheet<'a> {
         self.legend_scored(header_bottom, requested, items, text_size, inset, |_| 0.0)
     }
 
-    /// [`Self::legend`] with `extra_score` added to the score of every rectangle tried.
+    /// Like [`Self::legend`], adding `extra_score` to each candidate legend rectangle's penalty score.
     pub fn legend_scored(
         &mut self,
         header_bottom: f64,
@@ -396,7 +394,7 @@ fn draw_marker(c: &mut Canvas, m: Marker, x: f64, y: f64) {
     draw_marker_with_edge(c, m.style, x, y, m.size, m.color, m.edge);
 }
 
-/// A pixel position that overflowed is put a million pixels off the page.
+/// Replaces non-finite pixel coordinates with `±1e6` far off-canvas so SVG coordinates stay finite.
 fn finite(v: f64) -> f64 {
     if v.is_finite() {
         v
@@ -405,14 +403,15 @@ fn finite(v: f64) -> f64 {
     }
 }
 
-/// The range from `lo` to `hi`, or a similar one if it has no width or an infinite one, which no axis can show.
+/// Ensures `[lo, hi]` has a finite, non-zero axis span (clamping infinite bounds and widening
+/// zero-width ranges while preserving valid reversed ranges).
 fn showable(lo: f64, hi: f64, log: bool) -> (f64, f64) {
     let at = |v: f64| if log { v.max(1e-300).log10() } else { v };
     let width = at(hi) - at(lo);
     if lo.is_finite() && hi.is_finite() && width.is_finite() && width != 0.0 {
         return (lo, hi);
     }
-    // far enough from the largest double that the width of the range is still a number
+    // Clamp well below f64::MAX so `hi - lo` remains finite.
     let (lo, hi) = (lo.clamp(-1e307, 1e307), hi.clamp(-1e307, 1e307));
     if lo.is_nan() || hi.is_nan() {
         (0.0, 1.0)
@@ -428,7 +427,7 @@ fn showable(lo: f64, hi: f64, log: bool) -> (f64, f64) {
     }
 }
 
-/// Where marks that reach below the low end `min` of an axis stop: on a log axis somewhat below the frame.
+/// Returns the baseline value for marks clipped at the lower end of an axis (`0.5 * min` on log scales).
 pub(crate) fn axis_floor(log: bool, min: f64) -> f64 {
     if log {
         min * 0.5
@@ -437,7 +436,7 @@ pub(crate) fn axis_floor(log: bool, min: f64) -> f64 {
     }
 }
 
-/// The low end of a log axis for data between `lowest`, the smallest positive value, and `highest`.
+/// Computes an automatic lower bound for a log axis given the smallest positive and largest data values.
 pub(crate) fn log_axis_start(lowest: f64, highest: f64) -> f64 {
     if lowest.is_finite() && lowest > 0.0 {
         10f64.powf((lowest * 0.4).log10().floor())
@@ -446,24 +445,24 @@ pub(crate) fn log_axis_start(lowest: f64, highest: f64) -> f64 {
     }
 }
 
-/// Canvas pixels of a data point; `None` if a log axis cannot show it.
+/// Maps data `(x, y)` to canvas pixels, returning `None` if a log axis cannot represent the point.
 pub(crate) fn to_pixel(f: &Frame, x: f64, y: f64) -> Option<(f64, f64)> {
     let shown = (!f.logx || x > 0.0) && (!f.logy || y > 0.0);
     shown.then(|| (f.px(f.ux(x)), f.py(f.uy(y))))
 }
 
-/// Whether `v` is between `lo` and `hi`, give or take a millionth of the range.
+/// Returns `true` if `v` lies within `[lo, hi]` up to a relative tolerance of `1e-6`.
 pub(crate) fn within(v: f64, lo: f64, hi: f64) -> bool {
     let slack = (hi - lo).abs() * 1e-6 + 1e-9;
     v >= lo - slack && v <= hi + slack
 }
 
-/// Whether a data point lies in the frame or on its border.
+/// Returns `true` if data point `(x, y)` lies inside `f` or on its border.
 pub(crate) fn on_frame(f: &Frame, (x, y): (f64, f64)) -> bool {
     within(x, f.xmin, f.xmax) && within(y, f.ymin, f.ymax)
 }
 
-/// Whether the title has to go above a header row that is above the frame itself.
+/// Returns `true` when `meta.title` must sit above an external header row placed above the frame.
 pub(crate) fn title_tops_header(meta: &Meta) -> bool {
     let header_above = match meta.theme.label_loc {
         LabelLoc::AboveLeft | LabelLoc::Split => {
@@ -477,7 +476,7 @@ pub(crate) fn title_tops_header(meta: &Meta) -> bool {
     header_above && !meta.title.is_empty()
 }
 
-/// The range given for an axis in `meta`, which a log axis needs to be positive.
+/// Validates an optional user-specified axis range, rejecting non-positive lower bounds on log axes.
 pub(crate) fn given_range(
     axis: &str,
     range: Option<(f64, f64)>,
@@ -491,23 +490,23 @@ pub(crate) fn given_range(
     }
 }
 
-/// The look of a [`LowerPad`]'s axes.
+/// Axis styling for a [`LowerPad`].
 pub(crate) struct LowerAxes {
     pub y_label_size: f64,
-    /// Length of the y axis' own ticks.
+    /// Tick length for the lower pad's y-axis.
     pub y_tick_size: f64,
-    /// Whether dotted lines go up from the major x ticks, and to the right from the major y ticks.
+    /// `(x_grid, y_grid)` flags for dotted grid lines from major ticks.
     pub grid: (bool, bool),
 }
 
-/// The pad below a main frame, for ratios or pulls on the same x axis.
+/// Lower ratio or pull pad sharing the main frame's x-axis.
 pub(crate) struct LowerPad {
     x_ticks: Divisions,
     y_ticks: Divisions,
 }
 
 impl LowerPad {
-    /// Go on in a white frame below the main one of `s`, showing the range `y`.
+    /// Opens a white lower pad beneath `s`'s main frame covering y-range `y`.
     pub fn open(s: &mut Sheet, y: (f64, f64)) -> Self {
         s.open_frame(Frame {
             top: s.rect.y(1.0 - 0.69),
@@ -554,14 +553,14 @@ impl LowerPad {
         .draw(&mut s.canvas, &s.pad, &pen, &grid);
     }
 
-    /// The vertical reference lines of the main frame go on here, without their labels.
+    /// Propagates the main frame's vertical reference lines into the lower pad without labels.
     pub fn vlines(&self, s: &mut Sheet) {
         for line in &s.meta.vlines {
             draw_vline(&mut s.canvas, &s.frame, line);
         }
     }
 
-    /// End the clipping and draw the frame again on top, with ticks of these sizes on all four sides.
+    /// Ends clipping, redraws mirrored ticks and the frame border, and draws deferred unclipped markers.
     pub fn finish_frame(&self, s: &mut Sheet, x_tick_size: f64, y_tick_size: f64) {
         s.canvas.end_clip();
         let pen = s.frame_pen();
@@ -577,7 +576,7 @@ impl LowerPad {
         s.whole_markers();
     }
 
-    /// The title of the x axis with its baseline at `x_title_y`, and `title` beside the pad at `title_x`.
+    /// Draws the shared x-axis title at `x_title_y` and the lower pad's rotated y-axis title at `title_x`.
     pub fn titles(&self, s: &mut Sheet, x_title_y: f64, title: &str, title_x: f64) {
         s.x_title(x_title_y);
         let middle = 0.5 * (s.frame.top + s.frame.bottom);

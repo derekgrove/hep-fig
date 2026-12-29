@@ -100,7 +100,7 @@ pub fn build_with_signals(
     let (mut backgrounds, mut signal_layers) = (BTreeMap::new(), BTreeMap::new());
     for (i, channel) in found.iter().enumerate() {
         for p in &channel.processes {
-            // Negative yields, and yields of zero with an uncertainty, count.
+            // Keep negative yields as well as zero yields that carry an uncertainty.
             let is_absent = p.value.abs() < ABSENT && p.error.abs() < ABSENT;
             if is_absent || is_total_summary(&p.name) {
                 continue;
@@ -153,8 +153,8 @@ pub fn build_with_signals(
     }
 }
 
-/// The total background that the input gives, if it does for any channel. For the others it is the sum of their
-/// `backgrounds`, with the errors in quadrature.
+/// Returns the input `total_background` series if provided by any channel, backfilling channels
+/// that omit it from the sum and quadrature errors of their individual backgrounds.
 fn total_background(
     channels: &[&Channel],
     backgrounds: &BTreeMap<String, Series>,

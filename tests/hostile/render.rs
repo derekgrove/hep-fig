@@ -1,4 +1,4 @@
-//! The drawing engine: axes, text, colours, canvas.
+//! Drawing engine stress tests: axes, TLatex text, colors, contours, and canvas.
 
 use hep_fig::render::axis::{
     self, BracketTierSpec, CategoricalAxis, HorizontalAxis, Side, VerticalAxis,
@@ -17,7 +17,7 @@ use crate::soon;
 
 const NAN: f64 = f64::NAN;
 const INF: f64 = f64::INFINITY;
-/// Numbers a figure has no use for.
+/// Non-finite, extreme, and degenerate float values for stress testing.
 const ODD: [f64; 14] = [
     0.0,
     -0.0,
@@ -43,7 +43,7 @@ fn canvas() -> Canvas {
     Canvas::new(900.0, 700.0, 0.63)
 }
 
-/// Measure and draw a label, on a thread with the 2 MiB stack tests have.
+/// Measures and renders a TLatex label on a thread with the standard 2 MiB test stack.
 fn label(text: &str) -> String {
     let text = text.to_string();
     let what = format!("{} ({} bytes)", &text[..text.len().min(40)], text.len());
@@ -98,14 +98,14 @@ fn labels_nested_without_end() {
     ] {
         label(&format!("x{}", closed.repeat(deep)));
     }
-    // each level of a pair of unfinished fractions must not double the work of the one above
+    // Unclosed nested commands must stay linear (not exponential) in parsing time.
     assert!(label(&"#frac{".repeat(60)).contains("#frac{#frac{"));
-    // nesting that a label can have is still set
+    // Realistic nesting depth still typesets cleanly.
     let scripts = label(&format!("{}x{}", "a^{".repeat(90), "}".repeat(90)));
     assert_eq!(scripts.matches("<text").count(), 91);
 }
 
-/// Draw a label and write the figure in every format.
+/// Renders a label and verifies SVG, outlined SVG, PNG, and PDF export all succeed.
 fn saved(text: &str) -> String {
     let text = text.to_string();
     soon(&format!("{text:?}"), move || {
@@ -154,7 +154,7 @@ fn labels_that_run_from_right_to_left() {
 
 #[test]
 fn accents_after_a_sign_of_another_font_keep_their_letters() {
-    // the closed curves of the outlines, after the page's own
+    // Count closed glyph outline subpaths beyond the white background rectangle.
     let curves = |text: &str| -> usize {
         let mut c = canvas();
         Latex::new(text, 300.0, 200.0, 0.05, 42, 12).draw(&mut c, &PAD);
@@ -168,7 +168,7 @@ fn accents_after_a_sign_of_another_font_keep_their_letters() {
     assert_eq!(curves("0<q<5GeV"), one_by_one("0<q<5GeV"));
     assert_eq!(curves("0<q\u{303}<5GeV"), one_by_one("0<q~<5GeV"));
     assert_eq!(curves("1>χ\u{303}mass"), one_by_one("1>χ~mass"));
-    // a text without them keeps the sign of the other font
+    // Plain text without combining accents keeps Liberation Sans angle brackets.
     assert!(saved("p\u{304}<5\u{a0}\tGeV")
         .contains("<tspan font-family=\"Liberation Sans\">&lt;</tspan>"));
     for text in [
@@ -408,7 +408,7 @@ fn pages_without_a_sensible_size_are_errors() {
             "{width} x {height} at {scale}"
         );
     }
-    // no use, but no panic either
+    // Degenerate inputs should return safely without panicking.
     for v in ODD {
         failed(v, 10.0, 1.0, 72.0);
         failed(10.0, 10.0, v, 72.0);
@@ -430,7 +430,7 @@ fn contours_of_odd_grids() {
             for smooth in [false, true] {
                 let mut found = extract_contours(&steps, &steps, &grid, v, smooth);
                 for k in 0..4 {
-                    // one odd corner, one odd column, one odd row
+                    // Single hostile corner, column, or row.
                     let mut holed = grid.clone();
                     holed[k][3 - k] = v;
                     found.extend(extract_contours(&steps, &steps, &holed, 1.0, smooth));
@@ -486,7 +486,7 @@ fn triangulations_of_odd_points() {
             }
         });
     }
-    // points on a line, and one point many times
+    // Collinear points and duplicate points at the same coordinate.
     assert!(triangulate(&[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]]).is_empty());
     assert!(triangulate(&[[1.0, 1.0]; 9]).is_empty());
     assert_eq!(Interpolator::new(&[], &[], &[]).interpolate(0.0, 0.0), 0.0);

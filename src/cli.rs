@@ -119,7 +119,7 @@ pub fn run_collect(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String>
     }
 }
 
-/// The help of one figure, or the general one, which is also that of `stack`.
+/// Returns help text for `figure`, falling back to the top-level CLI help (which also documents `stack`).
 fn help(figure: &str) -> String {
     let text = match figure {
         "significance" => cmd::workflow::HELP_SIGNIFICANCE,

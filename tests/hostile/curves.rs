@@ -1,11 +1,11 @@
-//! The single-pad curve and point specs (`hep-fig brazil`, `nll`, `gof`, `roc`, `eff`, `forest`, `matrix`).
+//! Single-pad curve and point plot specs (`brazil`, `nll`, `gof`, `roc`, `eff`, `forest`, `matrix`).
 
 use hep_fig::plots::{brazil, eff, forest, gof, matrix, nll, roc};
 use serde_json::{json, Value};
 
 use super::soon;
 
-/// The SVG text of a spec, or its error message; coordinates that are no numbers fail the test.
+/// Renders a plot spec to SVG, asserting no non-finite coordinates appear on success.
 fn draw(kind: &str, spec: &Value) -> Result<String, String> {
     let (kind, text) = (kind.to_string(), spec.to_string());
     let svg = soon(&format!("{kind} {text}"), {
@@ -32,7 +32,7 @@ fn draw(kind: &str, spec: &Value) -> Result<String, String> {
     Ok(svg)
 }
 
-/// A small spec of every kind that uses most of its fields.
+/// Minimal valid spec for each plot kind exercising most fields.
 fn sample(kind: &str) -> Value {
     match kind {
         "brazil" => json!({
@@ -79,7 +79,7 @@ fn sample(kind: &str) -> Value {
     }
 }
 
-/// Every place in `v`, as a JSON pointer.
+/// Collects JSON pointers for every value inside `v`.
 fn places(v: &Value, here: String, out: &mut Vec<String>) {
     match v {
         Value::Object(map) => {
@@ -97,7 +97,7 @@ fn places(v: &Value, here: String, out: &mut Vec<String>) {
     out.push(here);
 }
 
-/// Draw the sample with each of its places replaced by every hostile value, and with the ranges of both axes set.
+/// Mutates every field in the sample spec with each hostile value (plus axis-range overrides) and asserts safe handling.
 fn replace_everything(kind: &str) {
     let hostile = [
         json!(null),

@@ -25,7 +25,7 @@ _COMPONENT_STYLES: tuple[str, ...] = ("solid", "dashed", "dotted", "dashdot", "l
 _ENTRY_FIELDS = ("label", "values", "color", "style")
 _ENTRY_ERROR = "{} entries must be (label, values[, color[, style]]) tuples or dicts"
 
-# Keywords that the presets pass on under the same name. Each preset has some of them.
+# Keyword names forwarded verbatim from preset functions to Figure / Panel / add_heatmap.
 _FIGURE_FIELDS = (
     "experiment",
     "status",
@@ -62,7 +62,7 @@ _HEATMAP_FIELDS = (
 
 
 def _open_figure(args: Mapping[str, Any], **panel_kwargs: Any) -> tuple[Figure, Panel]:
-    """Create the figure and its main panel. Here and below, *args* are the arguments of the calling preset."""
+    """Create a :class:`Figure` and its main panel from a preset's ``locals()`` dict *args*."""
     fig = Figure(**{name: args[name] for name in _FIGURE_FIELDS if name in args})
     axes = {name: args[name] for name in _PANEL_FIELDS if name in args}
     return fig, fig.panel(id="main", **axes, **panel_kwargs)
@@ -73,7 +73,7 @@ def _add_legend(panel: Panel, args: Mapping[str, Any]) -> None:
 
 
 def _add_yields(panel: Panel, args: Mapping[str, Any], edges: Sequence[float] | None = None) -> None:
-    """Draw the stacked backgrounds with their uncertainty, the signals and the data."""
+    """Add stacked backgrounds with optional uncertainty band, signal overlays, and data points."""
     stack = panel.add_stack(args["backgrounds"], edges=edges, colors=args["bkg_colors"])
     if args["bkg_err"] is not None:
         stack.set_uncertainty(
@@ -111,7 +111,7 @@ def _add_pads(fig: Figure, args: Mapping[str, Any], *, ratio: bool, significance
 
 
 def _add_dividers(panels: Sequence[Panel], args: Mapping[str, Any]) -> None:
-    """Draw vertical lines between groups of bins on every panel."""
+    """Add vertical divider lines between bin groups across all *panels*."""
     positions = [float(x) for x in args["dividers"] or ()]
     for panel in panels:
         for x in positions:

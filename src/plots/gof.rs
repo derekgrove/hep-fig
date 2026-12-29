@@ -100,7 +100,7 @@ impl GofSpec {
     }
 }
 
-/// The edges and counts of a histogram of `toys` over `range`, or else over all toys and the observed value.
+/// Bins `toys` into a histogram over `range` (or over all toys and the observed value if omitted).
 fn bin_toys(
     toys: &[f64],
     observed: f64,
@@ -122,13 +122,13 @@ fn bin_toys(
     ((0..=bins).map(|i| lo + i as f64 * width).collect(), counts)
 }
 
-/// Every bin of a histogram: its two edges and its count.
+/// Iterates `(left_edge, right_edge, count)` for every histogram bin.
 fn bins<'a>(edges: &'a [f64], counts: &'a [f64]) -> impl Iterator<Item = (f64, f64, f64)> + 'a {
     let edges = edges.windows(2);
     edges.zip(counts).map(|(edge, &n)| (edge[0], edge[1], n))
 }
 
-/// The fraction of a histogram above `observed`, whose own bin counts in proportion.
+/// Computes the upper-tail p-value fraction above `observed`, splitting its containing bin proportionally.
 fn tail_fraction(edges: &[f64], counts: &[f64], observed: f64) -> f64 {
     let total: f64 = counts.iter().sum();
     if total <= 0.0 {
@@ -154,7 +154,7 @@ fn chi2_pdf(x: f64, k: f64) -> f64 {
     ((half_k - 1.0) * x.ln() - 0.5 * x - half_k * 2.0f64.ln() - ln_gamma(half_k)).exp()
 }
 
-/// The bins, filled with `fill` and from the observed value on with `tail_fill` as well, under their `outline`.
+/// Draws histogram bars filled with `fill`, highlighting the upper tail above `observed` with `tail_fill`.
 fn draw_toys(
     fig: &mut Sheet,
     spec: &GofSpec,
@@ -182,7 +182,7 @@ fn draw_toys(
     fig.curve(pixels, outline, 1.0);
 }
 
-/// The χ² density with `ndof` degrees of freedom, scaled to the area of the toys.
+/// Samples the χ² density for `ndof` degrees of freedom scaled to the toy histogram's total area.
 fn draw_chi2(fig: &mut Sheet, spec: &GofSpec, ndof: f64, line: Pen) {
     let f = fig.frame;
     let area: f64 = bins(&spec.edges, &spec.counts)
@@ -198,7 +198,7 @@ fn draw_chi2(fig: &mut Sheet, spec: &GofSpec, ndof: f64, line: Pen) {
     fig.curve(pixels, line, 1.0);
 }
 
-/// An arrow from the point (`x`, `y`) of the plot down onto the axis.
+/// Draws a vertical indicator arrow pointing down from `(x, y)` onto the x-axis.
 fn draw_arrow(fig: &mut Sheet, x: f64, y: f64, color: Color) {
     let (x, top) = fig.at(x, y);
     let tip = fig.frame.bottom - 3.0;

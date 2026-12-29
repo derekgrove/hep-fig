@@ -97,14 +97,14 @@ fn bins_of(hists: &[Histogram1D], data: Option<&Graph>) -> Result<Vec<Channel>, 
             data,
         }
     };
-    // a directory with nothing in it is still a channel, as it always was
+    // Preserve an empty channel directory as a single empty bin.
     Ok((0..n.max(1)).map(bin).collect())
 }
 
-/// How many of a channel directory's bins are the channel's: all up to the last that is not empty, at least one.
-/// Empty is no yield and no error as large as [`ABSENT`] and no data: Combine's filling up to its widest channel.
+/// Counts populated bins in a channel directory (at least 1), trimming trailing Combine padding
+/// where all process yields/errors are `< ABSENT` and data is zero or absent.
 fn filled(bins: &[Channel]) -> usize {
-    // not `x < ABSENT`: a yield that is not a number is not nothing
+    // Use `x.abs() < ABSENT` rather than `x < ABSENT` so NaN yields are not treated as empty.
     let nothing = |x: f64| x.abs() < ABSENT;
     let empty = |ch: &Channel| {
         ch.processes
@@ -131,7 +131,7 @@ fn named(
 /// One fit's channel directories in file order, each with its bins.
 type Directories = Vec<(String, Vec<Channel>)>;
 
-/// The bins of the channel whose directory in `fit` (`shapes_*`) is `directory`.
+/// Reads all bin yields and optional data graph from one channel directory inside `fit` (`shapes_*`).
 fn read_channel(
     file: &RootFile<LocalFile>,
     fit: &str,
@@ -146,12 +146,12 @@ fn read_channel(
         let in_object = |e: hep_root::Error| format!("{fit}/{channel}/{}: {e}", key.name);
         if is_histogram1d(&key.class_name) {
             let mut hist = file.histogram(key).map_err(in_object)?;
-            // the key's name is the process
+            // Use the ROOT key name as the process name.
             hist.name = key.name.clone();
             hists.push(hist);
         } else if key.class_name == "TGraphAsymmErrors" {
             let graph = file.graph(key).map_err(in_object)?;
-            // a graph without points says nothing of the data, and takes nothing from one that does
+            // Ignore empty data graphs so they do not overwrite a populated one.
             if !graph.y.is_empty() {
                 data = Some(graph);
             }
@@ -206,7 +206,7 @@ fn read(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
     }
     let is_empty = |(_, directories): &(&str, Directories)| directories.is_empty();
     if !fits.is_empty() && fit_directories.iter().all(is_empty) {
-        // a card without shapes lines: Combine makes each fit's directory and puts nothing in it
+        // Cards without `shapes` lines cause Combine to create empty `shapes_*` directories.
         let shapes: Vec<String> = fits.iter().map(|fit| format!("shapes_{fit}")).collect();
         return Err(format!(
             "no channel in {}: Combine leaves these empty for a card without shapes lines, and fills them once the card says `shapes * * FAKE`",

@@ -172,7 +172,7 @@ impl StackLabels {
     }
 }
 
-/// The colours of a `--palette`.
+/// Resolves the 255-color palette table for a `--palette` CLI option.
 fn palette_named(name: &str) -> Result<Vec<Color>, String> {
     let Some((palette, reversed)) = NamedPalette::parse_strict(name) else {
         return Err(format!(

@@ -1,6 +1,6 @@
-//! Runs for `hep-fig yields-report`: `yields.json`, `hists.json` and `limits.json`.
+//! Stress tests for `hep-fig yields-report` (`yields.json`, `hists.json`, `limits.json`).
 //!
-//! What the files may not say is tested in `contract.rs`. The runs here follow every rule, but nobody meant them.
+//! Schema rejections are covered in `contract.rs`; these cases are schema-valid but extreme.
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::soon;
 
-/// A small run that is in order.
+/// Minimal valid yields-report run fixture.
 fn yields() -> Value {
     json!({
         "schema": "hep-fig/bin-yields", "version": "1.0", "label": "Run", "experiment": "CMS",
@@ -44,7 +44,7 @@ fn limits(points: Value) -> Value {
     json!({"schema": "hep-fig/limits", "version": "1.0", "points": {"T": points}})
 }
 
-/// `yields()` with other values at some places; a new key is added to its object.
+/// Returns [`yields`] with JSON pointer overrides applied (inserting new keys when needed).
 fn with(changes: &[(&str, Value)]) -> Value {
     let mut file = yields();
     for (place, value) in changes {
@@ -57,7 +57,7 @@ fn with(changes: &[(&str, Value)]) -> Value {
     file
 }
 
-/// Write the files and run `hep-fig yields-report`, once for the page and with `figure` for the figure.
+/// Writes fixture files to a temp directory and runs `hep-fig yields-report` for HTML (and optional static figure).
 fn report(
     name: &str,
     files: [Option<Value>; 3],
@@ -97,7 +97,7 @@ fn path(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// Both results exist, the numbers of the figure are numbers, and no text ends a script of the page.
+/// Asserts valid HTML/SVG outputs with finite coordinates and properly escaped embedded `<script>` data.
 fn check(name: &str, files: [Option<Value>; 3], page: &str, figure: &str) {
     let [page, figure] =
         report(name, files, page, figure).map(|r| r.unwrap_or_else(|e| panic!("{name}: {e}")));

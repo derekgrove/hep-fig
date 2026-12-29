@@ -116,7 +116,7 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
         has_negative |= cells.iter().any(|&cell| cell < 0.0);
     }
 
-    // The table reads from the top down, the scene's categorical y axis from the bottom up.
+    // Table rows read top-to-bottom, whereas the scene's categorical y-axis orders categories bottom-to-top.
     let mut heatmap = object(json!({
         "kind": "heatmap",
         "zorder": 1.0,
@@ -169,7 +169,7 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
     } else {
         0.0
     };
-    // Labels shrink with the number of rows or columns beyond `full`.
+    // Shrink axis labels proportionally once row/column count exceeds `full`.
     let label_size = |key: &str, count: usize, full: usize| {
         let auto = 0.032 * (full as f64 / count.max(full) as f64).sqrt();
         spec.f64_at(key).unwrap_or(auto.clamp(0.015, 0.032))
@@ -205,7 +205,7 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
     single_figure(fields, vec![table])
 }
 
-/// The list of texts at `key`, which must not be empty.
+/// Reads a required non-empty string array at `key`.
 fn labels(spec: &Object, key: &str) -> Result<Vec<String>, String> {
     let labels = spec
         .array_at(key)
@@ -218,8 +218,8 @@ fn labels(spec: &Object, key: &str) -> Result<Vec<String>, String> {
     })
 }
 
-/// Thick lines between groups of columns and of rows, for example before a `Sum` column or a `Total Bkg` row.
-/// Columns count from the left and rows from the top.
+/// Builds thick divider lines between column/row blocks (e.g. before a `Sum` column or `Total Bkg` row);
+/// columns are indexed from the left and rows from the top.
 fn push_dividers(layers: &mut Vec<Value>, spec: &Object, ny: f64) -> Result<(), String> {
     for (key, kind, axis) in [("dividers_x", "vline", "x"), ("dividers_y", "hline", "y")] {
         for (i, item) in list(spec, key).iter().enumerate() {

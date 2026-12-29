@@ -25,7 +25,7 @@ _REPEATED = {"group", "hist", "set", "signal", "sum_row"}
 
 
 def _option_args(name: str, value: Any) -> list[str]:
-    """Command line arguments for one keyword argument."""
+    """Convert one keyword argument into CLI flag tokens."""
     flag = "--" + name.replace("_", "-")
     if name in _SWITCHES:
         return [flag] if value else []
@@ -40,10 +40,7 @@ def _option_args(name: str, value: Any) -> list[str]:
 
 
 def _run_workflow(command: str, arguments: Mapping[str, Any]) -> Any:
-    """Run ``hep-fig <command>`` and return the written paths, or with ``return_figure`` the figure itself.
-
-    *arguments* are the ``locals()`` of a function below: each of its keywords is the option of the same name.
-    """
+    """Invoke ``hep-fig <command>`` from a wrapper's ``locals()`` dict, returning paths or an in-memory figure."""
     options = dict(arguments)
     args = [os.fspath(options.pop("input"))]
     return_figure = options.pop("return_figure")
@@ -55,9 +52,9 @@ def _run_workflow(command: str, arguments: Mapping[str, Any]) -> Any:
 
 
 def _spec_json(spec: Any, expected: str, overrides: Mapping[str, Any]) -> str:
-    """JSON text of *spec*, a dict or the path of a JSON file, updated with the keyword arguments *overrides*.
+    """Serialize *spec* (a dict or JSON file path) merged with *overrides* into strict JSON text.
 
-    *expected* names the accepted types in the error message.
+    *expected* describes accepted input types in ``TypeError`` messages.
     """
     if spec is None:
         data = {}
@@ -70,7 +67,7 @@ def _spec_json(spec: Any, expected: str, overrides: Mapping[str, Any]) -> str:
     else:
         raise TypeError(f"spec must be {expected} (got {type(spec).__name__})")
     if overrides.keys() & {"experiment", "status"} and not overrides.keys() & {"cms_label", "exp_label"}:
-        # The label of the spec belongs to the experiment and status that are being replaced.
+        # Drop spec-level stamp labels when overrides replace experiment or status without replacing the label.
         data = {key: value for key, value in data.items() if key not in ("cms_label", "exp_label")}
     return json.dumps(_normalize({**data, **overrides}), allow_nan=False)
 

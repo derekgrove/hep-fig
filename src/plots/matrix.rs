@@ -140,7 +140,7 @@ impl MatrixSpec {
         files::read(path, Self::from_json)
     }
 
-    /// The range of the colour scale: as given, or what holds all the values.
+    /// Resolves `(z_min, z_max)` from explicit overrides or data values.
     fn z_range(&self) -> (f64, f64) {
         if let Some(levels) = &self.z_levels {
             return (levels[0], levels[levels.len() - 1]);
@@ -153,10 +153,10 @@ impl MatrixSpec {
         if self.log_z {
             let (lo, hi) = range.unwrap_or((1.0, 100.0));
             let (floor, hi) = (lo.max(1e-6), hi.max(lo * 10.0));
-            // values that all lie below the floor share its lowest colour
+            // Values strictly below the log floor map to the bottom of the color scale.
             (floor, if hi > floor { hi } else { floor * 10.0 })
         } else if self.custom_palette.is_empty() && self.palette.is_diverging() {
-            // white is zero; correlations always show the whole of -1 to 1
+            // Diverging palettes center white at 0; correlation matrices span [-1, 1].
             match range.map_or(1.0, |(lo, hi)| lo.abs().max(hi.abs())) {
                 largest if largest <= 1.001 => (-1.0, 1.0),
                 largest => (-largest, largest),
@@ -171,7 +171,7 @@ impl MatrixSpec {
     }
 }
 
-/// The `ny` rows of `nx` numbers under "values".
+/// Parses the `ny × nx` numeric matrix from `"values"`.
 fn cell_values(v: &Value, nx: usize, ny: usize) -> Result<Vec<Vec<f64>>, String> {
     let rows = v.array_at("values").ok_or("missing 2D array \"values\"")?;
     if rows.len() != ny {
@@ -201,7 +201,7 @@ fn cell_values(v: &Value, nx: usize, ny: usize) -> Result<Vec<Vec<f64>>, String>
     Ok(out)
 }
 
-/// Where the cells go, and how the labels around them fit in.
+/// Computed frame margins and label typography for the matrix plot.
 struct Layout {
     frame: Frame,
     cell_w: f64,
@@ -212,15 +212,14 @@ struct Layout {
 }
 
 impl Layout {
-    /// Make the labels small and the left and bottom margins wide enough that no label meets its neighbour or the
-    /// edge of the page.
+    /// Sizes margins and tick label fonts so row/column labels never collide or clip the page edges.
     fn new(spec: &MatrixSpec, rect: &PadRect) -> Layout {
         let (nx, ny) = (spec.x_labels.len(), spec.y_labels.len());
         let (w, h, pad) = (rect.w, rect.h, rect.text());
         let (right, top) = (0.19, 0.08);
-        // the largest text in rows `step` pixels apart, `share` of which it may take
+        // Maximum font size fitting within `share` of a `step`-pixel row height.
         let row_size = |step: f64, share: f64| (share * step) / (pad.height * 1.05).max(1.0);
-        // the widest and the highest of the labels
+        // Maximum width and height across a set of labels.
         let extent = |labels: &[String], size: f64| {
             labels.iter().fold((0.0f64, 0.0f64), |(w, h), label| {
                 let font = spec.meta.theme.font;
@@ -229,7 +228,7 @@ impl Layout {
             })
         };
 
-        // the column labels, for a left margin that is not known yet
+        // Measure column labels iteratively while the left margin is still being solved.
         let cell_w = w * (1.0 - 0.20 - right) / nx as f64;
         let mut x_size = spec
             .x_label_size
@@ -246,7 +245,7 @@ impl Layout {
             }
         });
         let (sin, cos) = x_angle.abs().to_radians().sin_cos();
-        // `size`, or less if labels `widest` pixels wide do not fit into columns of `cell_w`
+        // Shrink `size` if labels of width `widest` exceed column width `cell_w`.
         let fitted = |size: f64, widest: f64, cell_w: f64, least: f64| {
             if x_angle.abs() >= 10.0 {
                 size.min(row_size(cell_w * sin, 0.80)).max(least)
@@ -301,7 +300,7 @@ impl Layout {
         }
     }
 
-    /// The alignment that puts the end of a turned column label below its column.
+    /// Returns the ROOT alignment code anchoring a rotated column label beneath its column center.
     fn x_align(&self) -> u8 {
         match self.x_angle {
             a if a <= -75.0 => 12,
@@ -313,7 +312,7 @@ impl Layout {
     }
 }
 
-/// The number printed in a cell; zero has no sign.
+/// Formats a numeric cell annotation, normalizing `-0` to `0`.
 fn cell_text(value: f64, precision: usize) -> String {
     let text = format!("{value:.precision$}");
     match text.as_str() {
@@ -322,7 +321,7 @@ fn cell_text(value: f64, precision: usize) -> String {
     }
 }
 
-/// The colour of every cell, and its value if wanted, as large as it fits.
+/// Paints matrix cells and optional auto-sized contrast-aware numeric annotations.
 fn draw_cells(fig: &mut Sheet, spec: &MatrixSpec, layout: &Layout, scale: &ColorScale) {
     let (cell_w, cell_h) = (layout.cell_w, layout.cell_h);
     let largest = (0.34 * cell_h / fig.pad.height).min(0.036);

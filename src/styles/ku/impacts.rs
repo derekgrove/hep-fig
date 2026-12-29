@@ -379,7 +379,7 @@ pub(super) fn draw(impacts: &Impacts, o: &ImpactsOptions) -> Result<Vec<Figure>,
 fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
     let n = entries.len();
     let (ymin, ymax) = y_range(entries);
-    // the canvas is 4 x 28 pixels smaller than the window
+    // TCanvas interior is 4 x 28 px smaller than its window dimensions.
     let (ww, wh) = canvas_request(n);
     let (cw, ch) = (ww - 4.0, wh - 28.0);
     let pt = PAPER_WIDTH / cw;
@@ -450,7 +450,7 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
         end_error_size: 2.0,
     };
     graph::asymm_errors(&mut p.canvas, &f, &points, &look);
-    // reference lines (TLine, style 7: 5 pt dashes), where the pad shows them
+    // Vertical reference lines (ROOT line style 7: 5 pt dashes) inside the visible pad range.
     let dashes = Stroke::dashed(Color::BLACK, p.canvas.line_unit(), vec![5.0 / pt; 2]);
     for (y, wanted) in [(0.0, pulls > 0), (1.0, pulls < n)] {
         let row = f.py(y);
@@ -467,7 +467,7 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
     };
     label(&stamp, pad.x(0.07), pad.y(0.96), f32v(0.036), font, 11).draw(&mut p.canvas, &p.text);
 
-    // the raw names in a column at the left edge, when some label is shorter than its name
+    // Show raw parameter names in a left margin column whenever labels were shortened.
     let length = |s: &str| s.chars().count();
     let mut shown = entries.iter().zip(&labels);
     if shown.any(|(e, l)| length(l) < length(&e.name)) {
@@ -520,7 +520,7 @@ fn group_entries(
 }
 
 /// The y range of a group figure (`custom_impacts.md` section 6): the points with their errors, widened by 12% of
-/// the span each side, or by 0.2 |top| + 0.5 when the span is nil. Ends no axis can show do not count.
+/// the span on each side, or `0.2 * |top| + 0.5` when the span is zero. Non-drawable endpoints are ignored.
 fn y_range(entries: &[Plotted]) -> (f64, f64) {
     let ends = entries.iter().flat_map(|e| [e.y - e.below, e.y + e.above]);
     let (lo, hi) = span(ends.filter(|&v| drawable(v))).unwrap_or_default();

@@ -56,7 +56,7 @@ pub struct NllSpec {
     pub legend_pos: LegendPos,
 }
 
-/// The line styles of curves that name none, in turn.
+/// Default line styles cycled for curves that omit an explicit style.
 const STYLES: [LineStyle; 4] = [
     LineStyle::Solid,
     LineStyle::Dashed,
@@ -82,7 +82,7 @@ impl NllSpec {
                     "curve \"{label}\": x and y must have equal length >= 2"
                 ));
             }
-            // black, then the colours of the theme
+            // Start with black for the first curve, then cycle the theme palette.
             let color = if i == 0 && item.get("color").is_none() {
                 Color::BLACK
             } else {

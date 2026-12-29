@@ -100,18 +100,18 @@ pub struct ErrorLook {
     pub error_x: f64,
 }
 
-/// How the error bars of a histogram or a graph are drawn.
+/// Styling for histogram and graph error bars.
 pub(super) struct ErrorBars {
-    /// The gap (x and y) left around the marker.
+    /// `(dx, dy)` clearance gap left around the central marker.
     pub gap: (f64, f64),
-    /// Length of the end lines, 0 for none.
+    /// Half-length of end caps in pixels (`0.0` disables caps).
     pub end: f64,
     pub pen: Stroke,
 }
 
 impl ErrorBars {
-    /// The bars of the point at (x, y), left and right to `across`, up and down to `along`: each a pixel position
-    /// with the frame's edge on that side, or none. A bar that ends inside the frame gets an end line.
+    /// Draws horizontal (`across`) and vertical (`along`) error bars around `(x, y)`.
+    /// Each entry is `(target_px, frame_edge_px)`; caps are drawn only when a bar terminates inside the frame.
     pub fn draw(
         &self,
         c: &mut Canvas,

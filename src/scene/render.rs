@@ -37,8 +37,8 @@ pub fn draw(spec: &FigureSpec) -> Result<Canvas, String> {
     let (w, h) = (layout.width, layout.height);
     c.rect(0.0, 0.0, w, h, Some(Color::WHITE), None);
 
-    // The legend of a panel shows its own entries, or those of its layers. The sidebar takes the latter, and shows
-    // them instead of the panel unless this asks for a legend itself.
+    // A panel legend displays explicit entries or auto-collected layer entries. When a sidebar
+    // claims the panel's legend, skip drawing an inline legend unless explicitly requested.
     let of_layers: Vec<_> = spec.panels.iter().map(legend::layer_entries).collect();
     let entries: Vec<&[UnifiedLegendEntry]> = (spec.panels.iter().zip(&of_layers))
         .map(|(panel, of_layers)| {
@@ -55,7 +55,7 @@ pub fn draw(spec: &FigureSpec) -> Result<Canvas, String> {
         .collect();
     let frames = ranges::panel_frames(spec, &layout, &entries, &in_sidebar);
 
-    // Insets lie on top of the other panels.
+    // Draw inset panels last so they sit above base panels.
     let mut order: Vec<usize> = (0..spec.panels.len()).collect();
     order.sort_by_key(|&idx| spec.panels[idx].inset.is_some());
     for idx in order {
@@ -74,7 +74,7 @@ pub fn draw(spec: &FigureSpec) -> Result<Canvas, String> {
     Ok(c)
 }
 
-/// Draw the title, the header line and the footnote of the figure.
+/// Draws figure-level suptitle, external header line, and footnote.
 fn draw_figure_texts(c: &mut Canvas, spec: &FigureSpec, layout: &SolvedLayout, letters: Lettering) {
     let pad = &letters.pad;
     if let (Some(title), Some((x, y))) = (&spec.suptitle, layout.suptitle_pos) {
@@ -97,7 +97,7 @@ fn draw_figure_texts(c: &mut Canvas, spec: &FigureSpec, layout: &SolvedLayout, l
     }
 }
 
-/// Left, top, right and bottom edge in pixels.
+/// Axis-aligned rectangle `(x0, y0, x1, y1)` in canvas pixels.
 type Rect = (f64, f64, f64, f64);
 
 type Points = Vec<(f64, f64)>;
@@ -112,17 +112,17 @@ fn map_y(y: f64, f: &Frame) -> f64 {
     f.py(f.uy(clamped))
 }
 
-/// Whether a point has a place on the axes.
+/// Returns `true` if `(x, y)` is finite and strictly positive on any logarithmic axis.
 fn drawable((x, y): (f64, f64), f: &Frame) -> bool {
     x.is_finite() && y.is_finite() && (!f.logx || x > 0.0) && (!f.logy || y > 0.0)
 }
 
-/// Whether a line of this style and width shows.
+/// Returns `true` if a stroke has a visible style and positive width.
 fn visible(style: LineStyle, width: f64) -> bool {
     !style.is_none() && width > 0.0
 }
 
-/// The lower and the upper error of data point `i` with value `v`: given, or from its count.
+/// Computes `(err_lo, err_hi)` for data point `i` with value `v` from explicit arrays or `mode`.
 fn data_error(
     mode: DataErrorMode,
     v: f64,
@@ -153,7 +153,7 @@ fn default_hatch_color(fill: Color) -> Color {
     }
 }
 
-/// The opacity of the hatch over a stack. A hatch without a ground must not be too faint to see.
+/// Resolves uncertainty hatch opacity over a stack, ensuring unbacked hatches remain legible.
 fn stack_hatch_alpha(band: &StackUncertaintySpec) -> f64 {
     if band.fill.is_none() && band.alpha > 0.0 {
         band.alpha.max(0.70)
@@ -162,7 +162,7 @@ fn stack_hatch_alpha(band: &StackUncertaintySpec) -> f64 {
     }
 }
 
-/// A line pattern over a fill.
+/// Hatch stroke overlay drawn on top of a filled region.
 #[derive(Clone, Copy)]
 struct Hatch<'p> {
     pattern: &'p str,
@@ -188,7 +188,7 @@ impl<'p> Hatch<'p> {
     }
 }
 
-/// Style, size and colour of a marker, and the colour of its edge.
+/// Marker style code, size, fill color, and optional outline color.
 #[derive(Clone, Copy)]
 struct Marker(i32, f64, Color, Option<Color>);
 
@@ -199,7 +199,7 @@ impl Marker {
     }
 }
 
-/// Paints one panel.
+/// Per-panel rendering context.
 struct Painter<'a> {
     c: &'a mut Canvas,
     spec: &'a FigureSpec,
@@ -207,20 +207,20 @@ struct Painter<'a> {
     pl: &'a PanelLayout,
     text: Lettering,
     frames: Frames,
-    /// Size of the frame, at least one pixel.
+    /// Clamped frame `(width, height)` in pixels (at least 1 px).
     w: f64,
     h: f64,
-    /// The cells of the panel's heatmap, and the colours of its z axis.
+    /// Shared heatmap grid and z-axis color mapping for this panel.
     cells: Option<&'a RegularGrid>,
     scale: Option<&'a ColorScale>,
     xdiv: &'a Divisions,
     ydiv: &'a Divisions,
     has_grid_on_heatmap: bool,
-    /// Where a legend would hide something.
+    /// Drawn geometry avoided by auto-placed legends.
     obstacles: LegendObstacles,
-    /// Markers to draw after the clip of the frame has ended.
+    /// Unclipped markers deferred until frame clipping ends.
     unclipped_markers: Vec<(Marker, (f64, f64))>,
-    /// Points beyond the y range: x in pixels, whether above, and colour.
+    /// Out-of-range data points `(x_px, is_above, color)` marked with edge arrows.
     offscale: Vec<(f64, bool, Color)>,
 }
 
@@ -268,7 +268,7 @@ fn paint_panel(
     .paint(entries)
 }
 
-/// How finely an x axis is divided.
+/// ROOT tick-division specifier for the x-axis.
 fn x_ndiv(pl: &PanelLayout, width: f64) -> i32 {
     if pl.is_inset || width < 260.0 {
         505
@@ -281,7 +281,7 @@ impl Painter<'_> {
     fn paint(&mut self, entries: &[UnifiedLegendEntry]) -> Result<(), String> {
         let f = self.frames.y1;
         if self.pl.is_inset {
-            // A card hides what lies below.
+            // Draw an opaque card behind inset panels to mask underlying content.
             let r = self.pl.pad_rect;
             let pen = self.pen(Color(0.68, 0.68, 0.72), 0.9);
             (self.c).rect(r.x, r.y, r.w, r.h, Some(Color::WHITE), Some(&pen));
@@ -311,7 +311,7 @@ impl Painter<'_> {
             self.layer(kind)?;
         }
 
-        // The axes go on top of the data.
+        // Redraw axes and frame on top of clipped data layers.
         self.axes();
         self.colorbar();
         if let (Some(title), Some(y)) = (&self.panel.title, self.pl.title_y) {
@@ -324,7 +324,7 @@ impl Painter<'_> {
         Ok(())
     }
 
-    /// Draw the experiment stamp with its lines, if the panel has one. Returns where the space below it begins.
+    /// Draws the panel's experiment header if configured, returning the pixel y below its lines.
     fn header(&mut self) -> f64 {
         let f = self.frames.y1;
         if !self.pl.show_header {
@@ -334,7 +334,7 @@ impl Painter<'_> {
         theme.label_loc = panel_label_loc(self.spec, self.panel);
         let (stamp, lumi, extra_lines) = header_texts(self.spec, self.panel);
         let Lettering { font, pad } = self.text;
-        // Above the frame it also clears a second x axis.
+        // Clear any secondary top x-axis when placing headers above the frame.
         let lift = if theme.label_loc.is_inside() {
             0.0
         } else {
@@ -354,7 +354,7 @@ impl Painter<'_> {
         }
     }
 
-    /// Point at the data beyond the y range, from just inside the frame.
+    /// Draws edge indicator triangles pointing toward out-of-range y data points.
     fn offscale_arrows(&mut self) {
         let f = self.frames.y1;
         for (x, is_above, color) in std::mem::take(&mut self.offscale) {
@@ -369,7 +369,7 @@ impl Painter<'_> {
         }
     }
 
-    /// The size of something in an inset, or in a panel of its own.
+    /// Selects `inset` size for inset panels and `main` size for base panels.
     fn by_kind(&self, inset: f64, main: f64) -> f64 {
         if self.pl.is_inset {
             inset
@@ -378,7 +378,7 @@ impl Painter<'_> {
         }
     }
 
-    /// Height of a text of size one.
+    /// Reference height in pixels (`pad.height`) scaling relative text sizes.
     fn em(&self) -> f64 {
         self.text.pad.height
     }

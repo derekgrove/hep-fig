@@ -1,4 +1,4 @@
-//! Parsing scene specs and compiling the archetypes (`dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`).
+//! Scene parser and semantic archetype stress tests (`dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`).
 
 use hep_fig::scene::archetypes::{self, ARCHETYPE_NAMES};
 use hep_fig::scene::{draw, FigureSpec};
@@ -13,21 +13,21 @@ fn compile(kind: &str, spec: &Value) -> Result<FigureSpec, String> {
     }
 }
 
-/// Compile and draw `spec`, which must work.
+/// Compiles and renders `spec`, asserting success.
 fn drawn(kind: &'static str, spec: Value) -> String {
     let what = format!("{kind} {spec}");
     let drawing = soon(&what, move || Ok(draw(&compile(kind, &spec)?)?.svg()));
     drawing.unwrap_or_else(|e: String| panic!("{what}: {e}"))
 }
 
-/// The error message for `spec`.
+/// Compiles `spec` and asserts it returns an error message.
 fn refused(kind: &'static str, spec: Value) -> String {
     let what = format!("{kind} {spec}");
     let result = soon(&what, move || compile(kind, &spec).map(|_| ()));
     result.expect_err(&what)
 }
 
-/// A spec of every kind that uses most of its fields.
+/// Comprehensive sample spec for each archetype exercising most supported fields.
 fn full_specs() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -157,7 +157,7 @@ fn full_specs() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// Values that some field will not expect.
+/// Hostile JSON values substituted across fields to probe validation.
 fn odd_values() -> Vec<Value> {
     let mut deep = json!([]);
     for _ in 0..40 {
@@ -189,7 +189,7 @@ fn odd_values() -> Vec<Value> {
     ]
 }
 
-/// The JSON pointers of all values inside `v`.
+/// Collects JSON pointers for every value inside `v`.
 fn pointers(v: &Value, at: &str, out: &mut Vec<String>) {
     let mut visit = |key: &str, child: &Value| {
         let pointer = format!("{at}/{key}");
@@ -336,7 +336,7 @@ fn a_pad_whose_model_has_other_bins_than_the_errors_gets_a_message() {
             "bottom_pads[0].model_errors_lo length (2) != 3"
         );
         drawn("dist1d", spec(kind, json!({"model_errors": [1, 1, 1]})));
-        // Nothing is computed from the errors here.
+        // Explicit pad values or mismatched data lengths bypass error propagation.
         drawn("dist1d", spec(kind, json!({"values": [1, 2, 3]})));
         drawn("dist1d", spec(kind, json!({"data": [1, 2]})));
     }
@@ -366,7 +366,7 @@ fn spans_up_to_the_greatest_integer_are_read() {
     assert!(soon("bracket spans", move || compile("figure", &figure)).is_ok());
 }
 
-/// Every point is looked up in a curve with other points: as fast for long curves as for short ones.
+/// Verifies ratio-pad curve interpolation scales near-linearly on 60,000-point sorted curves.
 #[test]
 fn ratios_of_long_curves_are_quick() {
     let curve = |n: usize| {

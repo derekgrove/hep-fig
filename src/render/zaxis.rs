@@ -87,7 +87,7 @@ pub fn scale(hmin: f64, hmax: f64, log: bool) -> Option<(f64, f64)> {
     usable.then_some((lo, hi))
 }
 
-/// `n` boxes of equal height between `x1` and `x2`, from `bottom` up to `top`, or from the top down.
+/// Draws `n` equal-height colored boxes between `x1` and `x2`, stacked bottom-to-top (or top-to-bottom if `reversed`).
 fn stack_boxes(
     c: &mut Canvas,
     (x1, x2): (f64, f64),

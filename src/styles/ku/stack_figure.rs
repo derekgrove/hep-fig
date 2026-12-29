@@ -27,7 +27,7 @@ const RATIO_MAX_AUTO: f64 = 5.0;
 const SIGNAL_COLORS: [&str; 6] = [
     "#0052CC", "#832DB6", "#008080", "#D55E00", "#C2185B", "#2E7D32",
 ];
-/// The dash patterns of the signal curves, in ROOT line units.
+/// Dash patterns for signal curves in ROOT line units.
 const SIGNAL_DASHES: [&[f64]; 4] = [
     &[6.0, 4.0],
     &[7.0, 3.0, 1.8, 3.0],
@@ -55,7 +55,7 @@ const KEY_LEFT: f64 = 0.89;
 const KEY_RIGHT: f64 = 1.0;
 const KEY_TOP: f64 = 0.925;
 const KEY_SYMBOL: f64 = 0.0275;
-/// The legend is set in Times.
+/// Legend text uses Times (ROOT font 132).
 const KEY_FONT: u16 = 132;
 
 /// The backgrounds made ready for stacking.
@@ -91,7 +91,7 @@ fn stack_up(
 
     let n = data.values.len();
     let finite = |v: &f64| v.is_finite();
-    // a bin of the input's total where that is a number, else of all backgrounds
+    // Prefer explicit `total_background` where finite; otherwise sum individual backgrounds.
     let given = |total: Option<&Vec<f64>>, b: usize| total?.get(b).copied().filter(finite);
     let total_of = |b: usize| -> f64 {
         let values = backgrounds.iter().map(|s| s.values[b]);
@@ -111,7 +111,7 @@ fn stack_up(
         })
         .collect();
 
-    // zero and negative layers never inflate the bars: a log axis clamps at draw time, in `LogScale::row`
+    // Ignore zero/negative bins when computing upper y-bounds; log clamping happens in `LogScale::row`.
     let mut running = vec![0.0; n];
     let mut tops = Vec::with_capacity(order.len());
     for &k in order.iter().rev() {
@@ -171,7 +171,7 @@ impl LogScale {
         }
     }
 
-    /// Whether the scale has a range at all: with nothing positive anywhere its top is 0.
+    /// Returns `true` when the scale has a positive upper bound (non-empty positive data).
     fn usable(&self) -> bool {
         self.high > self.low && self.low > 0.0
     }
@@ -200,7 +200,7 @@ impl LogScale {
         let decades = self.low.log10().floor() as i32 - 1..=self.high.log10().ceil() as i32;
         decades
             .map(|decade| 10f64.powi(decade))
-            // an infinite top (1.8 x a value near f64::MAX) would never run out of decades
+            // Guard against overflowed bounds (e.g. 1.8 * f64::MAX) causing an infinite decade loop.
             .take_while(|unit| unit.is_finite())
             .flat_map(|unit| (1..=9).map(move |m| (m as f64 * unit, m == 1)))
             .filter(|(v, _)| (from..=to).contains(v))
@@ -241,7 +241,7 @@ fn quotients(
             (e * e * (m * m) + s * s * d * d).sqrt() / (m * m)
         };
         let (r, err_lo, err_hi) = (d / m, error(data_err_lo), error(data_err_hi));
-        // whatever is infinite or no number in the inputs makes one of these three so
+        // Any non-finite input propagates into one of these three values.
         let valid = m > 0.0 && [r, err_lo, err_hi].iter().all(|v| v.is_finite());
         let kept = |v: f64| if valid { v } else { 0.0 };
         Quotient {
@@ -296,8 +296,8 @@ impl LinearScale {
     }
 }
 
-/// The power of ten ROOT shows apart from an axis's labels: a multiple of 3 once a label reaches 1e5, else 0. With
-/// its top at [`RATIO_MAX_AUTO`] the ratio axis never needs one.
+/// Computes ROOT's factored power-of-ten exponent (multiples of 3 once labels reach `1e5`, else `0`).
+/// Capped at [`RATIO_MAX_AUTO`], the ratio axis never needs one.
 #[cfg(test)]
 fn label_power(majors: &[f64]) -> i32 {
     let biggest = majors.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
@@ -347,12 +347,12 @@ impl KeyGrid {
     }
 }
 
-/// The colour of curve `i`: the hex codes of `palette` in turn.
+/// Cycles signal curve colors from `palette` hex codes.
 fn hex(palette: &[&str], i: usize) -> Color {
     Color::hex(palette[i % palette.len()]).unwrap_or(Color::BLACK)
 }
 
-/// The dashed line of signal `i`.
+/// Builds the dashed stroke for signal curve `i`.
 fn signal_pen(ku: &Ku, name: &str, i: usize) -> Stroke {
     let color = ku.table_color(name);
     let dashes = SIGNAL_DASHES[i % SIGNAL_DASHES.len()].iter();
@@ -363,17 +363,17 @@ fn signal_pen(ku: &Ku, name: &str, i: usize) -> Stroke {
     )
 }
 
-/// What the figure shows, ready for its two pads.
+/// Precomputed stack figure state shared between the upper and ratio pads.
 struct Contents<'a> {
     input: &'a StackData,
     data: &'a Series,
-    /// The errors of the data, downwards and upwards.
+    /// Asymmetric `(err_lo, err_hi)` data uncertainties.
     data_errors: (&'a [f64], &'a [f64]),
     stacked: Stacked,
-    /// The colour of each background, in stacking order.
+    /// Resolved background fill colors in stacking order.
     colors: Vec<Color>,
     signal_pens: Vec<Stroke>,
-    /// The columns of the bins: the left edge of every bin and the right edge of the last.
+    /// Pixel x coordinates of bin edges (`nbins + 1` values).
     edges: Vec<f64>,
 }
 
@@ -403,7 +403,7 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     };
     let total = input.total_background.as_ref();
     let stacked = stack_up(&input.backgrounds, data, hi, total);
-    // fallback colours go out in stacking order, before anything else asks for one
+    // Assign fallback colors in stacking order before any other lookup requests them.
     let backgrounds = stacked.order.iter().map(|&k| &input.backgrounds[k]);
     let colors = backgrounds.map(|s| ku.color(&s.name)).collect();
     let signals = input.signals.iter().enumerate();
@@ -419,7 +419,7 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
         edges: (0..=n).map(|i| upper.x0 + i as f64 * width).collect(),
     };
 
-    // the tick labels, the brackets and the heading: as the caller gives them, else read from the channel names
+    // Use explicit `--labels` metadata when provided; otherwise infer tick labels, brackets, and title from channel names.
     let (ticks, tiers, heading) = match fig.labels {
         Some(given) => (
             given.ticks.clone(),
@@ -445,8 +445,7 @@ pub(super) fn draw(ku: &Ku, fig: &StackFigure) -> Result<Canvas, String> {
     Ok(p.canvas)
 }
 
-/// The bracket tiers a caller gave (`--labels`), as the drawing takes them: a tier's caption goes on its first
-/// bracket.
+/// Converts user-supplied `--labels` bracket tiers into drawable spans (attaching each tier's caption to its first bracket).
 fn given_tiers(given: &StackLabels) -> Vec<bins::Tier> {
     let tiers = given.tiers.iter().map(|tier: &BracketTier| {
         let mut caption = Some(tier.caption.clone());
@@ -466,7 +465,7 @@ fn given_tiers(given: &StackLabels) -> Vec<bins::Tier> {
     tiers.collect()
 }
 
-/// The empty frame with its axis lines and a grid line at each of `rows`.
+/// Draws the empty frame border, axis lines, and horizontal grid lines at pixel `rows`.
 fn draw_frame(p: &mut Painter, rows: impl Iterator<Item = f64>) {
     p.outline(Some(Color::WHITE));
     p.bottom_line();
@@ -476,7 +475,7 @@ fn draw_frame(p: &mut Painter, rows: impl Iterator<Item = f64>) {
     }
 }
 
-/// A tick of the left axis at the row `y`: 3% of the pad's width long, or half of that.
+/// Draws a left-axis tick at pixel `y` (3% of pad width for major ticks, half that for minor).
 fn left_tick(p: &mut Painter, y: f64, long: bool) {
     let f = p.frame;
     let length = 0.03 * (f.bottom - f.top) / p.pad.h * W;
@@ -484,7 +483,7 @@ fn left_tick(p: &mut Painter, y: f64, long: bool) {
     p.canvas.line(x, y, f.x0, y, &p.line);
 }
 
-/// A vertical line at `x` from the row `low` up to the row `high`; nothing when `high` is not above it.
+/// Draws a vertical segment at `x` from `low` up to `high` when `high < low` (canvas y points down).
 fn bar(p: &mut Painter, x: f64, low: f64, high: f64) {
     if high < low {
         p.canvas.line(x, low, x, high, &p.line);
@@ -492,12 +491,12 @@ fn bar(p: &mut Painter, x: f64, low: f64, high: f64) {
 }
 
 impl Contents<'_> {
-    /// The left and right edges of the bins.
+    /// Iterates `(left_px, right_px)` edges for every bin.
     fn bins(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
         self.edges.windows(2).map(|pair| (pair[0], pair[1]))
     }
 
-    /// Ticks up from the bottom edge at the edges of the bins.
+    /// Draws upward ticks along the bottom edge at each bin boundary.
     fn draw_edge_ticks(&self, p: &mut Painter) {
         let f = p.frame;
         let length = 0.03 * (f.x1 - f.x0) / W * p.pad.h;
@@ -506,7 +505,7 @@ impl Contents<'_> {
         }
     }
 
-    /// A stack layer: the filled outline of `heights` down to the frame's bottom, then its top line.
+    /// Draws one stacked background layer (filled polygon down to frame bottom, plus top step outline).
     fn draw_layer(
         &self,
         p: &mut Painter,
@@ -529,7 +528,7 @@ impl Contents<'_> {
         p.canvas.polyline(&steps, line);
     }
 
-    /// The upper pad: the stack, the summed model with its band, the signals and the data on a log axis.
+    /// Draws the upper pad: stacked backgrounds, total model uncertainty band, signals, and data on a log y-axis.
     fn draw_stack(&self, p: &mut Painter) {
         let f = p.frame;
         let black = thin(Color::BLACK);
@@ -571,7 +570,7 @@ impl Contents<'_> {
                 let [y, lo, hi] = [v, v - lo.max(0.0), v + hi.max(0.0)].map(|v| scale.row_free(v));
                 point(&mut p.canvas, &f, x0, x1, y, lo, hi, DATA_RADIUS);
             } else if v == 0.0 {
-                // the upper error of an empty bin, so that it stays visible
+                // Draw the upward Garwood error bar for empty data bins so they remain visible.
                 bar(p, 0.5 * (x0 + x1), f.bottom, scale.row(hi));
             }
         }
@@ -583,7 +582,7 @@ impl Contents<'_> {
         }
     }
 
-    /// The lower pad: data over model with the model's relative band, on a linear axis.
+    /// Draws the lower ratio pad: Data/Model points and hatched relative model uncertainty band.
     fn draw_ratio(&self, p: &mut Painter, labels: &[String]) {
         let f = p.frame;
         let (lo, hi) = self.data_errors;
@@ -602,7 +601,7 @@ impl Contents<'_> {
             let x = 0.5 * (x0 + x1);
             let (lo, hi) = (q.r - q.err_lo, q.r + q.err_hi);
             if q.r > high {
-                // an arrow at the top edge for a point above the frame
+                // Draw an upward arrow at the top frame edge for off-scale points.
                 bar(p, x, scale.row(lo), f.top);
                 let (tip, base) = (f.top + 1.0, f.top + 8.0);
                 let arrow = [(x, tip), (x - 3.5, base), (x + 3.5, base)];
@@ -649,7 +648,7 @@ impl Contents<'_> {
         p.write_up("#frac{data}{bkg model}", RATIO_TITLE_X, middle, 0.07, 22);
     }
 
-    /// The legend (spec section 8): a white box, then each row's symbol and text, top to bottom.
+    /// Draws the figure legend (spec section 8): white backing box followed by each row's swatch and label.
     fn draw_key(&self, p: &mut Painter, ku: &Ku) {
         let red = Stroke::solid(Color::RED, SUM_WIDTH);
         let mut rows = vec![(Symbol::Line(&red), "SM total".to_string())];
@@ -701,14 +700,14 @@ impl Contents<'_> {
     }
 }
 
-/// The short black mark at a bin centre that ends at the model's row, when that row is inside the frame.
+/// Draws a short black tick mark at a bin center down to the model level when inside the frame.
 fn centre_mark(p: &mut Painter, centre: f64, row: f64) {
     if row >= p.frame.top && row <= p.frame.bottom {
         p.canvas.line(centre - 1.0 / PT, row, centre, row, &p.line);
     }
 }
 
-/// The experiment's stamp at the left and the heading at the right, shrunk to the room that is left.
+/// Draws the experiment stamp at top-left and the heading at top-right, shrinking the heading to fit available space.
 fn draw_header(p: &mut Painter, stamp: &str, heading: &str) {
     let (left, right) = (pix(LEFT * W), pix((1.0 - RIGHT) * W));
     let y = UPPER.y(0.94);
@@ -719,9 +718,9 @@ fn draw_header(p: &mut Painter, stamp: &str, heading: &str) {
     p.write(heading, right, y, size, 31);
 }
 
-/// Draw the bracket tiers under the ratio pad.
+/// Draws hierarchical bracket tiers below the ratio pad.
 fn draw_brackets(p: &mut Painter, tiers: &[bins::Tier], tick_labels: &[String]) {
-    /// Captions stop this far from the page's left edge.
+    /// Minimum left margin (px) between tier captions and the left page edge.
     const EDGE: f64 = 4.0;
     let gray = thin(GRAY2);
     for mark in bracket_marks(tiers, tick_labels) {
@@ -733,7 +732,7 @@ fn draw_brackets(p: &mut Painter, tiers: &[bins::Tier], tick_labels: &[String]) 
             Mark::Text(s, x, y, mut size, align) => {
                 let mut x = pix(x * W);
                 if align == 32 {
-                    // a caption too long for its place shrinks, and moves right when that is not enough
+                    // Shrink oversized captions to fit, shifting right if needed to stay on the page.
                     if text_width(&s, size, p.font, &p.text) > x - EDGE {
                         size = fitted(&s, size, p.font, x - EDGE, &p.text).max(0.024);
                     }
@@ -745,7 +744,7 @@ fn draw_brackets(p: &mut Painter, tiers: &[bins::Tier], tick_labels: &[String]) 
     }
 }
 
-/// One legend row's symbol.
+/// Swatch kind for one legend row.
 enum Symbol<'a> {
     Line(&'a Stroke),
     Filled(Color),

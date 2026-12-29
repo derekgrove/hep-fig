@@ -1,4 +1,4 @@
-"""Plain JSON values from whatever users pass: lists, NumPy arrays, pandas columns, tensors, scalars of any kind."""
+"""Converts user inputs (lists, NumPy arrays, pandas columns, tensors, scalars) to JSON-safe values."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ _PLAIN = frozenset({type(None), bool, int, float, str})
 def _normalize(obj: Any) -> Any:
     """Recursively convert NumPy/PyTorch/JAX arrays, scalars, Paths, and iterables to JSON-safe types.
 
-    Lists and dicts come back as new objects, so this also serves as a deep copy of a spec.
+    Always returns fresh lists and dicts, acting as a deep copy of the input spec.
     """
     if obj is None or isinstance(obj, (bool, int, float, str)):
         return obj
@@ -23,7 +23,7 @@ def _normalize(obj: Any) -> Any:
         return os.fspath(obj)
     if callable(getattr(obj, "tolist", None)):
         plain = obj.tolist()
-        # NumPy has no built-in type for its extended precision numbers and gives back the same object.
+        # NumPy has no built-in scalar for extended-precision floats (e.g. longdouble) and returns self.
         return float(plain) if type(plain) is type(obj) else _normalize(plain)
     if isinstance(obj, Mapping):
         return {str(k): _normalize(v) for k, v in obj.items()}
@@ -38,7 +38,7 @@ def _clean_dict(d: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _opt(convert: Callable[[Any], Any], value: Any) -> Any:
-    """Apply *convert* to an optional argument; ``None`` stays ``None``."""
+    """Apply *convert* to *value* if it is not ``None``."""
     return None if value is None else convert(value)
 
 
@@ -50,7 +50,7 @@ def _to_float(x: Any) -> float:
 def _to_float_list(seq: Any, *, name: str = "values") -> list[float]:
     """Convert any 1D sequence or array-like object into a list of floats."""
     norm = _normalize(seq)
-    # Iterating over a dict or a DataFrame would give the keys or column names, not the numbers.
+    # Iterating over a dict or DataFrame yields keys or column names rather than numeric values.
     is_table = isinstance(norm, Mapping) or getattr(norm, "ndim", 1) != 1
     if is_table or isinstance(norm, (str, bytes)) or not isinstance(norm, Iterable):
         raise TypeError(f"{name} must be a 1D sequence of numbers (got {type(seq).__name__})")
@@ -58,12 +58,12 @@ def _to_float_list(seq: Any, *, name: str = "values") -> list[float]:
 
 
 def _floats(seq: Any, name: str) -> list[float] | None:
-    """:func:`_to_float_list` for an optional argument."""
+    """Optional variant of :func:`_to_float_list`."""
     return None if seq is None else _to_float_list(seq, name=name)
 
 
 def _pair(val: Any, name: str) -> list[float] | None:
-    """An optional ``(low, high)`` argument as two floats."""
+    """Convert an optional ``(low, high)`` sequence to a 2-element float list."""
     pair = _floats(val, name)
     if pair is not None and len(pair) != 2:
         raise ValueError(f"{name} must contain exactly 2 numbers (got {len(pair)})")
@@ -75,12 +75,12 @@ def _strings(items: Iterable[Any]) -> list[str]:
 
 
 def _text_lines(lines: Sequence[str] | str) -> list[str]:
-    """One string or several as a list of lines."""
+    """Normalize a single string or sequence of strings into a list of strings."""
     return [lines] if isinstance(lines, str) else _strings(lines)
 
 
 def _index_edges(n: int) -> list[float]:
-    """Edges ``0, 1, ..., n`` of *n* unit bins."""
+    """Return unit bin edges ``[0.0, 1.0, ..., float(n)]``."""
     return [float(i) for i in range(n + 1)]
 
 
@@ -92,7 +92,7 @@ def _check_edges(edges: Sequence[float], n_bins: int) -> None:
 def _check_lengths(
     layer: str, base_name: str, base: Sequence[float] | None, **arrays: Sequence[float] | None
 ) -> None:
-    """Raise a ``ValueError`` for an array of *layer* that is not as long as *base*."""
+    """Raise ``ValueError`` if any non-``None`` array in *arrays* differs in length from *base*."""
     for name, array in arrays.items():
         if base is not None and array is not None and len(array) != len(base):
             raise ValueError(f"{layer} {name} length ({len(array)}) != {base_name} length ({len(base)})")
@@ -112,7 +112,7 @@ def _unpack_errors(err: Any, n: int, *, name: str = "errors") -> tuple[list[floa
 
 
 def _points(data: Any, dim: int, name: str) -> list[list[float]]:
-    """A list of points with *dim* coordinates each."""
+    """Convert *data* into a list of *dim*-dimensional float coordinate tuples."""
     try:
         return [[_to_float(point[i]) for i in range(dim)] for point in _normalize(data)]
     except IndexError:
@@ -120,7 +120,7 @@ def _points(data: Any, dim: int, name: str) -> list[list[float]]:
 
 
 def _grid_cells(rows: Any) -> list[list[float | None]]:
-    """A 2D grid of floats, with ``None`` for cells that are missing or not finite."""
+    """Convert a 2D numeric table to floats, replacing missing or non-finite entries with ``None``."""
     grid = []
     for row in _normalize(rows):
         cells = [None if cell is None else float(cell) for cell in row]
@@ -131,10 +131,10 @@ def _grid_cells(rows: Any) -> list[list[float | None]]:
 
 
 def _series_entries(series: Any, names: Sequence[str], error: str) -> list[Mapping[str, Any]]:
-    """Read ``{label: values}``, ``[(label, values, ...), ...]`` or ``[{"label": ..., "values": ...}, ...]``.
+    """Normalize ``{label: values}``, ``[(label, values, ...), ...]``, or ``[{"label": ..., "values": ...}, ...]``.
 
-    *names* are the fields of a tuple entry, of which the first two are required. *error* is the message for an entry
-    of any other shape.
+    *names* maps positional tuple fields (the first two are required). Raises ``TypeError(error)``
+    on any unrecognized entry.
     """
     if isinstance(series, Mapping):
         return [{"label": str(label), "values": values} for label, values in series.items()]
@@ -155,7 +155,7 @@ def _series_entries(series: Any, names: Sequence[str], error: str) -> list[Mappi
 
 
 def _finite_segments(points: Sequence[list[float]]) -> list[list[list[float]]]:
-    """Split a polyline at its NaN/Inf points."""
+    """Split a polyline at NaN/Inf points into finite runs."""
     runs: list[list[list[float]]] = [[]]
     for point in points:
         if math.isfinite(point[0]) and math.isfinite(point[1]):
@@ -163,7 +163,7 @@ def _finite_segments(points: Sequence[list[float]]) -> list[list[list[float]]]:
         elif runs[-1]:
             runs.append([])
     segments = [run for run in runs if len(run) >= 2]
-    # A single point is no line, but a contour that ends in one and has nothing else keeps it.
+    # Keep a trailing single-point run only when no multi-point segments were found.
     return segments or [run for run in runs[-1:] if run]
 
 
@@ -179,11 +179,11 @@ def _is_number(x: Any) -> bool:
 
 
 def _line_segments(line: Any, is_xy_pair: bool) -> list[list[list[float]]] | None:
-    """Segments of one line, given as ``[xs, ys]`` or ``[[x0, y0], [x1, y1], ...]``; ``None`` if it is neither.
+    """Parse one contour line as ``[xs, ys]`` or ``[[x0, y0], ...]``, returning ``None`` if neither.
 
-    Two lists of two numbers could be both. They are two points unless *is_xy_pair*.
+    A 2x2 nested list is ambiguous; it is treated as two ``[x, y]`` points unless *is_xy_pair* is true.
     """
-    if not isinstance(line, list) or not isinstance(line[0], list):
+    if not isinstance(line, list) or not line or not isinstance(line[0], list):
         return None
     first = line[0]
     if len(line) == 2 and isinstance(line[1], list) and (not first or _is_number(first[0])):

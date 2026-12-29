@@ -131,7 +131,7 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
     for (i, item) in list(spec, "bands").iter().enumerate() {
         let band = as_object(item, format_args!("curve1d bands[{i}]"))?;
         let mut layer = as_layer(band, "band", 3.0);
-        // The centre line of a horizontal band runs along the band's own `y`.
+        // Horizontal bands place their center line along the band's own `y` coordinate.
         if let (Some(_), Some(y)) = (band.get("center_x"), band.get("y")) {
             layer.entry("center_y").or_insert_with(|| y.clone());
         }
@@ -213,19 +213,19 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
     stacked_figure(spec, pads)
 }
 
-/// The numbers of a curve or of a set of points, kept for the ratio pad.
+/// Parsed curve or point series retained for ratio-pad computation.
 struct Graph {
     x: Vec<f64>,
-    /// Whether `x` never goes back.
+    /// True when `x` is monotonically non-decreasing (enables binary-search lookup).
     is_sorted: bool,
     y: Vec<f64>,
     errors: ErrorPair,
-    /// The layer fields that say where it is drawn and how it looks, which its ratio shares.
+    /// Style fields propagated to derived ratio-pad layers.
     look: Object,
     right_axis: bool,
 }
 
-/// The curve at `curves[index]` if it is given by `x` and `y`.
+/// Extracts a [`Graph`] from `curves[index]` when explicit `x` and `y` arrays are present.
 fn curve_graph(src: &Object, index: usize) -> Result<Option<Graph>, String> {
     let owner = format!("curves[{index}]");
     let (Some(x), Some(y)) = (src.numbers(&owner, "x")?, src.numbers(&owner, "y")?) else {
@@ -254,7 +254,7 @@ fn curve_graph(src: &Object, index: usize) -> Result<Option<Graph>, String> {
     }))
 }
 
-/// Points number `index` out of `count`, and their scene layer.
+/// Parses point series `index` (out of `count`), returning its [`Graph`] and compiled scene layer.
 fn points_graph(src: &Object, index: usize, count: usize) -> Result<(Graph, Value), String> {
     let owner = format!("points[{index}]");
     let edges = src.numbers(&owner, "edges")?;
@@ -337,8 +337,7 @@ fn points_graph(src: &Object, index: usize, count: usize) -> Result<(Graph, Valu
     Ok((graph, layer.into()))
 }
 
-/// The values of a set of points, their errors and the scene's error mode for them: efficiencies with Clopper-Pearson
-/// intervals from `passed` and `total` counts, or else the given values.
+/// Extracts `(values, errors, error_mode)` for a point series from Clopper-Pearson counts or explicit arrays.
 fn values_with_errors(src: &Object, owner: &str) -> Result<(Vec<f64>, ErrorPair, String), String> {
     let counts = |key: &str| {
         let nested = src.get("clopper_pearson").and_then(|cp| cp.get(key));
@@ -392,7 +391,7 @@ fn push_brazil(layers: &mut Vec<Value>, v: &Value) -> Result<(), String> {
         b.word_at("orientation").as_deref(),
         Some("horizontal" | "horiz" | "transposed" | "h")
     );
-    // The mass or other scan variable runs along one axis and the limits along the other.
+    // Mass/scan variable runs along one axis and limit values along the orthogonal axis.
     let (along, across, lower, upper, ref_kind) = if horizontal {
         ("y", "x", "x_lo", "x_hi", "vline")
     } else {
@@ -510,7 +509,7 @@ fn interp_linear(xs: &[f64], ys: &[f64], xq: f64) -> Option<f64> {
     None
 }
 
-/// The part of the sorted list `xs` that [`interp_linear`] needs for the value at `x`.
+/// Returns the narrow slice of sorted `xs` surrounding `x` needed by [`interp_linear`].
 fn around(xs: &[f64], x: f64) -> Range<usize> {
     let margin = 1e-11 * x.abs().max(1.0);
     let from = xs.partition_point(|&p| p < x - margin).saturating_sub(1);
@@ -519,8 +518,8 @@ fn around(xs: &[f64], x: f64) -> Range<usize> {
 }
 
 impl Graph {
-    /// The value that point `i` of `other` is divided by: that of the same point if both have the same x there, or
-    /// else the interpolated one. `None` where there is nothing to divide by.
+    /// Evaluates the denominator value for point `i` of `other` (direct match if x matches, else linear interpolation).
+    /// Returns `None` if undefined or within `1e-12` of zero.
     fn reference_for(&self, other: &Graph, i: usize) -> Option<f64> {
         let x = other.x[i];
         let y = if other.x.len() == self.x.len() && (x - self.x[i]).abs() < 1e-9 {
@@ -537,7 +536,7 @@ impl Graph {
     }
 }
 
-/// The ratio pad's own layers, or else the ratios of all points (or curves) on the left axis to the one at `ref_index`.
+/// Builds layers for the ratio pad from explicit layers or auto-computed ratios against `ref_index`.
 fn ratio_layers(ratio: &Object, points: &[Graph], curves: &[Graph]) -> Result<Vec<Value>, String> {
     let mut layers = vec![unity_line()];
     layers.extend(list(ratio, "layers").iter().cloned());
@@ -560,7 +559,7 @@ fn ratio_layers(ratio: &Object, points: &[Graph], curves: &[Graph]) -> Result<Ve
     Ok(layers)
 }
 
-/// Of the graphs on the left axis, the one at `ref_index` (or the last) and the others, if there are two or more.
+/// Splits primary-axis graphs into `(reference, others)` when at least two graphs exist.
 fn reference_and_others(graphs: &[Graph], ref_index: usize) -> Option<(&Graph, Vec<&Graph>)> {
     let mut left: Vec<&Graph> = graphs.iter().filter(|g| !g.right_axis).collect();
     if left.len() < 2 {
@@ -570,7 +569,7 @@ fn reference_and_others(graphs: &[Graph], ref_index: usize) -> Option<(&Graph, V
     Some((reference, left))
 }
 
-/// The relative errors of the reference points around 1, if they have any.
+/// Builds the relative-uncertainty band around 1 for the reference points, if errors are present.
 fn reference_band(reference: &Graph) -> Option<Value> {
     let (lo, hi) = &reference.errors;
     if reference.x.len() < 2 || !lo.iter().chain(hi).any(|&e| e > 0.0) {
@@ -657,7 +656,7 @@ mod tests {
         assert_eq!(interp_linear(&[3.0, 1.0], &[0.0, 2.0], 2.0), Some(1.0));
     }
 
-    /// The short cut for sorted points must not change what the whole list gives.
+    /// Verifies the sorted binary-search shortcut matches full-slice linear interpolation.
     #[test]
     fn the_points_around_x_are_enough() {
         let xs: [f64; 10] = [

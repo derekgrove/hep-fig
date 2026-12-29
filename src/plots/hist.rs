@@ -123,7 +123,7 @@ impl DrawMode {
     }
 }
 
-/// Which errors to compute for contents that come without any.
+/// Error computation mode for histograms without explicit error arrays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ErrorMode {
     Auto,
@@ -145,7 +145,7 @@ impl ErrorMode {
         }
     }
 
-    /// The lower and upper errors that go with `values`.
+    /// Computes lower and upper uncertainties for `values`.
     fn errors(self, values: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
         match self {
             Self::Garwood => Some(values.iter().map(|&n| garwood(n)).unzip()),
@@ -226,7 +226,7 @@ pub struct HistStats {
     pub std_dev: f64,
 }
 
-/// Sums over weighted values that [`HistStats`] come from.
+/// Weighted sample moments used to compute [`HistStats`].
 #[derive(Default)]
 struct Moments {
     w: f64,
@@ -298,7 +298,7 @@ pub struct HistSpec {
     pub hlines: Vec<RefLine>,
 }
 
-/// The histogram's contents with their errors as they are read or computed.
+/// Bin contents paired with lower and upper errors (provided or computed).
 struct Contents {
     edges: Vec<f64>,
     values: Vec<f64>,
@@ -306,7 +306,7 @@ struct Contents {
     stats: HistStats,
 }
 
-/// An entry of `histograms`, with `root` to take missing fields from.
+/// Lookup view over one `histograms` entry that falls back to root-level defaults.
 struct Entry<'a> {
     item: &'a Value,
     root: Option<&'a Value>,
@@ -317,7 +317,7 @@ impl Fields for Entry<'_> {
         self.first_of(&[key])
     }
 
-    /// Any of the names in the entry goes before all of them in the root.
+    /// Checks all candidate keys in `self.item` before falling back to `self.root`.
     fn first_of(&self, keys: &[&str]) -> Option<&Value> {
         self.item
             .first_of(keys)
@@ -325,14 +325,14 @@ impl Fields for Entry<'_> {
     }
 }
 
-/// What the entries of `histograms` are read with.
+/// Shared parsing context for entries in `histograms`.
 struct Reader<'a> {
     root: &'a Value,
     meta: &'a Meta,
-    /// With a single histogram, the fields of its look may also be at the root.
+    /// For single-histogram specs, style fields may also be read from the root object.
     single: bool,
     stacked: bool,
-    /// The range to bin samples in, if it is not that of the histogram's own samples.
+    /// Shared sample binning range when not derived from each histogram's own samples.
     sample_range: Option<(f64, f64)>,
 }
 
@@ -394,7 +394,7 @@ impl Reader<'_> {
         } else {
             ErrorStyle::parse(error_style, draw)
         };
-        // points come with the errors of a count, unless told otherwise
+        // Point series default to counting errors unless explicitly overridden.
         let bare_points =
             draw == DrawMode::Points && error_style != ErrorStyle::None && mode != ErrorMode::None;
         let errors = match contents.errors {
@@ -436,7 +436,7 @@ impl Reader<'_> {
         })
     }
 
-    /// `item` with the root for the fields that set a default for all histograms.
+    /// Builds a fallback lookup pairing `item` with shared root-level defaults.
     fn with_defaults<'b>(&'b self, item: &'b Value) -> Entry<'b> {
         Entry {
             item,
@@ -444,7 +444,7 @@ impl Reader<'_> {
         }
     }
 
-    /// The edges given for `item`, by itself or for all histograms.
+    /// Reads bin edges from `item` or root-level defaults.
     fn given_edges(&self, item: &Value) -> Result<Option<Vec<f64>>, String> {
         let bins = if item.get("bins").is_some() {
             item
@@ -577,7 +577,7 @@ impl Reader<'_> {
     }
 }
 
-/// Whether two histograms can be stacked: they have the same edges, but for rounding.
+/// Returns `true` if two histograms share matching bin edges (within rounding tolerance) and can be stacked.
 fn same_edges(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len()
         && a.iter()
@@ -599,7 +599,7 @@ impl HistSpec {
         let meta = Meta::from_json(&v, "x", default_y, false);
         let theme = meta.theme;
 
-        // without a list of histograms, the root is the only one
+        // When no `histograms` list is given, treat the root object itself as a single histogram.
         let items = match v.first_of(&["histograms", "series"]) {
             Some(Value::Array(items)) => items.as_slice(),
             _ => std::slice::from_ref(&v),
@@ -657,7 +657,7 @@ impl HistSpec {
         files::read(path, Self::from_json)
     }
 
-    /// The bins of every series as they are drawn: accumulated, normalized and stacked.
+    /// Computes final per-bin geometry for every series after accumulation, normalization, and stacking.
     fn bins(&self) -> Vec<Vec<Bin>> {
         let mut stacks: HashMap<&str, Vec<f64>> = HashMap::new();
         self.series
@@ -695,7 +695,7 @@ impl HistSpec {
             .ok_or("cannot determine valid x range (check positive edges for log_x)".into())
     }
 
-    /// The y range with all bins and their errors in it, and room above for the labels and the legend.
+    /// Computes the y-axis range covering all bins and error bars with headroom for header and legend.
     fn y_range(&self, bins: &[Vec<Bin>]) -> Result<(f64, f64), String> {
         if let Some(range) = given_range("y", self.meta.y_range, self.meta.log_y)? {
             return Ok(range);
@@ -716,7 +716,7 @@ impl HistSpec {
         if !highest.is_finite() || highest <= 0.0 {
             highest = 1.0;
         }
-        // (on a linear axis, on a log axis)
+        // Headroom multipliers: (linear_scale, log_scale).
         let room = if self.meta.theme.label_loc.is_inside() {
             (1.46, 40.0)
         } else if self.stats_box || self.series.iter().any(|s| !s.label.is_empty()) {
@@ -734,11 +734,11 @@ impl HistSpec {
     }
 }
 
-/// A bin as it is drawn, in the units of the axes.
+/// One prepared histogram bin in data coordinates.
 struct Bin {
     left: f64,
     right: f64,
-    /// The content of this histogram alone, without those it is stacked on.
+    /// Unstacked bin content for this series alone.
     value: f64,
     base: f64,
     top: f64,
@@ -747,7 +747,7 @@ struct Bin {
 }
 
 impl Bin {
-    /// Pixel x of the left and right edge.
+    /// Returns `(left_px, right_px)` bin edges in canvas pixels.
     fn sides(&self, s: &Sheet) -> (f64, f64) {
         (s.edge_x(self.left), s.edge_x(self.right))
     }
@@ -756,7 +756,7 @@ impl Bin {
         0.5 * (s.edge_x(self.left) + s.edge_x(self.right))
     }
 
-    /// The numbers that scale together.
+    /// Scales the bin content and its uncertainties together.
     fn heights(&mut self) -> impl Iterator<Item = &mut f64> {
         let errors = self.err_lo.iter_mut().chain(&mut self.err_hi);
         std::iter::once(&mut self.value).chain(errors)
@@ -764,7 +764,7 @@ impl Bin {
 }
 
 impl HistSeries {
-    /// The name of the stack this belongs to, which is empty for the usual one.
+    /// Returns the stack group name (empty string for the default stack).
     fn group(&self) -> &str {
         self.stack_group.as_deref().unwrap_or_default()
     }
@@ -787,7 +787,7 @@ impl HistSeries {
             .collect()
     }
 
-    /// Replace every bin by the sum of all bins up to it.
+    /// Replaces each bin with the cumulative sum up to that bin.
     fn accumulate(&self, bins: &mut [Bin], mode: CumulativeMode) {
         if mode == CumulativeMode::None {
             return;
@@ -829,7 +829,7 @@ impl HistSeries {
             let width = (bin.right - bin.left).max(1e-300);
             for height in bin.heights() {
                 match mode {
-                    // as in numpy.histogram(..., density=True), the area becomes one
+                    // Normalize to unit area (matching numpy.histogram(..., density=True)).
                     NormMode::Density => *height /= total * width,
                     NormMode::Width => *height /= width,
                     _ => *height *= 1.0 / total,
@@ -842,7 +842,7 @@ impl HistSeries {
         self.fill_alpha.is_some_and(|alpha| alpha > 0.0)
     }
 
-    /// Whether the errors are drawn as an area.
+    /// Returns `true` when uncertainties render as a shaded or hatched band.
     fn has_error_band(&self) -> bool {
         self.err_lo.is_some() && matches!(self.error_style, ErrorStyle::Band | ErrorStyle::Hatch)
     }
@@ -863,7 +863,7 @@ impl HistSeries {
             DrawMode::Line => self.draw_area(s, bins),
             DrawMode::Points | DrawMode::None => {}
         }
-        // a hatched band has to stand out from the filled bins behind it
+        // Ensure hatched uncertainty bands remain clearly visible over solid filled bins.
         let hatch_on_fill = self.error_style == ErrorStyle::Hatch
             && matches!(self.draw, DrawMode::StepFilled | DrawMode::Bar)
             && self.filled();
@@ -896,7 +896,7 @@ impl HistSeries {
         }
     }
 
-    /// The area of every bin: filled, hatched, and for bars with an outline.
+    /// Draws filled, hatched, and (for bar mode) outlined bin rectangles.
     fn draw_bodies(&self, s: &mut Sheet, bins: &[Bin]) {
         let bar = self.draw == DrawMode::Bar;
         let alpha = self.fill_alpha.unwrap_or(if bar { 0.75 } else { 0.0 });
@@ -907,7 +907,7 @@ impl HistSeries {
         } else if alpha > 0.0 || !self.hatch.is_none() {
             0.65
         } else {
-            // for a legend, empty sky is still better than the inside of a hollow peak
+            // Prefer empty space over the interior of an unfilled histogram peak during legend placement.
             0.18
         };
         let floor = s.floor();
@@ -946,7 +946,7 @@ impl HistSeries {
         }
     }
 
-    /// The area under a line.
+    /// Fills the area between the step outline and the baseline.
     fn draw_area(&self, s: &mut Sheet, bins: &[Bin]) {
         let (Some(first), Some(last), true) = (bins.first(), bins.last(), self.filled()) else {
             return;
@@ -993,7 +993,7 @@ impl HistSeries {
             outline.extend([(x0, y), (x1, y)]);
         }
         if self.draw == DrawMode::StepFilled && !self.stacked {
-            // the outline goes down to the axis at both ends
+            // Drop the step outline down to the axis baseline at both ends.
             if let (Some(&(left, _)), Some(&(right, _))) = (outline.first(), outline.last()) {
                 let bottom = s.edge_y(s.floor());
                 outline.insert(0, (left, bottom));
@@ -1003,7 +1003,7 @@ impl HistSeries {
         s.curve(outline, (self.color, self.line_width, self.style), 1.0);
     }
 
-    /// The line through the tops of the bins.
+    /// Draws the step outline tracing bin tops.
     fn draw_line(&self, s: &mut Sheet, bins: &[Bin]) {
         let shown = bins.iter().filter(|bin| s.shows(bin.top));
         let points: Vec<_> = shown
@@ -1092,8 +1092,7 @@ fn draw_marker(s: &mut Sheet, bin: &Bin, look: Marker) {
     s.marker_at((x, y), on_frame(&s.frame, at), look);
 }
 
-/// The vertical error bar of a bin. An empty bin has no place on a log axis, but its upper error still shows, from
-/// the bottom of the frame up.
+/// Draws the vertical error bar for one bin (empty bins on log-y still show their upward error from the frame bottom).
 fn draw_error_bar(s: &mut Sheet, bin: &Bin, pen: &Stroke, weight: f64) {
     let (y0, y1) = match (bin.err_lo, bin.err_hi) {
         (_, Some(err_hi)) if !s.shows(bin.top) => {
@@ -1114,7 +1113,7 @@ fn draw_error_bar(s: &mut Sheet, bin: &Bin, pen: &Stroke, weight: f64) {
     s.obstacles.push_segment((x, y0), (x, y1), weight);
 }
 
-/// The box with entries, mean and standard deviation in the upper right corner of the frame.
+/// Draws the statistics box (entries, mean, std dev) in the upper-right frame corner.
 fn draw_stats_box(s: &mut Sheet, stats: HistStats, top: f64) {
     const TEXT_SIZE: f64 = 0.028;
     let rows = [

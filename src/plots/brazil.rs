@@ -187,7 +187,7 @@ impl BrazilSpec {
         files::read(path, Self::from_json)
     }
 
-    /// The spec with its points in rising order of x, so that no band folds back.
+    /// Sorts all series by ascending `x` so shaded bands never fold back on themselves.
     fn sorted(&self) -> Self {
         let order = rising_order(&self.x);
         let sort = |column: &Vec<f64>| order.iter().map(|&i| column[i]).collect::<Vec<f64>>();
@@ -206,7 +206,7 @@ impl BrazilSpec {
         }
     }
 
-    /// The y range that shows every curve and band, with room for header and legend above them.
+    /// Computes a y-axis range spanning all curves and bands with headroom for header and legend.
     fn y_range(&self) -> (f64, f64) {
         let optional = [
             &self.exp_m2,
@@ -236,7 +236,7 @@ impl BrazilSpec {
         }
     }
 
-    /// The legend rows of what is drawn; an empty label leaves its row out.
+    /// Builds legend rows for enabled series, omitting any entry with an empty label.
     fn legend_rows(&self) -> Vec<RichLegendItem> {
         let band = |label: &str, color: Color| RichLegendItem {
             fill: Some((color, 1.0)),
@@ -275,7 +275,7 @@ impl BrazilSpec {
     }
 }
 
-/// The outline between the curves `lo` and `hi`, in pixels; the legend avoids the band with `weight`.
+/// Builds a closed polygon between `lo` and `hi` in canvas pixels and registers it as a legend obstacle.
 fn band(fig: &mut Sheet, x: &[f64], lo: &[f64], hi: &[f64], weight: f64) -> Vec<(f64, f64)> {
     let below: Vec<_> = x.iter().zip(lo).map(|(&x, &y)| fig.at(x, y)).collect();
     let mut outline: Vec<_> = x.iter().zip(hi).map(|(&x, &y)| fig.at(x, y)).collect();
@@ -295,7 +295,7 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
         .iter()
         .map(|title| RichLegendItem::text(title))
         .collect();
-    // taken out of `meta`, where they would replace the title too
+    // Pull legend metadata out so explicit legend entries are not overwritten by the title.
     match spec.meta.legend_entries.take() {
         Some(entries) => rows.extend(entries),
         None => rows.extend(spec.legend_rows()),

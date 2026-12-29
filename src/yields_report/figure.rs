@@ -771,8 +771,7 @@ fn fit(text: &str, room: f64, style: Style) -> String {
         let start: String = text.chars().take(keep).collect();
         plain(&format!("{}…", start.trim_end()))
     };
-    // Counting down from the end of a text of many pages would take hours, so the count starts at
-    // twice a length that is too wide.
+    // Exponentially bracket an upper bound before stepping down so multi-kilobyte labels truncate quickly.
     let mut long = 64;
     while long < all && width(&cut(long), style) <= room {
         long *= 2;

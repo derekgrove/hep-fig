@@ -1,4 +1,4 @@
-//! Texts inside a frame: numbers, single lines, and boxes with one or more lines.
+//! In-frame text annotations, numeric formatters, and multi-line callout boxes.
 
 use crate::render::axis::{format_g, pixel};
 use crate::render::latex::FormSize;
@@ -11,10 +11,10 @@ use super::Painter;
 #[derive(Clone, Copy)]
 pub(super) struct TextStyle {
     pub size: f64,
-    /// 11 to 33: tens for left, centre, right; units for bottom, middle, top.
+    /// ROOT alignment code (`11..33`: tens = left/center/right, units = bottom/middle/top).
     pub align: u8,
     pub color: Color,
-    /// Degrees, counter-clockwise.
+    /// Rotation angle in degrees counter-clockwise.
     pub angle: f64,
 }
 
@@ -37,7 +37,7 @@ impl TextStyle {
     }
 }
 
-/// A text on a rounded ground and with a border, if it has these. Only a single line can be turned.
+/// Text callout with optional rounded background box and border (rotation supported for single lines).
 #[derive(Clone, Copy)]
 pub(super) struct TextBox<'t> {
     pub text: &'t str,
@@ -47,10 +47,10 @@ pub(super) struct TextBox<'t> {
     pub radius: f64,
 }
 
-/// The lines of a text, measured one by one and together.
+/// Pre-measured lines of a text callout.
 struct Block<'t> {
     lines: Vec<(&'t str, FormSize)>,
-    /// The least height of a line, and the gap between two.
+    /// Minimum line height and inter-line gap in pixels.
     least: f64,
     gap: f64,
     width: f64,
@@ -77,7 +77,7 @@ impl<'t> Block<'t> {
         }
     }
 
-    /// Space between the text and the edge of its box.
+    /// Padding in pixels between text and the box border.
     fn padding(&self) -> (f64, f64) {
         if self.lines.len() == 1 {
             (7.0, 4.5)
@@ -87,7 +87,7 @@ impl<'t> Block<'t> {
     }
 }
 
-/// The top left corner of a `w` by `h` box that is aligned at (x, y).
+/// Top-left corner of a `w × h` box aligned to `(x, y)`.
 fn corner(align: u8, (x, y): (f64, f64), w: f64, h: f64) -> (f64, f64) {
     let left = match align / 10 {
         1 => x,
@@ -102,7 +102,7 @@ fn corner(align: u8, (x, y): (f64, f64), w: f64, h: f64) -> (f64, f64) {
     (left, top)
 }
 
-/// Draw a box with round corners; nothing without a ground and a border.
+/// Draws the rounded background/border box if either fill or stroke is enabled.
 pub(super) fn rounded_box(
     c: &mut Canvas,
     rect: PadRect,
@@ -120,7 +120,7 @@ pub(super) fn rounded_box(
 }
 
 impl Painter<'_> {
-    /// Write one line of text anchored at whole pixels.
+    /// Draws a single line of text snapped to integer canvas pixels.
     pub(super) fn write(&mut self, text: &str, (x, y): (f64, f64), style: TextStyle) {
         let mut label = (self.text)
             .label(text, x, y, style.size, style.align)
@@ -156,7 +156,7 @@ impl Painter<'_> {
         if let [(line, extent)] = block.lines[..] {
             let (w, h) = (extent.width, extent.height());
             if style.is_turned() {
-                // The ground turns around the anchor, with the text where `Latex::draw` puts it.
+                // Rotate the background box about the anchor to match `Latex::draw` text rotation.
                 let anchor = (pixel(at.0), pixel(at.1));
                 let left = match style.align / 10 {
                     2 => -(0.5 * w).floor(),
@@ -200,7 +200,7 @@ impl Painter<'_> {
         }
     }
 
-    /// Where to anchor `text` instead of `at` so that its box stays six pixels inside the frame.
+    /// Clamps a callout anchor `at` so its bounding box remains at least 6 px inside the frame.
     pub(super) fn moved_inside(&self, text: &TextBox, at: (f64, f64)) -> (f64, f64) {
         let Frame {
             x0,
@@ -228,8 +228,7 @@ impl Painter<'_> {
     }
 }
 
-/// `v` in a format like `.2f`, `.1e`, `.3g`, `.0%` or `d`, with or without `{:}` or `%` around it; three digits
-/// when the format is something else.
+/// Formats `v` using Python-style specs (`.2f`, `.1e`, `.3g`, `.0%`, `d`), defaulting to 3 significant digits.
 pub(super) fn format_num(v: f64, format: &str) -> String {
     if !v.is_finite() {
         return String::new();
@@ -241,7 +240,7 @@ pub(super) fn format_num(v: f64, format: &str) -> String {
         .trim_start_matches('%');
     let digits = |kind: char| {
         let digits = format.strip_prefix('.')?.strip_suffix(kind)?;
-        // Beyond this many digits any float has only zeros.
+        // Cap precision at 1074 digits (maximum decimal places of an `f64` subnormal).
         Some(digits.parse::<usize>().ok()?.min(1100))
     };
     if format == "d" || format == "i" {

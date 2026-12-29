@@ -1,4 +1,4 @@
-//! One painter method per kind of layer: what is drawn where, and what a legend should not cover.
+//! Per-layer [`Painter`] rendering methods and legend-obstacle registration.
 
 use std::fmt::Write as _;
 
@@ -20,7 +20,7 @@ fn to_pixels(points: impl Iterator<Item = (f64, f64)>, f: &Frame) -> Points {
     points.map(|(x, y)| (map_x(x, f), map_y(y, f))).collect()
 }
 
-/// Closed rings as an SVG path.
+/// Encodes closed polygon rings as a single SVG path string.
 fn rings_path(rings: &[Points]) -> String {
     let mut path = String::new();
     for ring in rings {
@@ -67,7 +67,7 @@ impl Painter<'_> {
         Ok(())
     }
 
-    /// Fill a rectangle with a colour and its opacity, then with a hatch.
+    /// Fills a rectangle with translucent color and optional vector hatch overlay.
     pub(super) fn fill_box(
         &mut self,
         rect: Rect,
@@ -94,12 +94,12 @@ impl Painter<'_> {
         }
     }
 
-    /// Keep the legend away from a rectangle.
+    /// Registers a rectangle as an obstacle avoided by auto-placed legends.
     pub(super) fn avoid(&mut self, (x0, y0, x1, y1): Rect, weight: f64) {
         self.obstacles.push_rect(x0, y0, x1, y1, weight);
     }
 
-    /// Draw a marker; one that is not clipped waits until the clip of the frame has ended.
+    /// Draws a marker immediately if clipped, or defers unclipped markers until clipping ends.
     pub(super) fn mark(&mut self, marker: Marker, at: (f64, f64), clipped: bool) {
         if clipped {
             marker.draw(self.c, at);
@@ -320,7 +320,7 @@ impl Painter<'_> {
         }
     }
 
-    /// Write the level of a contour along it, on a small ground that contrasts with the text.
+    /// Draws an inline contour level label on a contrasting pill background.
     fn contour_label(&mut self, f: &Frame, contour: &ContourPolyline, text: &str, color: Color) {
         let ranges = ((f.xmin, f.xmax), (f.ymin, f.ymax));
         let Some((x, y, angle)) = contour_label_placement(contour, ranges.0, ranges.1) else {
@@ -333,7 +333,7 @@ impl Painter<'_> {
             angle.to_radians().sin().abs(),
             angle.to_radians().cos().abs(),
         );
-        // Four pixels inside the frame, or in its middle if it is too small for that.
+        // Keep labels at least 4 px inside the frame, or centered if the frame is narrower.
         let kept = |at: f64, from: f64, to: f64, size: f64| {
             let (least, most) = (from + 0.5 * size + 4.0, to - 0.5 * size - 4.0);
             if least <= most {
@@ -362,8 +362,7 @@ impl Painter<'_> {
         self.write(text, (px, py), style);
     }
 
-    /// Fill, hatch and outline a strip across the frame. Returns its edges from left to right or from top to
-    /// bottom, unless it is out of sight.
+    /// Fills, hatches, and outlines a span strip across the frame, returning its pixel bounds if visible.
     fn strip(&mut self, f: &Frame, kind: &LayerKind) -> Option<(f64, f64)> {
         let (LayerKind::VSpan {
             x0: a,
@@ -440,7 +439,7 @@ impl Painter<'_> {
         self.avoid((x0, f.top, x1, f.bottom), 0.5);
     }
 
-    /// Write `text` in the middle of an upright strip, or on a white ground beside a strip too narrow for it.
+    /// Draws `text` centered inside a vertical strip, or on a white pill beside strips too narrow to fit it.
     fn strip_label(&mut self, f: &Frame, (x0, x1): (f64, f64), text: &str, style: TextStyle) {
         let y = 0.5 * (f.top + f.bottom);
         let extent = self.text.measure(text, style.size);
@@ -507,7 +506,7 @@ impl Painter<'_> {
             return;
         }
         let py = f.bottom - label_y.unwrap_or(0.95).clamp(0.05, 0.98) * self.h;
-        // On the side with more room.
+        // Place the label on whichever side of the strip has more room.
         let is_right = px <= f.x0 + 0.5 * self.w + 1.0;
         let (at, align) = if is_right {
             (px + 7.0, 13)
@@ -558,7 +557,7 @@ impl Painter<'_> {
         self.write(label, at, TextStyle::new(0.027, align, *color));
     }
 
-    /// The pixels of a point given in data, in shares of a frame `size` pixels large, or in shares of the pad.
+    /// Converts a coordinate pair from data, axes-fraction, or pad-fraction space to canvas pixels.
     fn locate(
         &self,
         f: &Frame,
@@ -612,7 +611,7 @@ impl Painter<'_> {
         self.obstacles.push_segment((x1, y1), (x2, y2), 1.0);
 
         let Some(text) = text else { return };
-        // The text continues the arrow beyond its end.
+        // Place the arrow caption extending past the arrow tip.
         let (dx, dy) = (x2 - x1, y2 - y1);
         let (rightward, leftward) = (dx > 8.0, dx < -8.0);
         let (x, y, align) = match text_pos {

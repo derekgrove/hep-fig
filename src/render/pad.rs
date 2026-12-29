@@ -143,12 +143,12 @@ impl Frame {
         self.uy(self.ymax)
     }
 
-    /// Canvas pixel x of a user x, moved to the frame's nearer side when it is outside.
+    /// Maps user coordinate `x` to canvas pixel x, clamping out-of-frame values to the nearer edge.
     pub(super) fn px_inside(&self, x: f64) -> f64 {
         self.px(within(self.ux(x), self.ux_min(), self.ux_max()))
     }
 
-    /// Canvas pixel y of a user y, moved to the frame's nearer side when it is outside.
+    /// Maps user coordinate `y` to canvas pixel y, clamping out-of-frame values to the nearer edge.
     pub(super) fn py_inside(&self, y: f64) -> f64 {
         self.py(within(self.uy(y), self.uy_min(), self.uy_max()))
     }
@@ -168,7 +168,7 @@ impl Frame {
     }
 }
 
-/// `v` moved into lo..hi. Unlike [`f64::clamp`] it takes ends that are not numbers or the wrong way round.
+/// Clamps `v` into `[lo, hi]` without panicking on `NaN` or inverted (`lo > hi`) bounds.
 pub(super) fn within(v: f64, lo: f64, hi: f64) -> f64 {
     if v < lo {
         lo

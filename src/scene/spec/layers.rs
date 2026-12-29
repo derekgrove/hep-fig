@@ -1,4 +1,4 @@
-//! Reading the layers of a panel: one function per kind of layer.
+//! Panel layer parsers: one parser function per [`LayerKind`].
 
 use serde_json::Value;
 
@@ -20,14 +20,14 @@ use super::{
     StackUncertaintySpec, XErrSpec,
 };
 
-/// The JSON of one layer and what it is read against.
+/// Parsing context for a single panel layer.
 struct LayerJson<'a> {
     v: &'a Value,
     kind: &'a str,
-    /// Where the layer is, for error messages: `panels[0].layers[2]`.
+    /// JSON path for error messages (e.g. `panels[0].layers[2]`).
     at: String,
     theme: Theme,
-    /// The palette slot for the next layer or series of the panel that names no colour.
+    /// Rotating palette index for layers/series that omit an explicit color.
     next_color: &'a mut usize,
 }
 
@@ -46,7 +46,7 @@ impl LayerJson<'_> {
         Ok(self.list(key)?.unwrap_or_default())
     }
 
-    /// The number at `key`, which this kind of layer must have.
+    /// Reads a required finite `f64` at `key`.
     fn required(&self, key: &str) -> Result<f64, String> {
         self.f64_at(key)
             .ok_or_else(|| format!("{} ({}) missing numeric \"{key}\"", self.at, self.kind))
@@ -67,7 +67,7 @@ impl LayerJson<'_> {
         })
     }
 
-    /// The layer's own colour, or the next one of the palette.
+    /// Resolves the layer's color or advances the panel palette if omitted.
     fn main_color(&mut self) -> Color {
         self.color_or_next(self.color("color"))
     }
@@ -79,7 +79,7 @@ impl LayerJson<'_> {
         )
     }
 
-    /// Edges, if there are any, are one more than the `n` bins, unless there are no bins.
+    /// Reads optional bin edges, requiring `n + 1` edges when `n > 0`.
     fn check_edges(&self, edges: &Option<Vec<f64>>, n: usize, bins: &str) -> Result<(), String> {
         match edges {
             Some(e) if n > 0 && e.len() != n + 1 => Err(format!(
@@ -93,7 +93,7 @@ impl LayerJson<'_> {
     }
 }
 
-/// Layer `layer` of panel `panel`. `next_color` counts the palette colours that the panel has used.
+/// Parses layer `layer` of panel `panel`, advancing `next_color` for each auto-colored item.
 pub(super) fn parse_layer(
     v: &Value,
     panel: usize,
@@ -137,7 +137,7 @@ pub(super) fn parse_layer(
     })
 }
 
-/// The errors of `n` values from `errors`, `errors_lo` and `errors_hi`.
+/// Reads symmetric/asymmetric errors for `n` values (`errors`, `errors_lo`, `errors_hi`), verifying lengths.
 fn errors(v: &impl Fields, n: usize, at: &str) -> Result<Option<ErrorPair>, String> {
     let pair = v.error_pair(at, ["errors", "errors_lo", "errors_hi"])?;
     if let Some((lo, hi)) = &pair {
@@ -172,7 +172,7 @@ fn point_list(v: &Value, name: &str) -> Result<Vec<(f64, f64)>, String> {
     Ok(points)
 }
 
-/// The point lists in the list at `key` that have at least `min_len` points.
+/// Parses a list of 2D point rings/segments at `key`, keeping entries with at least `min_len` points.
 fn point_lists(l: &LayerJson, key: &str, min_len: usize) -> Result<Vec<Vec<(f64, f64)>>, String> {
     let mut lists = Vec::new();
     for (i, v) in l.array_at(key).into_iter().flatten().enumerate() {
@@ -184,7 +184,7 @@ fn point_lists(l: &LayerJson, key: &str, min_len: usize) -> Result<Vec<Vec<(f64,
     Ok(lists)
 }
 
-/// The rows of numbers at `values`.
+/// Parses a 2D numeric matrix at `"values"` (`null` entries become `NaN`).
 fn value_grid(l: &LayerJson) -> Result<Option<Vec<Vec<f64>>>, String> {
     let Some(v) = l.given("values") else {
         return Ok(None);
@@ -371,7 +371,7 @@ fn curve(l: &mut LayerJson) -> Result<LayerKind, String> {
             ));
         }
         let points: Vec<(f64, f64)> = x.into_iter().zip(y).collect();
-        // The line is broken where a coordinate is missing.
+        // Non-finite coordinates split the polyline into separate segments.
         let pieces = points.split(|(x, y)| x.is_nan() || y.is_nan());
         segments.extend(pieces.filter(|p| !p.is_empty()).map(<[_]>::to_vec));
     }
@@ -417,7 +417,7 @@ fn band(l: &mut LayerJson) -> Result<LayerKind, String> {
     let x_hi = l.list_or_empty("x_hi")?;
     let polygons = point_lists(l, "polygons", 3)?;
     let center_y = l.list_or_empty("center_y")?;
-    // The centre line runs over the band's own x if it fits.
+    // Use the band's `x` array for the center line when lengths match.
     let center_x = match l.list("center_x")? {
         Some(given) => given,
         None if center_y.len() == x.len() => x.clone(),

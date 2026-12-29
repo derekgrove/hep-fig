@@ -1,10 +1,10 @@
-//! `hep-fig stack`, `significance` and `cutflow2d`: the figures drawn per group of channels, or per set of signals.
-//! They share one set of options.
+//! Shared CLI handlers for `hep-fig stack`, `significance`, and `cutflow2d`.
 
 use std::path::{Path, PathBuf};
 
 use super::{is_wanted, say, CommandLine, Output, Stamp, Target};
 use crate::cutflow::{self, Mode, SumRow, Summation};
+use crate::files;
 use crate::groups::{Groups, Pattern};
 use crate::render::Canvas;
 use crate::shapes::{self, fit_name};
@@ -136,8 +136,8 @@ impl Args {
         })
     }
 
-    /// The style, with the stamp and the process table of the command line. In files, `--experiment none` keeps the
-    /// default status.
+    /// Builds the configured style with CLI stamp and process table overrides.
+    /// When writing files, `--experiment none` retains `default_status` for backwards compatibility.
     fn style(&self, default_status: &str, target: &Target) -> Result<Box<dyn Style>, String> {
         let mut style = self.stamp.style(&self.output, "ku")?;
         style.set_exp_label(match target {
@@ -150,7 +150,7 @@ impl Args {
         Ok(style)
     }
 
-    /// Save one figure whose path the style chose, for the case that `--out` is a directory.
+    /// Saves a single rendered canvas using the style-selected relative path when `--out` is a directory.
     fn save(&self, canvas: Canvas, path: PathBuf, target: &mut Target) -> Result<(), String> {
         let figure = Figure {
             name: path.with_extension(""),
@@ -167,7 +167,7 @@ impl Args {
         )
     }
 
-    /// The complaint when no group of the file `groups` has a `member` (channel or bin) of `source`.
+    /// Formats the error when no group in `groups` matches any `member` (channel or bin) of `source`.
     fn no_match(&self, groups: &Path, member: &str, source: &Path) -> String {
         if self.only.is_empty() {
             let (groups, source) = (groups.display(), source.display());
@@ -192,22 +192,22 @@ fn parse_fits(list: &str) -> Result<Vec<&'static str>, String> {
 }
 
 pub fn significance(args: &[String], target: &mut Target) -> Result<(), String> {
-    let a = Args::parse("significance", args, target)?;
-    let mut sets = significances::load(&significances::resolve(&a.input)?)?;
+    let opts = Args::parse("significance", args, target)?;
+    let mut sets = significances::load(&significances::resolve(&opts.input)?)?;
     sets.retain(|set| !set.points.is_empty());
     let selected: Vec<_> = sets
         .iter()
-        .filter(|set| is_wanted(&a.sets, &set.name))
+        .filter(|set| is_wanted(&opts.sets, &set.name))
         .collect();
     if selected.is_empty() {
         let names: Vec<&str> = sets.iter().map(|set| set.name.as_str()).collect();
         return Err(format!(
             "--set {} matches none of: {}",
-            a.sets.join(", "),
+            opts.sets.join(", "),
             names.join(", ")
         ));
     }
-    if a.list {
+    if opts.list {
         for set in selected {
             let name = match set.name.as_str() {
                 "" => "(one figure)",
@@ -217,30 +217,30 @@ pub fn significance(args: &[String], target: &mut Target) -> Result<(), String> 
         }
         return Ok(());
     }
-    let style = a.style("Simulation Preliminary", target)?;
+    let style = opts.style("Simulation Preliminary", target)?;
     let count = selected.len();
     let figures = format_args!("{count} figures");
-    target.check_count(count, figures, &a.output.path(), "pick one with --set")?;
+    target.check_count(count, figures, &opts.output.path(), "pick one with --set")?;
     for set in selected {
-        let path = style.significance_path(&set.name, &a.output.format);
-        a.save(style.significance(set)?, path, target)?;
+        let path = style.significance_path(&set.name, &opts.output.format);
+        opts.save(style.significance(set)?, path, target)?;
     }
     Ok(())
 }
 
 pub fn cutflow2d(args: &[String], target: &mut Target) -> Result<(), String> {
-    let a = Args::parse("cutflow2d", args, target)?;
-    let found = cutflow::resolve(&a.input)?;
-    let groups_path = a.groups.as_ref().or(found.groups.as_ref());
-    let groups_path = groups_path.ok_or_else(|| a.no_groups())?;
+    let opts = Args::parse("cutflow2d", args, target)?;
+    let found = cutflow::resolve(&opts.input)?;
+    let groups_path = opts.groups.as_ref().or(found.groups.as_ref());
+    let groups_path = groups_path.ok_or_else(|| opts.no_groups())?;
     let groups = Groups::load(groups_path)?;
     let yields = cutflow::load(&found.yields)?;
     let mut selected = cutflow::group(&yields, &groups);
-    selected.retain(|group| is_wanted(&a.only, &group.name));
+    selected.retain(|group| is_wanted(&opts.only, &group.name));
     if selected.is_empty() {
-        return Err(a.no_match(groups_path, "bin", &found.yields));
+        return Err(opts.no_match(groups_path, "bin", &found.yields));
     }
-    if a.list {
+    if opts.list {
         for group in &selected {
             let (bins, processes) = (group.bins.len(), group.processes.len());
             say(format_args!(
@@ -250,18 +250,24 @@ pub fn cutflow2d(args: &[String], target: &mut Target) -> Result<(), String> {
         }
         return Ok(());
     }
-    let lumi = a.lumi.or(found.lumi).ok_or_else(|| {
+    let lumi = opts.lumi.or(found.lumi).ok_or_else(|| {
         format!(
             "the luminosity is not known: pass --lumi N (fb^-1; it is only written in the colour-axis title)\n  e.g. hep-fig cutflow2d {} --lumi <fb^-1>",
-            a.input.display()
+            opts.input.display()
         )
     })?;
-    let style = a.style("Preliminary", target)?;
+    let style = opts.style("Preliminary", target)?;
     let mut tables = Vec::new();
     for group in &selected {
-        tables.extend(a.modes.iter().filter_map(|&mode| {
+        tables.extend(opts.modes.iter().filter_map(|&mode| {
             let summation = Summation::Plain;
-            group.table_with_options(mode, yields.has_data, summation, &a.signals, &a.sum_rows)
+            group.table_with_options(
+                mode,
+                yields.has_data,
+                summation,
+                &opts.signals,
+                &opts.sum_rows,
+            )
         }));
     }
     if tables.is_empty() {
@@ -272,36 +278,36 @@ pub fn cutflow2d(args: &[String], target: &mut Target) -> Result<(), String> {
     target.check_count(
         count,
         figures,
-        &a.output.path(),
+        &opts.output.path(),
         "pick one with --group and --mode",
     )?;
     for table in &tables {
-        let path = style.cutflow2d_path(&table.group, table.mode.name(), &a.output.format);
-        a.save(style.cutflow2d(table, lumi)?, path, target)?;
+        let path = style.cutflow2d_path(&table.group, table.mode.name(), &opts.output.format);
+        opts.save(style.cutflow2d(table, lumi)?, path, target)?;
     }
     Ok(())
 }
 
 pub fn stack(args: &[String], target: &mut Target) -> Result<(), String> {
-    let a = Args::parse("stack", args, target)?;
-    let (source, found_groups) = resolve_shapes(&a.input)?;
-    let labels = match &a.labels {
+    let opts = Args::parse("stack", args, target)?;
+    let (source, found_groups) = resolve_shapes(&opts.input)?;
+    let labels = match &opts.labels {
         Some(path) => StackLabels::load(path)?,
         None => Vec::new(),
     };
-    let (groups, groups_path) = match (a.groups.clone().or(found_groups), &a.labels) {
+    let (groups, groups_path) = match (opts.groups.clone().or(found_groups), &opts.labels) {
         (Some(path), _) => (Groups::load(&path)?, path),
         (None, Some(path)) => (groups_of(&labels), path.clone()),
-        (None, None) => return Err(a.no_groups()),
+        (None, None) => return Err(opts.no_groups()),
     };
-    let style = a.style("Preliminary", target)?;
-    let shapes = shapes::load(&source, &a.fits)?;
+    let style = opts.style("Preliminary", target)?;
+    let shapes = shapes::load(&source, &opts.fits)?;
     let mut selected = groups.assign(&shapes.channels);
-    selected.retain(|(group, _)| is_wanted(&a.only, &group.name));
+    selected.retain(|(group, _)| is_wanted(&opts.only, &group.name));
     if selected.is_empty() {
-        return Err(a.no_match(&groups_path, "channel", &source));
+        return Err(opts.no_match(&groups_path, "channel", &source));
     }
-    if a.list {
+    if opts.list {
         for (group, channels) in &selected {
             say(format_args!(
                 "{:<45} {:>3} channels",
@@ -311,16 +317,16 @@ pub fn stack(args: &[String], target: &mut Target) -> Result<(), String> {
         }
         return Ok(());
     }
-    let (n_groups, n_fits) = (selected.len(), a.fits.len());
+    let (n_groups, n_fits) = (selected.len(), opts.fits.len());
     let count = n_groups * n_fits;
     let figures = format_args!("{count} figures ({n_groups} groups x {n_fits} fits)");
     target.check_count(
         count,
         figures,
-        &a.output.path(),
+        &opts.output.path(),
         "pick one with --group and --fit",
     )?;
-    for &fit in &a.fits {
+    for &fit in &opts.fits {
         let yields = shapes
             .fit(fit)
             .ok_or_else(|| format!("{}: no {fit}", source.display()))?;
@@ -340,16 +346,16 @@ pub fn stack(args: &[String], target: &mut Target) -> Result<(), String> {
                 all_groups: &groups.groups,
                 labels: given,
                 fit,
-                stack: stack::build_with_signals(yields, &channels, &groups.merges, &a.signals),
+                stack: stack::build_with_signals(yields, &channels, &groups.merges, &opts.signals),
             })?;
-            let path = style.stack_path(&group.name, fit, &a.output.format);
-            a.save(canvas, path, target)?;
+            let path = style.stack_path(&group.name, fit, &opts.output.format);
+            opts.save(canvas, path, target)?;
         }
     }
     Ok(())
 }
 
-/// One group per figure of a labels file.
+/// Builds one channel group per figure entry in a labels file.
 fn groups_of(labels: &[(String, StackLabels)]) -> Groups {
     let group = |(name, labels): &(String, StackLabels)| Pattern {
         name: name.clone(),
@@ -362,7 +368,7 @@ fn groups_of(labels: &[(String, StackLabels)]) -> Groups {
     }
 }
 
-/// The channels in the order of the labels file, which must list exactly those of the input.
+/// Validates that `labels.channels` matches `found` as a set and returns them in labels-file order.
 fn listed_channels(
     figure: &str,
     labels: &StackLabels,
@@ -383,7 +389,7 @@ fn listed_channels(
     Ok(labels.channels.clone())
 }
 
-/// The shapes file and (if found) the groups file behind an input path.
+/// Resolves an input path to its shapes file and optional auto-discovered groups file.
 fn resolve_shapes(input: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
     let shown = input.display();
     if !input.exists() {
@@ -397,7 +403,7 @@ fn resolve_shapes(input: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
         let groups = input.join("groups.toml");
         return Ok((json, groups.is_file().then_some(groups)));
     }
-    let cards = paths_in(&input.join("datacards")).into_iter();
+    let cards = files::entries(&input.join("datacards")).into_iter();
     let mut roots: Vec<PathBuf> = cards
         .map(|card| card.join("fitDiagnostics.Test.root"))
         .filter(|root| root.is_file())
@@ -407,7 +413,7 @@ fn resolve_shapes(input: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
             "{shown}: found neither diagnostics.json nor datacards/*/fitDiagnostics.Test.root here"
         )),
         1 => {
-            let configs = paths_in(&input.join("configs"));
+            let configs = files::entries(&input.join("configs"));
             Ok((
                 roots.remove(0),
                 configs.into_iter().find(|path| is_pattern_file(path)),
@@ -423,15 +429,7 @@ fn resolve_shapes(input: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
     }
 }
 
-/// What a directory holds, sorted; nothing if it cannot be read.
-fn paths_in(directory: &Path) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(directory).into_iter().flatten().flatten();
-    let mut paths: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
-    paths.sort();
-    paths
-}
-
-/// `*FDpattern*.yaml`: the channel groups of a run directory.
+/// Matches `*FDpattern*.yaml` / `*.yml` channel-group configs inside a run directory.
 fn is_pattern_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|name| name.to_str());
     name.is_some_and(|name| {

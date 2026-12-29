@@ -49,13 +49,13 @@ impl Histogram {
         self.xaxis.bins
     }
 
-    /// The low and high edge of a bin whose edges are listed.
+    /// Returns `(low, high)` edges for 1-based bin `i` when variable bin edges are present.
     fn listed_edges(&self, i: usize) -> Option<(f64, f64)> {
         let is_listed = !self.edges.is_empty() && (1..=self.bins()).contains(&i);
         is_listed.then(|| (self.edges[i - 1], self.edges[i]))
     }
 
-    /// The bin width of an axis with equal bins.
+    /// Uniform bin width `(max - min) / nbins`.
     fn equal_width(&self) -> f64 {
         (self.xaxis.max - self.xaxis.min) / self.xaxis.bins as f64
     }

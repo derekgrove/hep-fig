@@ -136,7 +136,7 @@ impl RocSpec {
         files::read(path, Self::from_json)
     }
 
-    /// What the y axis shows for a background efficiency.
+    /// Transforms a background efficiency value according to the active y-axis mode.
     fn y_of(&self, bkg_eff: f64) -> f64 {
         if self.rejection {
             1.0 / bkg_eff
@@ -145,7 +145,7 @@ impl RocSpec {
         }
     }
 
-    /// The y range in whole decades around the curves, or 0 to 1 on a linear axis.
+    /// Computes the y-axis range (whole decades on log-y, or `[0, 1]` on linear-y).
     fn y_range(&self) -> (f64, f64) {
         let values = self.curves.iter().flat_map(|c| &c.bkg_eff);
         let shown = values.filter(|&&b| b > 0.0).map(|&b| self.y_of(b));
@@ -161,7 +161,7 @@ impl RocSpec {
 }
 
 impl WorkingPoint {
-    /// `None` without both efficiencies.
+    /// Parses a working-point marker, returning `None` if either efficiency is missing.
     fn from_json(v: &Value, theme: Theme) -> Option<Self> {
         Some(WorkingPoint {
             label: v.string_at("label"),
@@ -195,7 +195,7 @@ pub fn trapezoidal_auc(sig_eff: &[f64], bkg_eff: &[f64]) -> f64 {
         .clamp(0.0, 1.0)
 }
 
-/// A working point's marker, and its label on the side that has room for it.
+/// Draws a working-point marker and places its label on whichever side has more room.
 fn draw_working_point(fig: &mut Sheet, wp: &WorkingPoint, y: f64, color: Color) {
     let marker = Marker {
         style: wp.marker,
@@ -254,7 +254,7 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
 
     fig.begin_clip();
     fig.ref_lines(&meta.vlines, &meta.hlines);
-    // a random guess passes signal and background alike
+    // Random-classifier diagonal where signal efficiency equals background efficiency.
     let random_line = (Color(0.55, 0.55, 0.55), 1.6, LineStyle::Dashed);
     if spec.show_random {
         let f = fig.frame;

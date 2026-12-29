@@ -204,7 +204,7 @@ pub fn root(i: i32) -> Option<Color> {
     if (51..=99).contains(&i) {
         return Some(saturated(280.0 - 5.6 * (i - 50) as f64));
     }
-    // the entry of a table of hues that holds index i: colours from `below` the base on, three bytes each
+    // Look up ROOT color index `i` in a hue wheel table (3 RGB bytes per entry, starting at `base - below`).
     fn wheel<const N: usize>(table: &[(i32, [u8; N])], below: i32, i: i32) -> Option<Color> {
         table.iter().find_map(|(base, bytes)| {
             let k = usize::try_from(i.checked_sub(base - below)?).ok()?;

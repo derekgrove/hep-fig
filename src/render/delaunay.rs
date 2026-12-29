@@ -322,7 +322,7 @@ pub fn triangulate(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
     mesh.triangles()
 }
 
-/// The smallest and the largest of `values` (infinite, the wrong way round, when there are none).
+/// Returns `(min, max)` over `values`, or `(INFINITY, NEG_INFINITY)` if empty.
 pub(super) fn bounds(values: impl Iterator<Item = f64>) -> (f64, f64) {
     values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
         (lo.min(v), hi.max(v))
@@ -356,8 +356,8 @@ pub(super) fn sub(u: [f64; 2], v: [f64; 2]) -> [f64; 2] {
     [u[0] - v[0], u[1] - v[1]]
 }
 
-/// The barycentric weights of `q` in the triangle a, b, c: those of a and b are cross products relative to c times
-/// the reciprocal of twice the area, that of c is what remains of 1.
+/// Barycentric weights of `q` in triangle `(a, b, c)`: `wa` and `wb` are cross products relative
+/// to `c` divided by twice the signed area, and `wc = 1 - wa - wb`.
 pub(super) fn weights(q: [f64; 2], [a, b, c]: [[f64; 2]; 3]) -> [f64; 3] {
     let inv = 1.0 / cross(sub(a, c), sub(b, c));
     let wa = cross(sub(q, c), sub(b, c)) * inv;
@@ -365,12 +365,12 @@ pub(super) fn weights(q: [f64; 2], [a, b, c]: [[f64; 2]; 3]) -> [f64; 3] {
     [wa, wb, 1.0 - wa - wb]
 }
 
-/// A `TGraph2D`'s interpolator.
+/// Delaunay surface interpolator matching ROOT's `TGraph2D`.
 pub struct Interpolator {
     pts: Vec<[f64; 2]>,
     z: Vec<f64>,
     tris: Vec<[usize; 3]>,
-    /// Where a point may be inside each triangle: its extent along x and y, widened by [`BOX`].
+    /// Per-triangle bounding boxes along x and y, padded by [`BOX`].
     boxes: Vec<[(f64, f64); 2]>,
     sx: Scale,
     sy: Scale,
@@ -414,10 +414,11 @@ impl Interpolator {
         self.tris.len()
     }
 
-    /// `TGraph2D::Interpolate(x, y)`: linear in the Delaunay triangle holding the point, else 0.
+    /// Evaluates `TGraph2D::Interpolate(x, y)`: linear barycentric interpolation inside the first
+    /// Delaunay triangle (in sorted order) containing `(x, y)`, or `0.0` outside the hull.
     ///
-    /// The value is `(wa za + wb zb) + wc zc` with the [`weights`] of the triangle's points, a, b, c counterclockwise
-    /// from the lowest. A point on an edge or a corner takes the first triangle (in sorted order) that holds it.
+    /// Computes `(wa * za + wb * zb) + wc * zc` using barycentric `weights` over vertices `(a, b, c)` ordered
+    /// counter-clockwise from the lowest vertex.
     pub fn interpolate(&self, x: f64, y: f64) -> f64 {
         let q = [self.sx.apply(x), self.sy.apply(y)];
         for (t, [(left, right), (low, high)]) in self.tris.iter().zip(&self.boxes) {
@@ -430,6 +431,82 @@ impl Interpolator {
             }
         }
         0.0
+    }
+
+    /// Evaluates the interpolator on a regular `(xs × ys)` grid, returning `values[ix][iy]` with
+    /// cells where `!include(xs[ix], ys[iy])` left as `0.0`.
+    ///
+    /// Rasterizes each triangle only over cells inside its padded bounding box, producing
+    /// bit-identical results to calling [`Self::interpolate`] on every grid cell while avoiding
+    /// `O(nx * ny * n_tris)` scans.
+    pub(crate) fn interpolate_grid(
+        &self,
+        xs: &[f64],
+        ys: &[f64],
+        include: impl Fn(f64, f64) -> bool,
+    ) -> Vec<Vec<f64>> {
+        let (nx, ny) = (xs.len(), ys.len());
+        let mut out = vec![vec![0.0; ny]; nx];
+        if self.tris.is_empty() || nx == 0 || ny == 0 {
+            return out;
+        }
+        let qx: Vec<f64> = xs.iter().map(|&x| self.sx.apply(x)).collect();
+        let qy: Vec<f64> = ys.iter().map(|&y| self.sy.apply(y)).collect();
+        let is_ordered =
+            |coords: &[f64]| coords.iter().all(|v| v.is_finite()) && coords.is_sorted();
+        let (x_sorted, y_sorted) = (is_ordered(&qx), is_ordered(&qy));
+
+        let mut filled = vec![false; nx * ny];
+        for (t, &[(left, right), (low, high)]) in self.tris.iter().zip(&self.boxes) {
+            let [a, b, c] = t.map(|k| self.pts[k]);
+            let ac = sub(a, c);
+            let bc = sub(b, c);
+            let inv = 1.0 / cross(ac, bc);
+            let (za, zb, zc) = (self.z[t[0]], self.z[t[1]], self.z[t[2]]);
+
+            let x_range = if x_sorted {
+                let start = qx.partition_point(|&v| v < left);
+                let end = qx.partition_point(|&v| v <= right);
+                start..end
+            } else {
+                0..nx
+            };
+            let y_range = if y_sorted {
+                let start = qy.partition_point(|&v| v < low);
+                let end = qy.partition_point(|&v| v <= high);
+                start..end
+            } else {
+                0..ny
+            };
+
+            for i in x_range {
+                let q0 = qx[i];
+                if !x_sorted && (q0 < left || q0 > right) {
+                    continue;
+                }
+                let cx = xs[i];
+                let col = &mut out[i];
+                let base = i * ny;
+                for j in y_range.clone() {
+                    let q1 = qy[j];
+                    if (!y_sorted && (q1 < low || q1 > high))
+                        || filled[base + j]
+                        || !include(cx, ys[j])
+                    {
+                        continue;
+                    }
+                    let qc = [q0 - c[0], q1 - c[1]];
+                    let wa = cross(qc, bc) * inv;
+                    let wb = cross(ac, qc) * inv;
+                    let wc = 1.0 - wa - wb;
+                    if wa > INSIDE && wb > INSIDE && wc > INSIDE {
+                        col[j] = wa * za + wb * zb + wc * zc;
+                        filled[base + j] = true;
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -453,6 +530,34 @@ mod tests {
         assert_eq!(it.triangles(), 4);
         assert_eq!(it.interpolate(0.25, 0.5), 0.75);
         assert_eq!(it.interpolate(2.0, 0.5), 0.0);
+    }
+
+    #[test]
+    fn interpolate_grid_matches_pointwise_interpolate_bit_for_bit() {
+        let it = Interpolator::new(
+            &[0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.5, 1.5],
+            &[0.0, 0.0, 0.0, 1.5, 1.5, 1.5, 0.7, 0.8],
+            &[0.0, 1.2, 0.0, 2.5, 0.0, 3.1, 1.7, 0.9],
+        );
+        let xs: Vec<f64> = (-2..=22).map(|i| i as f64 * 0.1).collect();
+        let ys: Vec<f64> = (-2..=17).map(|j| j as f64 * 0.1).collect();
+        let grid = it.interpolate_grid(&xs, &ys, |x, y| x - y >= -0.5);
+        for (i, &x) in xs.iter().enumerate() {
+            for (j, &y) in ys.iter().enumerate() {
+                let expected = if x - y >= -0.5 {
+                    it.interpolate(x, y)
+                } else {
+                    0.0
+                };
+                assert_eq!(
+                    grid[i][j].to_bits(),
+                    expected.to_bits(),
+                    "mismatch at ({x}, {y}): grid={} vs pointwise={}",
+                    grid[i][j],
+                    expected
+                );
+            }
+        }
     }
 
     #[test]

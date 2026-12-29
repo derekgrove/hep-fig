@@ -135,7 +135,7 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
         .map(|inset| inset_panel(&plane, inset, &layers))
         .transpose()?;
 
-    // A legend in the sidebar takes the place of the one inside the panel.
+    // A sidebar legend replaces the in-panel legend.
     let sidebar_blocks = spec.get("sidebar").and_then(|s| s.array_at("blocks"));
     let has_sidebar_legend = sidebar_blocks.into_iter().flatten().any(|block| {
         block
@@ -163,7 +163,7 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
     single_figure(figure, [main].into_iter().chain(inset).collect())
 }
 
-/// The zoomed panel inside the main one. Without layers of its own it repeats those of the main panel.
+/// Compiles a zoomed inset panel, inheriting layers from the main panel if it defines none.
 fn inset_panel(main: &Plane, inset: &Value, main_layers: &[Value]) -> Result<Value, String> {
     let spec = as_object(inset, format_args!("plane2d \"inset\""))?;
     let plane = Plane::new(spec, Some(main));
@@ -189,7 +189,7 @@ fn inset_panel(main: &Plane, inset: &Value, main_layers: &[Value]) -> Result<Val
         }
         layers
     };
-    // The colours mean the same as in the main panel, which has the colour bar.
+    // Share the main panel's color scale so the inset matches the main color bar.
     let main_colorbar = || {
         let mut colorbar = main.spec.get("colorbar")?.as_object()?.clone();
         colorbar.insert("show".into(), json!(false));
@@ -210,19 +210,19 @@ fn inset_panel(main: &Plane, inset: &Value, main_layers: &[Value]) -> Result<Val
     ))
 }
 
-/// A panel's part of the plane.
+/// Compiled layers and resolved `(x_range, y_range)` for a 2D plane panel.
 struct Plane<'a> {
     spec: &'a Object,
     x_range: Option<(f64, f64)>,
     y_range: Option<(f64, f64)>,
     log_x: bool,
     log_y: bool,
-    /// The ranges in x and y, estimated from the data where the spec does not give them.
+    /// Resolved x and y bounds (explicit or inferred from layer coordinates).
     bounds: [(f64, f64); 2],
 }
 
 impl<'a> Plane<'a> {
-    /// `parent` has the ranges and scales that `spec` leaves out.
+    /// Compiles a 2D plane panel, inheriting missing ranges and scales from `parent`.
     fn new(spec: &'a Object, parent: Option<&Plane>) -> Self {
         let x_range = spec.range_at("x_range").or_else(|| parent?.x_range);
         let y_range = spec.range_at("y_range").or_else(|| parent?.y_range);
@@ -284,7 +284,7 @@ impl<'a> Plane<'a> {
         Ok(layers)
     }
 
-    /// Push `regions`, a list or an object with a field for every kind, and the regions beside it.
+    /// Appends shaded regions from `regions` (array or keyed object) and sibling region keys.
     fn push_regions(&self, layers: &mut Vec<Value>) -> Result<(), String> {
         let spec = self.spec;
         match spec.given("regions") {
@@ -319,8 +319,7 @@ impl<'a> Plane<'a> {
         Ok(())
     }
 
-    /// Push an entry of the list `regions`: `{"vspan": {..}}`, or the fields themselves with a `kind`, which can be
-    /// left out where the other fields tell it.
+    /// Appends one entry from `regions` (`{"vspan": ...}` wrapper or flat object with explicit/inferred `kind`).
     fn push_listed_region(
         &self,
         layers: &mut Vec<Value>,
@@ -353,7 +352,7 @@ impl<'a> Plane<'a> {
         self.push_region(layers, kind, item, &name)
     }
 
-    /// Push a `vspan`, an `hspan` or a forbidden wedge.
+    /// Appends a `vspan`, `hspan`, or kinematic forbidden wedge layer.
     fn push_region(
         &self,
         layers: &mut Vec<Value>,
@@ -372,7 +371,7 @@ impl<'a> Plane<'a> {
         Ok(())
     }
 
-    /// Push the part of the plane on one side of the line y = `slope` x + `intercept`, and its text along that line.
+    /// Appends the half-plane polygon bounded by `y = slope * x + intercept` and its rotated label.
     fn push_wedge(&self, layers: &mut Vec<Value>, src: &Object) {
         let slope = src.f64_at("slope").unwrap_or(1.0);
         let intercept = src.f64_at("intercept").unwrap_or(0.0);
@@ -421,7 +420,7 @@ impl<'a> Plane<'a> {
         }
     }
 
-    /// A point just inside the wedge at the middle of its edge. `ends` are where the edge meets the bounds.
+    /// Computes a label anchor inset slightly from the midpoint of the clipped wedge boundary `ends`.
     fn wedge_text_position(
         &self,
         ends: &[(f64, f64)],
@@ -448,7 +447,7 @@ impl<'a> Plane<'a> {
             let factor = (y_max / y_min).powf(0.032);
             (x, if is_above { y * factor } else { y / factor })
         } else if !self.log_x && has_size(width) && has_size(height) {
-            // Away from the edge at a right angle as it is drawn, so that a steep edge keeps the same distance.
+            // Offset perpendicular in normalized axis space so steep boundaries keep uniform visual clearance.
             let (du, dv) = ((b.0 - a.0) / width, (b.1 - a.1) / height);
             let length = du.hypot(dv).max(1e-9);
             let distance = side * 0.024;
@@ -466,7 +465,7 @@ impl<'a> Plane<'a> {
 
 const WEDGE: &str = "forbidden_wedge";
 
-/// Push the expected and the observed curve of a contour, or the contour itself if it is a single curve.
+/// Appends observed and expected contour curves (or a single curve layer when not paired).
 fn push_contour(layers: &mut Vec<Value>, item: &Value, index: usize) -> Result<(), String> {
     let src = as_object(item, format_args!("plane2d contours[{index}]"))?;
     let zorder = src.f64_at("zorder").unwrap_or(8.0);
@@ -529,8 +528,7 @@ fn push_contour(layers: &mut Vec<Value>, item: &Value, index: usize) -> Result<(
     Ok(())
 }
 
-/// The fields that make a curve run along `points`: a list of points, a list of such lists, or an object with either
-/// `x` and `y` or `segments`.
+/// Normalizes polyline input (point list, segment list, or `{x, y}` / `{segments}` object) into layer fields.
 fn curve_along(points: &Value, name: &str) -> Result<Object, String> {
     let fields = match points {
         Value::Array(list) => {
@@ -561,8 +559,8 @@ fn curve_along(points: &Value, name: &str) -> Result<Object, String> {
 
 type Points = Vec<(f64, f64)>;
 
-/// The part of a rectangle above (or below) the line y = `slope` x + `intercept`, and the points where the line meets
-/// the sides of the rectangle.
+/// Clips rectangle `[x0, x1] × [y0, y1]` to the half-plane above (or below) `y = slope * x + intercept`,
+/// returning the clipped polygon vertices and the boundary intersection points.
 fn clip_to_half_plane(
     [(x_min, x_max), (y_min, y_max)]: [(f64, f64); 2],
     slope: f64,
@@ -611,7 +609,7 @@ fn clip_to_half_plane(
     (polygon, on_line)
 }
 
-/// The least and the greatest of some numbers.
+/// Running `(min, max)` accumulator over finite coordinates.
 struct Extent(f64, f64);
 
 impl Extent {
@@ -619,7 +617,7 @@ impl Extent {
         *self = Extent(self.0.min(x), self.1.max(x));
     }
 
-    /// Add a list of numbers, unless it has anything else in it.
+    /// Extends bounds with all numeric elements of a JSON array.
     fn add_list(&mut self, v: Option<&Value>) {
         let numbers = v.and_then(|v| number_list(v, format_args!("")).ok());
         for x in numbers.into_iter().flatten() {
@@ -636,7 +634,7 @@ impl Extent {
     }
 }
 
-/// How far the data of a plane reach.
+/// Accumulates `(x, y)` data extents across all layers of a 2D plane spec.
 struct Extents {
     x: Extent,
     y: Extent,
@@ -679,7 +677,7 @@ impl Extents {
         extents
     }
 
-    /// Whether `v` was a point.
+    /// Extends bounds with `[x, y]` if `v` is a 2-number point array, returning `true` when matched.
     fn add_point(&mut self, v: &Value) -> bool {
         let Some((x, y)) = number_pair(Some(v)) else {
             return false;
@@ -695,7 +693,7 @@ impl Extents {
         }
     }
 
-    /// Add the points of [`curve_along`].
+    /// Extends bounds with all coordinates in a curve/contour value accepted by [`curve_along`].
     fn add_curves(&mut self, v: &Value) {
         for item in v.as_array().into_iter().flatten() {
             if !self.add_point(item) {

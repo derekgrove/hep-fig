@@ -100,7 +100,7 @@ impl TableLabels {
     }
 }
 
-/// The object at `key`, if any, with every entry read by `read`; one it cannot read is an error.
+/// Parses an optional JSON object at `key` using `read` for every entry, propagating any parse error.
 fn section<T>(
     v: &Value,
     key: &str,
@@ -292,7 +292,7 @@ fn draw_with_preset(
     let top_px = TOP as f64 * H;
     let frame_h = (1.0 - BOTTOM as f64 - TOP as f64) * H;
 
-    // the nominal size of the numbers; `paint` fits them to the cells
+    // Nominal cell text size; `paint` shrinks it to fit within cells as needed.
     let by_columns = 0.04 - 0.0016 * columns.saturating_sub(10) as f64;
     let by_height = 0.75 * frame_h / (ny.max(1) as f64 * H);
     let by_width = 0.34 * (frame_w / nx.max(1) as f64) / W;
@@ -319,7 +319,7 @@ fn draw_with_preset(
         palette: palette.as_deref(),
         auto_contrast: is_generic,
     };
-    // the page grows to the right and downwards until the tilted column labels fit, and the brackets under them
+    // Expand canvas width and height as needed so tilted column labels and brackets never clip.
     let (x_size, _) = x_label_layout(&look);
     let (labels_right, labels_bottom) = x_label_bounds(&look, x_size);
     if labels_right + 6.0 > w {
@@ -347,7 +347,7 @@ fn draw_with_preset(
     let header_y = (1.0 - 0.965) * H;
     p.write(cms_label, f.x0, header_y, 0.04, 11);
 
-    // the title at the top right, in the room the label leaves
+    // Place the table title at top-right within the space left by the stamp.
     let key = file_key(&t.group);
     let title = match labels.group_titles.get(&key) {
         Some(given) => given.clone(),
@@ -426,7 +426,7 @@ fn python_str(v: f64) -> String {
     }
 }
 
-/// The R_ISR lower edge of a bin name ([`risr_of`] in percent), 9.99 without one.
+/// Extracts the `R_ISR` lower edge from a bin name ([`risr_of`] in percent), or `9.99` if absent.
 fn risr(b: &str) -> f64 {
     risr_of(b).map_or(9.99, |percent| percent as f64 / 100.0)
 }
@@ -436,7 +436,7 @@ fn risr(b: &str) -> f64 {
 /// none is found.
 fn short_label(b: &str) -> String {
     const PERP: &str = "M_{#font[122]{^}}";
-    // the digits at the start of `s`, when a `_` follows them
+    // Leading digits of `s` immediately followed by `_`.
     fn ended(s: &str) -> Option<&str> {
         let digits = leading_digits(s);
         (!digits.is_empty() && s[digits.len()..].starts_with('_')).then_some(digits)

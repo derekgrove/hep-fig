@@ -1,16 +1,16 @@
-//! Bin edges: checking them, making them, filling them.
+//! Bin edge validation, generation, and lookup helpers.
 
 use serde_json::Value;
 
 use crate::json::Fields;
 
-/// At least two edges, each above the one before.
+/// Returns `true` if `edges` has at least two elements and is strictly increasing.
 pub(crate) fn rising(edges: &[f64]) -> bool {
     edges.len() >= 2 && edges.windows(2).all(|w| w[0] < w[1])
 }
 
-/// `n` bins from `lo` to `hi`, equally wide on a linear or on a logarithmic axis. `what` names the binning in the
-/// error for an empty range.
+/// Generates `n` equal-width (linear or logarithmic) bin edges spanning `[lo, hi]`.
+/// `what` describes the binning context in invalid-range errors.
 pub(crate) fn make_edges(
     lo: f64,
     hi: f64,
@@ -36,13 +36,13 @@ pub(crate) fn make_edges(
         .collect())
 }
 
-/// The middle of every bin.
+/// Returns bin midpoints for each adjacent pair in `edges`.
 pub(crate) fn bin_centers(edges: &[f64]) -> Vec<f64> {
     edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect()
 }
 
-/// The bin of `value`; the last edge belongs to the last bin. With `clamp`, values outside go to the first or last
-/// bin.
+/// Finds the 0-based bin index for `value` (the upper edge belongs to the last bin).
+/// When `clamp` is true, out-of-range values map to the first or last bin.
 pub(crate) fn find_bin(edges: &[f64], value: f64, clamp: bool) -> Option<usize> {
     let last = edges.len() - 2;
     if value < edges[0] {
@@ -55,7 +55,7 @@ pub(crate) fn find_bin(edges: &[f64], value: f64, clamp: bool) -> Option<usize> 
     }
 }
 
-/// The smallest and largest of the finite values; of the positive ones only, for a log axis.
+/// Returns `(min, max)` over finite values (strictly positive only when `log` is true).
 pub(crate) fn extent(values: impl IntoIterator<Item = f64>, log: bool) -> Option<(f64, f64)> {
     let (lo, hi) = values
         .into_iter()
@@ -66,7 +66,7 @@ pub(crate) fn extent(values: impl IntoIterator<Item = f64>, log: bool) -> Option
     (lo <= hi).then_some((lo, hi))
 }
 
-/// The range to bin `samples` in: their extent, or some room around it if they are all the same.
+/// Returns the auto-binning range for `samples`, expanding zero-width spans slightly.
 pub(crate) fn sample_range(samples: &[f64], log: bool) -> Option<(f64, f64)> {
     let (lo, hi) = extent(samples.iter().copied(), log)?;
     Some(if (hi - lo).abs() >= 1e-12 {
@@ -78,7 +78,7 @@ pub(crate) fn sample_range(samples: &[f64], log: bool) -> Option<(f64, f64)> {
     })
 }
 
-/// Whether `key` asks for bins equally wide on a logarithmic axis; `None` if it does not say.
+/// Parses a binning-scale string at `key` (`"log"`/`"logarithmic"` vs. `"linear"`/`"lin"`).
 pub(crate) fn log_bins(v: &impl Fields, key: &str) -> Option<bool> {
     match v.str_at(key)?.to_ascii_lowercase().as_str() {
         "log" | "logarithmic" => Some(true),
@@ -87,7 +87,7 @@ pub(crate) fn log_bins(v: &impl Fields, key: &str) -> Option<bool> {
     }
 }
 
-/// Whether samples outside the bins count in the first and last one (`"flow": "clamp"`).
+/// Returns `true` when `"flow"` requests folding underflow/overflow into the edge bins.
 pub(crate) fn clamps_flow(v: &Value) -> bool {
     let flow = v.str_at("flow").map(str::to_ascii_lowercase);
     matches!(flow.as_deref(), Some("clamp" | "fold" | "include"))

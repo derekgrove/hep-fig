@@ -1,5 +1,5 @@
-//! The subcommands, each in its own file (`stack`, `significance` and `cutflow2d` share `workflow`), and what they have
-//! in common: walking the command line, the options every figure takes, and where the figures go.
+//! CLI subcommands (`stack`, `significance`, and `cutflow2d` live in `workflow`) and shared
+//! option parsing, output configuration, and rendering targets (disk or in-memory).
 
 pub mod impacts;
 pub mod limits;
@@ -21,17 +21,17 @@ use crate::render::canvas::save_pages;
 use crate::render::Canvas;
 use crate::styles::{self, Figure, Preset, Style};
 
-/// Print `text`; a closed stdout (e.g. `| head`) is not an error.
+/// Prints `text` to stdout, ignoring broken-pipe errors (e.g. `| head`).
 pub fn print(text: impl Display) {
     let _ = write!(std::io::stdout(), "{text}");
 }
 
-/// Print a line.
+/// Prints a single line to stdout.
 pub fn say(line: impl Display) {
     print(format_args!("{line}\n"));
 }
 
-/// The output options every figure takes.
+/// Output options shared across figure subcommands.
 #[derive(Debug, Clone)]
 pub struct Output {
     pub out: Option<PathBuf>,
@@ -42,18 +42,18 @@ pub struct Output {
 }
 
 impl Output {
-    /// `--out`, by default the directory `plots`.
+    /// Returns `--out`, defaulting to the `plots` directory.
     pub fn path(&self) -> PathBuf {
         self.out.clone().unwrap_or_else(|| "plots".into())
     }
 }
 
-/// A command line, read option by option. The input and the output options are taken in passing.
+/// Stateful CLI argument parser that handles common input/output flags automatically.
 pub struct CommandLine<'a> {
     args: std::slice::Iter<'a, String>,
-    /// The option read last.
+    /// Most recently read option flag.
     option: &'a str,
-    /// The command that explains the options, for error messages.
+    /// Help command shown in error messages (e.g. `"hep-fig limits --help"`).
     help: &'a str,
     input: Option<PathBuf>,
     pub output: Output,
@@ -76,7 +76,8 @@ impl<'a> CommandLine<'a> {
         }
     }
 
-    /// The next option that is the subcommand's own.
+    /// Advances to the next subcommand-specific option flag, consuming shared output flags and the
+    /// positional input path along the way.
     pub fn next_option(&mut self) -> Result<Option<&'a str>, String> {
         while let Some(arg) = self.args.next() {
             self.option = arg;
@@ -113,7 +114,7 @@ impl<'a> CommandLine<'a> {
         Ok(None)
     }
 
-    /// The value of the option read last.
+    /// Consumes the value argument for the current option flag.
     pub fn value(&mut self) -> Result<String, String> {
         let value = self.args.next().cloned();
         value.ok_or_else(|| format!("{} needs a value (see {})", self.option, self.help))
@@ -123,14 +124,14 @@ impl<'a> CommandLine<'a> {
         self.value().map(PathBuf::from)
     }
 
-    /// The luminosity of `--lumi`.
+    /// Parses the `--lumi` numeric value in fb^-1.
     pub fn lumi(&mut self) -> Result<f64, String> {
         let value = self.value()?;
         let number = value.parse();
         number.map_err(|_| format!("--lumi needs a number (fb^-1), got '{value}'"))
     }
 
-    /// The tables of `--mode`.
+    /// Parses a comma-separated `--mode` list.
     pub fn modes(&mut self) -> Result<Vec<Mode>, String> {
         let known = "yield, raw, effective, Zbi, SoverSqrtB, SoB";
         let list = self.value()?;
@@ -149,19 +150,19 @@ impl<'a> CommandLine<'a> {
         })
     }
 
-    /// The complaint about the option read last.
+    /// Formats an unknown-option error for the most recently read flag.
     pub fn unknown(&self) -> String {
         format!("unknown option {} (see {})", self.option, self.help)
     }
 
-    /// The input; `what` it should be is said in the complaint if there is none.
+    /// Returns the positional input path, or an error naming `what` if missing.
     pub fn input(&self, what: &str) -> Result<PathBuf, String> {
         let input = self.input.clone();
         input.ok_or_else(|| format!("missing {what} (see {})", self.help))
     }
 }
 
-/// The options about the experiment's stamp on a figure.
+/// Experiment stamp options (`--experiment`, `--status`, `--exp-label`).
 #[derive(Debug, Default)]
 pub struct Stamp {
     pub experiment: Option<Experiment>,
@@ -170,7 +171,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// Take the option read last, if it is one about the stamp.
+    /// Consumes `option` if it is a stamp flag, returning `true` when handled.
     pub fn take(&mut self, option: &str, line: &mut CommandLine) -> Result<bool, String> {
         match option {
             "--experiment" | "--exp" => self.experiment = Some(line.experiment()?),
@@ -181,7 +182,7 @@ impl Stamp {
         Ok(true)
     }
 
-    /// The stamp's text, if any of the options was given. An experiment of `none` has no default status.
+    /// Formats the experiment stamp if any stamp option was set (`Experiment::None` omits `default_status`).
     pub fn text(&self, default_status: &str) -> Option<String> {
         let default_status = match self.experiment {
             Some(Experiment::None) => "",
@@ -190,7 +191,7 @@ impl Stamp {
         self.text_with_status(default_status)
     }
 
-    /// The same, with this default status also for `none`.
+    /// Formats the experiment stamp, keeping `default_status` even for `Experiment::None`.
     pub fn text_with_status(&self, default_status: &str) -> Option<String> {
         if self.label.is_some() {
             return self.label.clone();
@@ -202,7 +203,7 @@ impl Stamp {
         Some(experiment.format_stamp(self.status.as_deref().unwrap_or(default_status)))
     }
 
-    /// The style of `output` (by default `default_name`), set to this experiment and the preset that goes with it.
+    /// Resolves the requested style (defaulting to `default_name`) and applies experiment and preset settings.
     pub fn style(&self, output: &Output, default_name: &str) -> Result<Box<dyn Style>, String> {
         let mut style = styles::by_name(output.style.as_deref().unwrap_or(default_name))?;
         style.set_experiment(self.experiment);
@@ -211,30 +212,30 @@ impl Stamp {
     }
 }
 
-/// Whether `name` is asked for: it matches one of the wildcard patterns, or there are none.
+/// Returns `true` if `patterns` is empty or any wildcard pattern matches `name`.
 pub fn is_wanted(patterns: &[String], name: &str) -> bool {
     patterns.is_empty() || patterns.iter().any(|pattern| wildcard(pattern, name))
 }
 
 const FORMATS: [&str; 3] = ["pdf", "png", "svg"];
 
-/// Whether `out` names one file (by its extension).
+/// Returns `true` when `out` has an explicit figure file extension (`.pdf`, `.png`, or `.svg`).
 fn is_file(out: &Path) -> bool {
     let extension = out.extension().and_then(|e| e.to_str());
     extension.is_some_and(|e| FORMATS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// `<parent directory>` of an input file: the subdirectory for its figures when there are several inputs.
+/// Returns the parent directory name of `file`, used as a subdirectory when processing multiple inputs.
 pub fn folder_name(file: &Path) -> PathBuf {
     let folder = file.parent().and_then(Path::file_name);
     folder.map(PathBuf::from).unwrap_or_default()
 }
 
-/// Where the figures of a command go.
+/// Output destination for rendered figures.
 pub enum Target {
-    /// To files, whose paths are printed unless `quiet`.
+    /// Write rendered files to disk, printing each written path unless `quiet` is true.
     Files { quiet: bool, written: Vec<PathBuf> },
-    /// To memory: what Python asks for.
+    /// Collect rendered canvases in memory (used by the Python bindings and tests).
     #[cfg_attr(not(any(test, feature = "python")), allow(dead_code))]
     Memory(Vec<Canvas>),
 }
@@ -245,7 +246,7 @@ impl Target {
         Target::Files { quiet, written }
     }
 
-    /// `--list` prints, so it makes no sense for figures in memory.
+    /// Rejects `--list` when rendering in memory.
     pub fn check_list(&self) -> Result<(), String> {
         match self {
             Target::Files { .. } => Ok(()),
@@ -255,8 +256,7 @@ impl Target {
         }
     }
 
-    /// Refuse an `--out` that names one file when there are more figures, described by `figures`. `hint` is the way out
-    /// besides giving a directory.
+    /// Rejects a single-file `--out` path when writing multiple figures, including `hint` in the error.
     pub fn check_count(
         &self,
         count: usize,
@@ -273,8 +273,8 @@ impl Target {
         Ok(())
     }
 
-    /// Save figures under `out` (a directory: `<out>/<name>.<format>`), or as the one file `out` names when there is
-    /// exactly one.
+    /// Saves figures into directory `out` (`<out>/<name>.<format>`), or to `out` directly if it
+    /// names a single file and `figures.len() == 1`.
     pub fn save(
         &mut self,
         figures: Vec<Figure>,
@@ -295,7 +295,7 @@ impl Target {
         Ok(())
     }
 
-    /// Save the pages of one figure as `path`: one PDF, or one PNG or SVG per page.
+    /// Saves one figure's pages to `path` (a single multi-page PDF, or numbered PNG/SVG files).
     pub fn save_as(&mut self, pages: Vec<Canvas>, path: &Path, dpi: f64) -> Result<(), String> {
         match self {
             Target::Memory(all) => all.extend(pages),
@@ -311,10 +311,10 @@ impl Target {
     }
 }
 
-/// A subcommand: takes its arguments and sends its figures to the target.
+/// Subcommand handler dispatching parsed arguments to a [`Target`].
 type Command = fn(&[String], &mut Target) -> Result<(), String>;
 
-/// The commands that draw the results of fits, by name.
+/// Looks up a fit-workflow subcommand handler by name.
 pub fn workflow_command(name: &str) -> Option<Command> {
     Some(match name {
         "stack" => workflow::stack,
@@ -330,7 +330,7 @@ pub fn workflow_command(name: &str) -> Option<Command> {
     })
 }
 
-/// The pages of one of these commands, without writing files.
+/// Renders a fit workflow directly into in-memory [`Canvas`] pages without writing files.
 #[cfg(any(test, feature = "python"))]
 pub fn render_workflow(kind: &str, args: &[String]) -> Result<Vec<Canvas>, String> {
     let name = kind.trim().to_ascii_lowercase();

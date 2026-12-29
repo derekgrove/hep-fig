@@ -44,8 +44,8 @@ pub fn draw_json(text: &str) -> Result<(Canvas, Option<PathBuf>), String> {
     draw_json_with_preset(text, None)
 }
 
-/// Parse a points JSON spec with an optional CLI `--preset` override and render its [`Canvas`] in memory. Also returns
-/// the spec's own `path`.
+/// Parses a points JSON spec with an optional CLI `--preset` override, rendering its [`Canvas`] in
+/// memory and returning any embedded default `path`.
 pub fn draw_json_with_preset(
     text: &str,
     preset: Option<Preset>,
@@ -91,7 +91,7 @@ pub fn draw_json_with_preset(
     Ok((canvas, spec.str_at("path").map(PathBuf::from)))
 }
 
-/// One fit: `[legend, {signal: Z or null}]`.
+/// Parses one series entry: `[legend, {signal: Z or null}]`.
 fn read_series(fit: &Value) -> Result<Series, String> {
     let legend = fit.get(0).and_then(Value::as_str);
     let z = fit.get(1).and_then(Value::as_object);

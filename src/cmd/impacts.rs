@@ -116,7 +116,7 @@ pub fn run(args: &[String], target: &mut Target) -> Result<(), String> {
     Ok(())
 }
 
-/// `<dir>/<dir name>.txt` next to an impacts file, if it is there.
+/// Returns `<dir>/<dir_name>.txt` adjacent to an impacts file, if present.
 fn datacard_beside(file: &Path) -> Option<PathBuf> {
     let folder = file.parent()?;
     let card = folder.join(format!("{}.txt", folder.file_name()?.to_str()?));

@@ -40,7 +40,7 @@ impl Color {
         }
     }
 
-    /// From components in 0..=255.
+    /// Constructs an RGB [`Color`] from 0..=255 channel bytes.
     pub(super) fn bytes(rgb: [u8; 3]) -> Color {
         let [r, g, b] = rgb.map(|v| v as f64 / 255.0);
         Color(r, g, b)
@@ -189,14 +189,14 @@ impl StrokeStyle {
     }
 }
 
-/// Append the text of `{v:.4}`. Nearly every number of a figure goes through here; for one of ordinary size, exact
-/// arithmetic in 64 bits is several times faster than the general formatter.
+/// Appends `v` formatted identically to `{v:.4}`.
+/// Uses exact 64-bit integer arithmetic for `|v| < 1e12`, avoiding `std::fmt` overhead on hot SVG paths.
 fn push_number(out: &mut String, v: f64) {
     if v.is_nan() || v.abs() >= 1e12 {
         let _ = write!(out, "{v:.4}");
         return;
     }
-    // |v| in ten-thousandths is its mantissa times 625, over 2 to the power `shift`
+    // |v| * 10^4 = (mantissa * 5^4) / 2^shift = (mantissa * 625) / 2^(1071 - biased_exp).
     let bits = v.to_bits();
     let scaled = ((bits & ((1 << 52) - 1)) | (1 << 52)) * 625;
     let shift = 1071 - ((bits >> 52) & 0x7ff);
@@ -204,7 +204,7 @@ fn push_number(out: &mut String, v: f64) {
     if shift < 64 {
         units = scaled >> shift;
         let (rest, half) = (scaled & ((1 << shift) - 1), 1 << (shift - 1));
-        // a tie goes to the even digit
+        // Round half to even.
         if rest > half || (rest == half && units % 2 == 1) {
             units += 1;
         }
@@ -212,7 +212,7 @@ fn push_number(out: &mut String, v: f64) {
     if v.is_sign_negative() {
         out.push('-');
     }
-    // the digits from the last to the first, at least one of them before the point
+    // Emit decimal digits right-to-left, ensuring at least one digit precedes the decimal point.
     let mut text = [0u8; 20];
     let mut start = text.len();
     while units > 0 || text.len() - start < 6 {
@@ -227,12 +227,12 @@ fn push_number(out: &mut String, v: f64) {
     out.extend(text[start..].iter().map(|&b| b as char));
 }
 
-/// Whether an XML document may hold `c` at all.
+/// Returns whether `c` is a valid XML 1.0 character.
 fn is_xml(c: char) -> bool {
     !matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
 }
 
-/// Whether `c` can make a stretch of text run from right to left: the letters of such scripts and the controls.
+/// Returns whether `c` can trigger right-to-left shaping (RTL script letters or bidi control characters).
 fn is_right_to_left(c: char) -> bool {
     matches!(c,
         '\u{590}'..='\u{8ff}'
@@ -241,9 +241,8 @@ fn is_right_to_left(c: char) -> bool {
         | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
 }
 
-/// Whether `c` can be one of several glyphs in a cluster: a combining accent or an invisible character (what the
-/// standard library does not print as it is), a letter of a script with vowel signs, half a flag, a skin colour, or a
-/// negated sign, which is drawn as the sign and a stroke when a font lacks it.
+/// Returns whether `c` can participate in a multi-glyph cluster (combining marks, invisible format
+/// chars, complex-script vowel signs, emoji flag/skin-tone modifiers, or decomposed negated symbols).
 fn is_joining(c: char) -> bool {
     (c.escape_debug().len() > 2 && !c.is_whitespace())
         || matches!(c,
@@ -252,7 +251,7 @@ fn is_joining(c: char) -> bool {
             | '↚' | '↛' | '↮' | '⇎' | '≉' | '≮'..='≱')
 }
 
-/// Append `c`, escaped when XML gives it a meaning.
+/// Appends `c` to `out`, escaping XML special characters.
 fn push_escaped(out: &mut String, c: char) {
     match c {
         '&' => out.push_str("&amp;"),
@@ -263,7 +262,7 @@ fn push_escaped(out: &mut String, c: char) {
     }
 }
 
-/// An SVG element being written: the attributes one after the other, then [`Element::end`].
+/// Builder that streams an SVG element and its attributes directly into a shared buffer.
 struct Element<'a>(&'a mut String);
 
 impl<'a> Element<'a> {
@@ -273,12 +272,12 @@ impl<'a> Element<'a> {
         Element(out)
     }
 
-    /// Close the element, with nothing inside it.
+    /// Terminates a self-closing SVG element (`/>\n`).
     fn end(self) {
         self.0.push_str("/>\n");
     }
 
-    /// Text as it is.
+    /// Appends raw SVG attribute text verbatim.
     fn raw(self, text: &str) -> Self {
         self.0.push_str(text);
         self
@@ -290,7 +289,7 @@ impl<'a> Element<'a> {
         e.raw("\"")
     }
 
-    /// The corner and size of a rectangle.
+    /// Appends rectangle geometry attributes (`x`, `y`, `width`, `height`).
     fn place(self, x: f64, y: f64, w: f64, h: f64) -> Self {
         self.number("x", x)
             .number("y", y)
@@ -298,7 +297,7 @@ impl<'a> Element<'a> {
             .number("height", h)
     }
 
-    /// A turn of `angle` degrees counter-clockwise about (x, y).
+    /// Appends `transform="rotate(-angle x y)"` (counter-clockwise by `angle` degrees about `(x, y)`).
     fn rotate(self, angle: f64, x: f64, y: f64) -> Self {
         let e = self.raw(" transform=\"rotate(");
         push_number(e.0, -angle);
@@ -339,7 +338,7 @@ impl<'a> Element<'a> {
         }
     }
 
-    /// A fill of the given opacity: none at 0, no opacity written from 1 on.
+    /// Appends fill color and optional `fill-opacity` (omitted at `>= 1.0`, `fill="none"` at `<= 0.0`).
     fn fill_alpha(self, fill: Option<(Color, f64)>) -> Self {
         match fill {
             Some((color, alpha)) if alpha >= 1.0 => self.fill(Some(color)),
@@ -371,7 +370,7 @@ impl<'a> Element<'a> {
         e
     }
 
-    /// The outline of a shape, if it has one.
+    /// Appends stroke attributes for a shape outline, or `stroke="none"`.
     fn outline(self, stroke: Option<&Stroke>) -> Self {
         match stroke {
             Some(stroke) => self.pen(stroke, LineCap::Butt, LineJoin::Miter),
@@ -379,7 +378,7 @@ impl<'a> Element<'a> {
         }
     }
 
-    /// A line without a fill.
+    /// Appends `fill="none"` and stroke attributes for a stroked path.
     fn stroke(self, stroke: &Stroke) -> Self {
         self.fill(None).outline(Some(stroke))
     }
@@ -390,7 +389,7 @@ impl<'a> Element<'a> {
             .opacity("stroke-opacity", style.alpha)
     }
 
-    /// An opacity, written when it is below 1.
+    /// Appends an opacity attribute when `alpha < 1.0`.
     fn opacity(self, name: &str, alpha: f64) -> Self {
         if alpha < 1.0 {
             self.number(name, alpha)
@@ -400,7 +399,7 @@ impl<'a> Element<'a> {
     }
 }
 
-/// The largest image made, in pixels: 4 GiB of memory.
+/// Upper bound on rasterized image area in pixels (4 GiB RGBA).
 const MOST_PIXELS: u64 = 1 << 30;
 
 /// The figure being drawn.
@@ -434,7 +433,7 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Append a closed subpath (`M ... L ... Z`) through the vertices of a ring; nothing when it has fewer than 3.
+/// Appends a closed polygon subpath (`M ... L ... Z`); ignores rings with fewer than 3 vertices.
 fn push_ring(out: &mut String, pts: &[(f64, f64)]) {
     if pts.len() < 3 {
         return;
@@ -451,12 +450,12 @@ fn push_ring(out: &mut String, pts: &[(f64, f64)]) {
     out.push('Z');
 }
 
-/// `from`, `from + step`, ... for as long as adding a step still makes a larger number.
+/// Yields `from, from + step, ...` while floating-point addition still strictly advances.
 pub(super) fn steps(from: f64, step: f64) -> impl Iterator<Item = f64> {
     std::iter::successors(Some(from), move |v| Some(v + step).filter(|next| next > v))
 }
 
-/// How often a hatch pattern names each kind of line and dot: a mark repeated is set that much denser.
+/// Multiplicity of each line/dot primitive requested by a hatch pattern string.
 struct Hatch {
     slash: usize,
     backslash: usize,
@@ -468,7 +467,7 @@ struct Hatch {
 }
 
 impl Hatch {
-    /// The pattern's marks, if it has any.
+    /// Parses hatch symbol counts, returning `None` if no supported symbols appear.
     fn parse(pattern: &str) -> Option<Hatch> {
         let count = |marks: &str| pattern.chars().filter(|&c| marks.contains(c)).count();
         (count("/\\xX|-+.oO") > 0).then(|| Hatch {
@@ -794,7 +793,7 @@ impl Canvas {
         }
         if hl > 0.0 && hw > 0.0 {
             let (color, alpha) = (style.stroke.color, style.alpha);
-            // a tip and the way back from it along the shaft
+            // Tip position and unit vector pointing back along the shaft.
             let mut head = |x: f64, y: f64, bx: f64, by: f64| {
                 let points = [
                     (x, y),
@@ -948,8 +947,8 @@ impl Canvas {
             .end();
     }
 
-    /// Text with its baseline starting at (x, y), turned `angle` degrees counter-clockwise about that point.
-    /// Characters an XML document cannot hold are left out.
+    /// Draws text with baseline starting at `(x, y)`, rotated `angle` degrees counter-clockwise.
+    /// Characters disallowed in XML 1.0 are stripped.
     #[allow(clippy::too_many_arguments)]
     pub fn text(
         &mut self,
@@ -965,13 +964,13 @@ impl Canvas {
         if text.trim().is_empty() {
             return;
         }
-        // Liberation Sans has the characters the face lacks, and angle brackets shaped like Helvetica's
+        // Borrow Helvetica-shaped angle brackets and missing glyphs from Liberation Sans.
         let borrowed = |c: char| {
             (face.is_sans() && matches!(c, '<' | '>'))
                 || (!fonts::has_glyph(c, face) && fonts::has_liberation_glyph(c))
         };
-        // usvg loses letters, or panics, when a span after the first has a cluster of several glyphs. A text that
-        // may have one there is a single span, for which usvg picks the fonts itself.
+        // usvg can drop glyphs or panic when a secondary `<tspan>` contains multi-glyph clusters;
+        // emit a single span in that case and let usvg handle fallback font selection.
         let in_spans = text
             .find(borrowed)
             .is_some_and(|start| !text[start..].contains(is_joining));
@@ -983,7 +982,7 @@ impl Canvas {
             .raw(" ")
             .raw(face.svg_attributes())
             .number("font-size", size);
-        // rustybuzz leaves a right-to-left run in the wrong order when it must not kern, and usvg then panics
+        // Disable kerning only for LTR text; rustybuzz misorders RTL runs with font-kerning:none, causing usvg panics.
         if !text.contains(is_right_to_left) {
             e = e.raw(" style=\"font-kerning:none\"");
         }
@@ -1028,7 +1027,7 @@ impl Canvas {
         self.body.push_str("</g>\n");
     }
 
-    /// Clip what follows to the shape `write` adds to the clip path, until `end_clip`.
+    /// Opens a clip group using the clip element written by `write`, closed by `end_clip`.
     fn begin_clip_to(&mut self, write: impl FnOnce(&mut String)) {
         let id = self.next_id;
         self.next_id += 1;
@@ -1096,15 +1095,15 @@ impl Canvas {
         alpha: f64,
     ) {
         let pad = line_width + 1.0;
-        // what lies a hundred canvases away is not worth hatching
+        // Clamp huge off-canvas boxes so hatching stays bounded.
         let far = 100.0 * (self.width + self.height);
         let (x0, y0) = ((x0 - pad).max(-far), (y0 - pad).max(-far));
         let (x1, y1) = ((x1 + pad).min(far), (y1 + pad).min(far));
-        // each kind of mark at the spacing its count asks for, but no more than about 2000 lines or a million dots
+        // Scale spacing by pattern repetition count while capping at ~2,000 lines or ~1M dots.
         let min_step = ((x1 - x0).hypot(y1 - y0) / 2000.0).max(0.5);
         let step = |count: usize| (spacing / count as f64).max(min_step);
         let min_lattice = ((x1 - x0) * (y1 - y0) / 1e6).sqrt();
-        // the multiples of a step from the one at or below `from` up to `to`
+        // Multiples of `step` spanning `[floor(from / step) * step, to]`.
         let multiples = |from: f64, to: f64, step: f64| {
             steps((from / step).floor() * step, step).take_while(move |&v| v <= to + 1e-9)
         };
@@ -1117,7 +1116,7 @@ impl Canvas {
             }
         };
         if hatch.slash > 0 {
-            // up to the right: x + y = c
+            // 45-deg up-right diagonals: x + y = c.
             for c in multiples(x0 + y0, x1 + y1, step(hatch.slash) * SQRT_2) {
                 let (xa, xb) = (x0.max(c - y1), x1.min(c - y0));
                 if xb > xa + 1e-6 {
@@ -1126,7 +1125,7 @@ impl Canvas {
             }
         }
         if hatch.backslash > 0 {
-            // down to the right: y - x = c
+            // 45-deg down-right diagonals: y - x = c.
             for c in multiples(y0 - x1, y1 - x0, step(hatch.backslash) * SQRT_2) {
                 let (xa, xb) = (x0.max(y0 - c), x1.min(y1 - c));
                 if xb > xa + 1e-6 {
@@ -1177,10 +1176,10 @@ impl Canvas {
         }
     }
 
-    /// Circles of radius `r` that reach into the box (x0, y0, x1, y1), on a lattice of spacing `step` with every
-    /// other row moved half a step; closes the group they are in.
+    /// Emits circles of radius `r` on a staggered lattice of spacing `step` intersecting
+    /// `(x0, y0, x1, y1)`, then closes the enclosing `<g>` group.
     fn stipple(&mut self, (x0, y0, x1, y1): (f64, f64, f64, f64), step: f64, r: f64) {
-        // the lattice lines around lo..hi
+        // Lattice indices covering [lo, hi] with a 1-cell margin.
         let around = |lo: f64, hi: f64| {
             let (first, last) = ((lo / step).floor() as i64, (hi / step).ceil() as i64);
             first.saturating_sub(1)..=last.saturating_add(1)
@@ -1305,7 +1304,7 @@ impl Canvas {
         usvg::Tree::from_str(&self.svg(), &options).map_err(|e| e.to_string())
     }
 
-    /// The page as an image, `scale` image pixels per canvas pixel.
+    /// Rasterizes the page at `scale` image pixels per canvas pixel.
     fn raster(&self, scale: f64) -> Result<tiny_skia::Pixmap, String> {
         let tree = self.tree()?;
         let scale = scale as f32;
@@ -1442,7 +1441,7 @@ pub fn pages_to_pdf(pages: &[Canvas]) -> Result<Vec<u8>, String> {
     Ok(pdf.finish())
 }
 
-/// The file extension in small letters, empty when there is none.
+/// Returns the lowercase file extension, or an empty string if none is present.
 fn extension(path: &Path) -> String {
     let extension = path.extension().and_then(|e| e.to_str());
     extension.unwrap_or("").to_ascii_lowercase()

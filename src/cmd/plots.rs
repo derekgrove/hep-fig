@@ -123,7 +123,7 @@ pub fn draw_json(kind: &str, text: &str) -> Result<Canvas, String> {
     }
 }
 
-/// The text of the input, a JSON spec, with the experiment and the status of the command line put in.
+/// Reads a JSON figure spec from CLI arguments and applies any `--experiment` / `--status` overrides.
 pub fn read_spec(line: &mut CommandLine) -> Result<(PathBuf, String), String> {
     let (mut experiment, mut status) = (None, None);
     while let Some(option) = line.next_option()? {

@@ -96,7 +96,7 @@ pub struct MassFitSpec {
     pub legend_pos: LegendPos,
 }
 
-/// The curve through the points (`xs`, `ys`) at `x`; level beyond its ends.
+/// Linearly interpolates `(xs, ys)` at `x`, clamping flatly beyond the curve endpoints.
 fn interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     let last = xs.len() - 1;
     if x <= xs[0] {
@@ -111,7 +111,7 @@ fn interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     ys[i - 1] + t * (ys[i] - ys[i - 1])
 }
 
-/// The centres and half widths of the bins, from their edges or else from points in their middle.
+/// Computes bin centers and half-widths from explicit edges or center points.
 fn read_bins(v: &Value) -> Result<(Vec<f64>, Vec<f64>), String> {
     if let Some(edges) = json_opt_f64_vec(v, "edges")? {
         if !rising(&edges) {
@@ -132,7 +132,7 @@ fn read_bins(v: &Value) -> Result<(Vec<f64>, Vec<f64>), String> {
 }
 
 impl FitComponent {
-    /// Reads `components[i]`, which has its own `x` or that of the fit.
+    /// Parses `components[i]`, falling back to the total fit's `x` array when omitted.
     fn from_json(item: &Value, i: usize, fit_x: &[f64], theme: Theme) -> Result<Self, String> {
         let x = json_opt_f64_vec(item, "x")?.unwrap_or_else(|| fit_x.to_vec());
         let y = json_f64_vec(item, "y")?;
@@ -149,7 +149,7 @@ impl FitComponent {
         })
     }
 
-    /// Colour and opacity of the area below the curve, if it is filled.
+    /// Returns fill `(color, alpha)` for a component PDF when area fill is enabled.
     fn fill(&self) -> Option<(Color, f64)> {
         let alpha = self.fill_alpha.filter(|&a| a > 0.0)?;
         Some((self.color, alpha))
@@ -239,7 +239,7 @@ impl MassFitSpec {
         (self.x[0] - left, self.x[last] + right)
     }
 
-    /// The y range with the data, its errors and the fit in it, and room above for the labels and the legend.
+    /// Computes the y-axis range spanning data, error bars, and fit curves with header/legend headroom.
     fn y_range(&self) -> (f64, f64) {
         let bars = self.counts.iter().zip(&self.errors).map(|(y, e)| y + e);
         let highest = bars
@@ -299,7 +299,7 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     let (xmin, xmax) = meta.x_range.unwrap_or_else(|| spec.x_range());
     let (ymin, ymax) = meta.y_range.unwrap_or_else(|| spec.y_range());
     let mut frame = rect.frame(0.145, 0.04, bottom, 0.08, xmin, xmax, ymin, ymax);
-    // the x axis of a mass fit is always linear
+    // Mass-fit x-axes are always linear.
     frame.logy = meta.log_y;
     let mut s = Sheet::with_frame(canvas, rect, meta, frame);
     s.axes(!spec.show_pulls, meta.grid);
@@ -341,7 +341,7 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     Ok(s.canvas)
 }
 
-/// The lower pad with the pull of every bin, on bands for one and two standard deviations.
+/// Draws the lower pull pad with ±1σ and ±2σ reference bands.
 fn draw_pulls(s: &mut Sheet, spec: &MassFitSpec) {
     let theme = s.meta.theme;
     let pad = LowerPad::open(s, spec.pull_range);

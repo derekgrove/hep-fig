@@ -1,24 +1,24 @@
-//! Reading the optional fields of a JSON object: what every figure parser does.
+//! Typed accessors for optional JSON object fields shared across figure parsers.
 
 use serde_json::{Map, Value};
 
 use crate::plots::{resolve_color, Theme};
 use crate::render::Color;
 
-/// The JSON value of a text.
+/// Parses a JSON string into a [`Value`].
 pub(crate) fn parse(text: &str) -> Result<Value, String> {
     serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))
 }
 
-/// An axis range: `[lo, hi]` with `lo < hi`, both finite.
+/// Parses a strictly increasing finite `[lo, hi]` axis range.
 pub(crate) fn rising_pair(v: &Value) -> Option<(f64, f64)> {
     let pair = v.as_array()?;
     let (lo, hi) = (pair.first()?.as_f64()?, pair.get(1)?.as_f64()?);
     (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
 }
 
-/// Typed access to the fields of a JSON object. A field that is missing or of another type reads as `None`, as does
-/// every field of a value that is not an object.
+/// Typed access to optional fields of a JSON object.
+/// Missing keys, mismatched types, and non-object values return `None`.
 pub(crate) trait Fields {
     fn field(&self, key: &str) -> Option<&Value>;
 
@@ -38,32 +38,32 @@ pub(crate) trait Fields {
         self.field(key)?.as_array()
     }
 
-    /// The first of `keys` that is there, whatever its type: for fields with several names.
+    /// Returns the first present key in `keys` regardless of value type (for aliased fields).
     fn first_of(&self, keys: &[&str]) -> Option<&Value> {
         keys.iter().find_map(|key| self.field(key))
     }
 
-    /// The first of `keys` that is there, if it is a text.
+    /// Returns the first present key in `keys` as a string slice.
     fn str_of(&self, keys: &[&str]) -> Option<&str> {
         self.first_of(keys)?.as_str()
     }
 
-    /// The first of `keys` that is there, if it is a number.
+    /// Returns the first present key in `keys` as an `f64`.
     fn f64_of(&self, keys: &[&str]) -> Option<f64> {
         self.first_of(keys)?.as_f64()
     }
 
-    /// The number at `key`, or `default`, brought into `lo..=hi`.
+    /// Returns the `f64` at `key` (or `default`), clamped to `lo..=hi`.
     fn clamped_at(&self, key: &str, default: f64, lo: f64, hi: f64) -> f64 {
         self.f64_at(key).unwrap_or(default).clamp(lo, hi)
     }
 
-    /// The opacity at `key`, brought into 0..=1.
+    /// Returns the opacity at `key`, clamped to `0.0..=1.0`.
     fn alpha_at(&self, key: &str) -> Option<f64> {
         self.f64_at(key).map(|a| a.clamp(0.0, 1.0))
     }
 
-    /// Whether the axis scale named at `key` is logarithmic; `None` if it names no scale.
+    /// Parses an axis scale string at `key` (`"log"`/`"log10"`/`"logarithmic"` vs. `"lin"`/`"linear"`).
     fn log_scale_at(&self, key: &str) -> Option<bool> {
         match self.word_at(key)?.as_str() {
             "log" | "log10" | "logarithmic" => Some(true),
@@ -72,17 +72,17 @@ pub(crate) trait Fields {
         }
     }
 
-    /// The text at `key`, or an empty one.
+    /// Returns the string at `key`, or an empty `String` if absent.
     fn string_at(&self, key: &str) -> String {
         self.str_at(key).unwrap_or_default().to_string()
     }
 
-    /// The text at `key`, trimmed and in lower case: for fields that take one of a few words.
+    /// Returns the trimmed, lowercase string at `key` (for keyword/enum fields).
     fn word_at(&self, key: &str) -> Option<String> {
         self.str_at(key).map(|s| s.trim().to_ascii_lowercase())
     }
 
-    /// The mode at `key`, for fields that take one of a few words or just true or false.
+    /// Reads a mode field that accepts either a keyword string or a boolean.
     fn mode_at(&self, key: &str) -> Option<String> {
         match self.field(key)? {
             Value::Bool(on) => Some(on.to_string()),
@@ -90,17 +90,17 @@ pub(crate) trait Fields {
         }
     }
 
-    /// The colour named at `key` (see [`resolve_color`]).
+    /// Resolves the color named at `key` (see [`resolve_color`]).
     fn color_at(&self, key: &str, theme: Theme) -> Option<Color> {
         resolve_color(self.str_at(key)?, Some(theme))
     }
 
-    /// The colour named by the first of `keys` that is there (see [`resolve_color`]).
+    /// Resolves the color from the first present key in `keys` (see [`resolve_color`]).
     fn color_of(&self, keys: &[&str], theme: Theme) -> Option<Color> {
         resolve_color(self.str_of(keys)?, Some(theme))
     }
 
-    /// The axis range at `key` (see [`rising_pair`]).
+    /// Parses the axis range at `key` (see [`rising_pair`]).
     fn range_at(&self, key: &str) -> Option<(f64, f64)> {
         rising_pair(self.field(key)?)
     }

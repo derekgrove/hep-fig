@@ -153,7 +153,7 @@ impl Norm2d {
     }
 
     fn apply(self, grid: &mut Grid) {
-        /// The sum to divide by, if that makes sense.
+        /// Returns the positive normalization divisor for the requested normalization mode, if applicable.
         fn total<'a>(contents: impl IntoIterator<Item = &'a f64>) -> Option<f64> {
             let finite = contents.into_iter().filter(|z| z.is_finite());
             Some(finite.sum()).filter(|&sum: &f64| sum > 0.0)
@@ -281,14 +281,14 @@ pub struct Hist2dSpec {
     pub hlines: Vec<RefLine>,
 }
 
-/// The heatmap: `values[iy][ix]` for the bins between the edges. A figure without one has no values.
+/// 2D binned heatmap grid (`values[iy][ix]`); `values` is empty in contour/band-only plots.
 struct Grid {
     x_edges: Vec<f64>,
     y_edges: Vec<f64>,
     values: Vec<Vec<f64>>,
 }
 
-/// The bin edges at `key`.
+/// Parses bin edges from `key`.
 fn edges_at(v: &Value, key: &str) -> Result<Option<Vec<f64>>, String> {
     match json_opt_f64_vec(v, key)? {
         Some(edges) if !rising(&edges) => Err(format!(
@@ -313,7 +313,7 @@ impl Grid {
         })
     }
 
-    /// The grid given by its `rows`.
+    /// Parses a pre-binned 2D grid from `rows`.
     fn read(v: &Value, rows: &[Value], meta: &Meta) -> Result<Self, String> {
         let first = rows.first().ok_or("\"values\" cannot be empty")?;
         let nx = first.as_array().ok_or("values[0] is not an array")?.len();
@@ -367,7 +367,7 @@ impl Grid {
         })
     }
 
-    /// The grid that the points (`x`, `y`) fill.
+    /// Bins scattered `(x, y)` samples into a 2D grid.
     fn fill(v: &Value, x: &[f64], y: &[f64], meta: &Meta) -> Result<Self, String> {
         if x.is_empty() || x.len() != y.len() {
             return Err("\"x\" and \"y\" must be non-empty arrays of equal length".into());
@@ -404,7 +404,7 @@ impl Grid {
     }
 }
 
-/// The bin edges that `v` gives for an axis, or else for `samples`, with `bins` bins unless `v` says how many.
+/// Resolves bin edges from `v` or auto-generates them from `samples` using `bins` bins by default.
 fn edges_for(
     v: &Value,
     axis: &str,
@@ -431,7 +431,7 @@ fn edges_for(
 
 type Points = Vec<(f64, f64)>;
 
-/// The `[[x, y], ...]` in `v`, which errors call `label`.
+/// Parses a `[[x, y], ...]` coordinate list from `v`, using `label` in error messages.
 fn parse_ring(v: &Value, label: &str) -> Result<Points, String> {
     let points = v
         .as_array()
@@ -451,7 +451,7 @@ fn parse_ring(v: &Value, label: &str) -> Result<Points, String> {
     Ok(ring)
 }
 
-/// The points of a curve whose x and y are in two arrays: none if these differ in length.
+/// Parses paired `(x, y)` arrays into points, returning `None` if lengths mismatch.
 fn curve_at(v: &Value, x: &str, y: &str) -> Result<Option<Points>, String> {
     let (x, y) = (json_opt_f64_vec(v, x)?, json_opt_f64_vec(v, y)?);
     let pairs = x.zip(y);
@@ -465,7 +465,7 @@ fn curve_at(v: &Value, x: &str, y: &str) -> Result<Option<Points>, String> {
 }
 
 impl Hist2dBand {
-    /// Reads `bands[i]`.
+    /// Parses `bands[i]`.
     fn from_json(item: &Value, i: usize, theme: Theme) -> Result<Self, String> {
         let (rings, open_edges) = Self::read_shape(item, i)?;
         let color = item.color_at("color", theme);
@@ -493,7 +493,7 @@ impl Hist2dBand {
         })
     }
 
-    /// The rings of `bands[i]`, and the lower and upper edge of a ribbon.
+    /// Parses polygon rings and optional ribbon boundary curves for `bands[i]`.
     fn read_shape(item: &Value, i: usize) -> Result<(Vec<Points>, Vec<Points>), String> {
         let label = |p: usize| format!("bands[{i}].polygons[{p}]");
         let polygons = match (item.array_at("polygons"), item.get("polygon")) {
@@ -547,7 +547,7 @@ impl Hist2dBand {
             shown.collect()
         };
         if self.alpha > 0.0 {
-            // all rings make one path, so that a ring inside another one is a hole
+            // Combine all rings into one even-odd SVG path so inner rings cut out holes.
             let mut path = String::new();
             for ring in self.rings.iter().map(pixels).filter(|ring| ring.len() >= 3) {
                 for (k, (x, y)) in ring.iter().enumerate() {
@@ -584,7 +584,7 @@ impl Hist2dBand {
 }
 
 impl Hist2dOverlay {
-    /// Reads `overlays[i]`.
+    /// Parses `overlays[i]`.
     fn from_json(item: &Value, i: usize, theme: Theme) -> Result<Self, String> {
         let x = json_f64_vec(item, "x")?;
         let y = json_f64_vec(item, "y")?;
@@ -685,7 +685,7 @@ impl Hist2dOverlay {
                 )
             }
             _ => {
-                // a cross, and a plus for everything else
+                // Use a cross for "cross"/"x", and a plus for all other fallback styles.
                 let d = 0.7 * r;
                 let ends = if style == 5 {
                     corners(&[(-d, -d), (d, d), (-d, d), (d, -d)])
@@ -810,19 +810,19 @@ impl Hist2dSpec {
         !self.values.is_empty() && self.x_edges.len() >= 2 && self.y_edges.len() >= 2
     }
 
-    /// Whether a cell with content `z` is drawn.
+    /// Returns `true` if a cell with value `z` should be painted.
     fn shows(&self, z: f64) -> bool {
         z.is_finite() && (z > 0.0 || !(self.mask_zeros || self.log_z))
     }
 
-    /// Whether the background of the cells is light, so that lines on it are dark.
+    /// Returns `true` when the heatmap background is light so dark overlay lines remain legible.
     fn is_light(&self) -> bool {
         self.draw == Hist2dDraw::Box
             || (self.custom_palette.is_empty()
                 && self.palette.is_light_background(self.palette_reversed))
     }
 
-    /// The x and y ranges of the frame.
+    /// Computes `(x_range, y_range)` for the plot frame.
     fn ranges(&self) -> Result<[(f64, f64); 2], String> {
         let meta = &self.meta;
         let bands = self.bands.iter().flat_map(|band| {
@@ -841,7 +841,7 @@ impl Hist2dSpec {
         let annotations = annotations.filter(|a| a.coords == AnnotationCoords::Data);
         let mut points: Points = bands.chain(overlays).collect();
         points.extend(annotations.map(|a| (a.x, a.y)));
-        // a reference line has a place on one axis only
+        // Reference lines constrain only their own axis.
         points.extend(self.vlines.iter().map(|line| (line.pos, f64::NAN)));
         points.extend(self.hlines.iter().map(|line| (f64::NAN, line.pos)));
 
@@ -853,7 +853,7 @@ impl Hist2dSpec {
         ])
     }
 
-    /// The values that the first and last colour stand for.
+    /// Computes the `(z_min, z_max)` color scale endpoints.
     fn z_range(&self) -> (f64, f64) {
         if let Some(levels) = &self.z_levels {
             return (levels[0], levels[levels.len() - 1]);
@@ -867,7 +867,7 @@ impl Hist2dSpec {
             None => (0.0, 1.0),
             Some((lo, hi)) if self.log_z => {
                 let top = hi.max(lo * 10.0);
-                // leave out the very small ones, unless there is nothing else
+                // Ignore near-zero values (< 1e-12) on log-z unless no larger values exist.
                 (if top >= 1e-6 { lo.max(1e-6) } else { lo }, top)
             }
             Some((lo, hi)) if self.custom_palette.is_empty() && self.palette.is_diverging() => {
@@ -915,7 +915,7 @@ impl Hist2dSpec {
         Ok(())
     }
 
-    /// One box for every run of cells of the same colour, which keeps vector files small.
+    /// Merges horizontal runs of same-colored cells into single rectangles to keep vector SVGs/PDFs compact.
     fn draw_runs(&self, s: &mut Sheet, scale: &ColorScale, columns: &[Span], rows: &[Span]) {
         for (values, row) in self.values.iter().zip(rows) {
             let Some((y0, y1)) = *row else { continue };
@@ -935,7 +935,7 @@ impl Hist2dSpec {
         }
     }
 
-    /// Every cell by itself: a coloured one, or a box as large as its content, and its content as a text.
+    /// Draws cells individually (colored tiles, proportional boxes, and optional text annotations).
     fn draw_cells(&self, s: &mut Sheet, scale: &ColorScale, columns: &[Span], rows: &[Span]) {
         let n = columns.len().max(rows.len()).max(6);
         let text_size = (0.030 * (12.0 / n as f64).sqrt()).clamp(0.014, 0.032);
@@ -978,7 +978,7 @@ impl Hist2dSpec {
         }
     }
 
-    /// All cells as one PNG image.
+    /// Rasterizes the 2D heatmap into a single embedded PNG layer.
     fn draw_raster(
         &self,
         s: &mut Sheet,
@@ -996,7 +996,7 @@ impl Hist2dSpec {
         if fills(&self.x_edges, f.xmin, f.xmax, f.logx)
             && fills(&self.y_edges, f.ymin, f.ymax, f.logy)
         {
-            // every cell is one pixel; the image starts with the highest row
+            // One image pixel per cell, ordered top row to bottom row.
             let cells = self.values.iter().rev().flatten();
             let image: Vec<u8> = cells
                 .flat_map(|&z| if self.shows(z) { rgba(z) } else { [0; 4] })
@@ -1009,7 +1009,7 @@ impl Hist2dSpec {
         let (w, h) = ((f.x1 - f.x0).max(1.0), (f.bottom - f.top).max(1.0));
         let image_w = ((w * 1.5).round() as usize).clamp(nx.min(1200), 1200);
         let image_h = ((h * 1.5).round() as usize).clamp(ny.min(1000), 1000);
-        // the pixels of the image from one position to another, both as shares of its width or height
+        // Map normalized fractions [0, 1] to inclusive-exclusive image pixel index bounds.
         let covered = |from: f64, to: f64, n: usize| {
             let from = (from * n as f64).floor().clamp(0.0, n as f64) as usize;
             let to = (to * n as f64).ceil().clamp(0.0, n as f64) as usize;
@@ -1064,7 +1064,7 @@ impl Hist2dSpec {
         }
     }
 
-    /// Draw the lines and markers that the frame cuts (`clipping`), or those that it does not.
+    /// Draws overlay curves and markers for either the clipped (`clipping = true`) or unclipped pass.
     fn draw_overlays(&self, s: &mut Sheet, clipping: bool) {
         let f = s.frame;
         let mut overlays: Vec<&Hist2dOverlay> = self.overlays.iter().collect();
@@ -1080,7 +1080,7 @@ impl Hist2dSpec {
                 overlay.draw_line(&mut s.canvas, &line);
             }
             if let Some(marker) = overlay.marker.filter(|_| clips_markers == clipping) {
-                // without clipping, those of a clipped line are still left out beyond the frame
+                // In the unclipped pass, skip markers belonging to clipped series that lie outside the frame.
                 let shown = points.filter(|&at| clipping || !overlay.clip || on_frame(&f, at));
                 for at in shown.filter_map(|(x, y)| to_pixel(&f, x, y)) {
                     overlay.draw_marker(&mut s.canvas, marker, at);
@@ -1106,7 +1106,7 @@ impl Hist2dSpec {
             items.filter(|item| !item.label.is_empty()).collect()
         });
         if self.legend_pos == LegendPos::Auto {
-            // a point that the axes cannot show interrupts its curve
+            // Split the curve at points unrepresentable on a log axis.
             let hidden = (f64::NAN, f64::NAN);
             let pixels = |(x, y): (f64, f64)| to_pixel(&f, x, y).unwrap_or(hidden);
             for overlay in &self.overlays {
@@ -1131,7 +1131,7 @@ impl Hist2dSpec {
         );
     }
 
-    /// A score for how many of the cells under a rectangle are not empty, taken from some of them.
+    /// Estimates cell occupancy under `rect` by sampling a grid of probe points for legend placement.
     fn occupancy(&self, f: &Frame, rect: (f64, f64, f64, f64)) -> f64 {
         if !self.has_grid() {
             return 0.0;
@@ -1168,7 +1168,7 @@ impl Hist2dSpec {
     }
 }
 
-/// The pixels of the lower and the upper edge of a bin; none if a log axis cannot show the bin.
+/// Maps bin `[lo, hi]` edges to canvas pixels, returning `None` if unrepresentable on a log axis.
 type Span = Option<(f64, f64)>;
 
 fn spans(
@@ -1183,7 +1183,7 @@ fn spans(
         .collect()
 }
 
-/// Whether equally wide bins reach exactly from `min` to `max`.
+/// Returns `true` if `edges` are uniformly spaced and match `[min, max]` exactly.
 fn fills(edges: &[f64], min: f64, max: f64, log: bool) -> bool {
     let same = |edge: f64, end: f64| (edge - end).abs() <= 1e-9 * (1.0 + end.abs());
     let bins = edges.len() - 1;
@@ -1204,7 +1204,7 @@ fn fills(edges: &[f64], min: f64, max: f64, log: bool) -> bool {
             .all(|bin| (u(bin[1]) - u(bin[0]) - step).abs() <= 1e-3 * step)
 }
 
-/// The pixel of the middle of every bin; none if a log axis cannot show it.
+/// Maps bin centers to canvas pixels, returning `None` for bins unrepresentable on a log axis.
 fn centers(edges: &[f64], log: bool, pixel: impl Fn(f64) -> f64) -> Vec<Option<f64>> {
     edges
         .windows(2)
@@ -1219,8 +1219,7 @@ fn centers(edges: &[f64], log: bool, pixel: impl Fn(f64) -> f64) -> Vec<Option<f
         .collect()
 }
 
-/// Draw the line where the grid crosses `level` (marching squares): in every square between four cell centres, from
-/// one crossed side to another.
+/// Draws iso-contour segments at `level` across cell-center quads via marching squares.
 fn draw_contour(
     c: &mut Canvas,
     x: &[Option<f64>],
@@ -1266,7 +1265,7 @@ fn draw_contour(
     }
 }
 
-/// The range of an axis: the one `given`, or that of the bins, or else one with all `positions` in it.
+/// Resolves an axis range from an explicit override, bin edges, or overlay coordinates.
 fn axis_range(
     axis: &str,
     given: Option<(f64, f64)>,
@@ -1343,7 +1342,7 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
     };
     s.axes(true, no_grid);
     s.begin_clip();
-    // the grid goes behind boxes and curves, but on top of coloured cells
+    // Draw grid lines behind box/contour layers, but on top of filled colz cells.
     let has_cells = spec.has_grid();
     if (!has_cells && (meta.grid.x || meta.grid.y))
         || (spec.draw == Hist2dDraw::Box && meta.grid.explicit)

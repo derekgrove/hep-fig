@@ -72,11 +72,11 @@ pub struct OverlaySpec {
     pub legend_pos: LegendPos,
 }
 
-/// Opacity of an uncertainty band whose series does not set one.
+/// Default opacity for an uncertainty band when the series omits `fill_alpha`.
 const BAND_ALPHA: f64 = 0.20;
 
 impl OverlaySeries {
-    /// Reads `series[i]` with `n` bins.
+    /// Parses `series[i]` expecting `n` bins.
     fn from_json(item: &Value, i: usize, n: usize, meta: &Meta) -> Result<Self, String> {
         let check = |what: &str, numbers: &[f64]| match numbers.len() {
             len if len == n => Ok(()),
@@ -98,7 +98,7 @@ impl OverlaySeries {
         })
     }
 
-    /// Opacity of the band, or of the filled bins if there are no errors.
+    /// Returns fill opacity for the error band (or for solid fill when no errors are given).
     fn fill_opacity(&self) -> f64 {
         let default = if self.errors.is_some() {
             BAND_ALPHA
@@ -117,7 +117,7 @@ impl OverlaySeries {
         }
     }
 
-    /// The contents and errors to draw: with `normalize`, for a sum of one.
+    /// Returns displayed bin contents and errors, normalized to unit sum when `normalize` is true.
     fn contents(&self, normalize: bool) -> Contents {
         let sum: f64 = self.values.iter().filter(|v| v.is_finite()).sum();
         let k = if normalize && sum > 0.0 {
@@ -195,7 +195,7 @@ impl OverlaySpec {
         files::read(path, Self::from_json)
     }
 
-    /// The y range with all contents and errors in it, and room above them for the labels and the legend.
+    /// Computes the y-axis range spanning all values and errors with headroom for header and legend.
     fn y_range(&self, contents: &[Contents]) -> (f64, f64) {
         let mut highest = f64::NEG_INFINITY;
         let mut lowest = f64::INFINITY;
@@ -220,7 +220,7 @@ impl OverlaySpec {
         (low, highest * if inside { 35.0 } else { 20.0 })
     }
 
-    /// The range of the ratio axis: around one, with all ratios and their errors in it.
+    /// Computes the ratio pad y-axis range centered around 1 covering all ratios and uncertainties.
     fn auto_ratio_range(&self, contents: &[Contents]) -> (f64, f64) {
         let reference = &contents[self.ratio_ref];
         let mut farthest: f64 = 0.12;
@@ -320,7 +320,7 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
     Ok(s.canvas)
 }
 
-/// The lower pad with every series divided by the reference.
+/// Draws the lower ratio pad dividing every series by the reference series.
 fn draw_ratios(s: &mut Sheet, spec: &OverlaySpec, contents: &[Contents], columns: &[(f64, f64)]) {
     let (theme, reference) = (s.meta.theme, &contents[spec.ratio_ref]);
     let range = spec
@@ -339,7 +339,7 @@ fn draw_ratios(s: &mut Sheet, spec: &OverlaySpec, contents: &[Contents], columns
     s.begin_clip();
     pad.vlines(s);
 
-    // the reference's own relative uncertainty
+    // Reference series relative uncertainty band around 1.
     for (bin, &(x0, x1)) in columns.iter().enumerate() {
         let (base, error) = (reference.values[bin], reference.error(bin));
         if base > 0.0 && error > 0.0 {
@@ -357,7 +357,7 @@ fn draw_ratios(s: &mut Sheet, spec: &OverlaySpec, contents: &[Contents], columns
         }
         let pen = series.style.stroke(&s.canvas, series.color, 2.2);
         let bar = Stroke::solid(series.color, 1.4 * s.canvas.line_unit());
-        // the outline breaks where there is no ratio
+        // Break the step polyline wherever the ratio is undefined.
         let mut outline = Vec::new();
         for (bin, &(x0, x1)) in columns.iter().enumerate() {
             let (v, base) = (contents.values[bin], reference.values[bin]);

@@ -33,7 +33,7 @@ const LEFT: f64 = 0.15;
 const RIGHT: f64 = 0.2;
 const BOTTOM: f64 = 0.15;
 const TOP: f64 = 0.07;
-/// An axis of whole masses has one bin per GeV up to this many, and [`COARSE_BINS`] beyond.
+/// Whole-GeV axes use 1 bin/GeV up to this limit, and [`COARSE_BINS`] beyond it.
 const MAX_GEV_BINS: f64 = 5000.0;
 const COARSE_BINS: usize = 2000;
 
@@ -66,11 +66,11 @@ impl Axis {
     fn width(&self) -> f64 {
         (self.max - self.min) / self.n as f64
     }
-    /// The centre of bin `i` (0-based), as TAxis::GetBinCenter computes it.
+    /// Center of bin `i` (0-based), matching `TAxis::GetBinCenter`.
     fn center(&self, i: usize) -> f64 {
         self.edge(i) + 0.5 * self.width()
     }
-    /// The lower edge of bin `i` (0-based), which is the upper one of the bin before.
+    /// Lower edge of bin `i` (0-based), equal to the upper edge of bin `i - 1`.
     fn edge(&self, i: usize) -> f64 {
         self.min + i as f64 * self.width()
     }
@@ -83,21 +83,21 @@ struct Hist {
     c: Vec<Vec<f64>>,
 }
 
-/// The mass-plane extremes over all input points.
+/// Mass-plane coordinate bounds over all input points.
 struct Plane<'a> {
     points: &'a [Point],
-    /// The smallest and largest parent mass, daughter mass and difference of the two.
+    /// Min/max bounds for parent mass, daughter mass, and mass splitting `mp - mc`.
     mp: (f64, f64),
     mc: (f64, f64),
     dm: (f64, f64),
 }
 
 impl<'a> Plane<'a> {
-    /// The mass extremes over all points, whichever limits they have (`docs/cleanroom/limits_contours.md` section 2);
-    /// -1 each without points.
+    /// Computes mass bounds over all points regardless of which limit quantiles are present
+    /// (`docs/cleanroom/limits_contours.md` section 2); defaults to `(-1, -1)` when empty.
     fn new(points: &'a [Point]) -> Plane<'a> {
-        let range = |of: fn(&Point) -> f64| {
-            let values = points.iter().map(of).filter(|v| v.is_finite());
+        let range = |coord: fn(&Point) -> f64| {
+            let values = points.iter().map(coord).filter(|v| v.is_finite());
             span(values).unwrap_or((-1.0, -1.0))
         };
         Plane {
@@ -108,7 +108,7 @@ impl<'a> Plane<'a> {
         }
     }
 
-    /// The TGraph2D of 1/r (r where r <= 0) over (MP, y(point)).
+    /// Builds the `TGraph2D` surface of `1/r` (or `r` where `r <= 0`) over `(mp, y(point))`.
     fn graph(&self, k: Kind, y: impl Fn(&Point) -> f64) -> Interpolator {
         let (mut xs, mut ys, mut zs) = (Vec::new(), Vec::new(), Vec::new());
         for p in self.points {
@@ -121,8 +121,8 @@ impl<'a> Plane<'a> {
         Interpolator::new(&xs, &ys, &zs)
     }
 
-    /// The axes of a plane: half-GeV bins when some mass is not a whole number, else a bin per GeV; coarser ones
-    /// where that would be too many.
+    /// Computes grid axes: 0.5 GeV bins when any mass is fractional, 1 GeV bins for whole-GeV
+    /// planes up to [`MAX_GEV_BINS`], and [`COARSE_BINS`] beyond that.
     fn axes(&self, dm: bool) -> (Axis, Axis) {
         let (low, high) = if dm { self.dm } else { self.mc };
         let mut masses = self.points.iter().flat_map(|p| [p.mp, p.mc]);
@@ -145,30 +145,30 @@ impl<'a> Plane<'a> {
             max,
         };
         let (max_mp, low, high) = (self.mp.1.round(), low.round(), high.round());
-        // the rows of the MC plane are counted up to the parent mass, wherever its axis ends
+        // The MC plane counts rows up to the parent mass even if its axis ends earlier.
         let rows = if dm { high } else { max_mp } + 1.0 - low;
         let x = axis(max_mp + 2.0, 0.0, max_mp + 1.0);
         (x, axis(rows, low + 1.0, high + 1.0))
     }
 
-    /// The r grid of one limit kind on the MC plane or (`dm`) the dM plane (`docs/cleanroom/limits_contours.md`
-    /// section 3): 1/r interpolated at the cell centres, empty cells filled from the right then from above, and
-    /// turned back into r.
+    /// Evaluates the `r` grid for one limit kind on the MC or dM plane
+    /// (`docs/cleanroom/limits_contours.md` section 3): interpolates `1/r` at bin centers,
+    /// fills boundary gaps from the right and then from above, and inverts back to `r`.
     fn hist(&self, k: Kind, dm: bool) -> Hist {
         let (x, y) = self.axes(dm);
         let surface = self.graph(k, |p| if dm { p.mp - p.mc } else { p.mc });
-        let cell = |cx: f64, cy: f64| {
-            if !dm && cx - cy < self.dm.0 {
-                0.0
-            } else {
-                surface.interpolate(cx, cy)
-            }
-        };
-        let column = |i: usize| (0..y.n).map(move |j| (x.center(i), y.center(j)));
-        let mut c: Vec<Vec<f64>> = (0..x.n)
-            .map(|i| column(i).map(|(cx, cy)| cell(cx, cy)).collect())
-            .collect();
-        // from the right: down each column, a cell under a covered one takes the nearest value right of it
+        if surface.triangles() == 0 {
+            return Hist {
+                x,
+                y,
+                c: vec![vec![0.0; y.n]; x.n],
+            };
+        }
+        let xs: Vec<f64> = (0..x.n).map(|i| x.center(i)).collect();
+        let ys: Vec<f64> = (0..y.n).map(|j| y.center(j)).collect();
+        let min_dm = self.dm.0;
+        let mut c = surface.interpolate_grid(&xs, &ys, |cx, cy| dm || cx - cy >= min_dm);
+        // Fill from the right: in each column, an empty cell below a covered one copies the nearest value to its right.
         let mut nearest = vec![0.0; y.n];
         for column in c.iter_mut().rev() {
             let mut covered = false;
@@ -180,7 +180,7 @@ impl<'a> Plane<'a> {
                 }
             }
         }
-        // from above: along each row, a cell right of a covered one takes the nearest value above it
+        // Fill from above: in each row, an empty cell to the right of a covered one copies the nearest value above it.
         let mut nearest = vec![0.0; x.n];
         for j in (0..y.n).rev() {
             let mut covered = false;
@@ -201,8 +201,11 @@ impl<'a> Plane<'a> {
         Hist { x, y, c }
     }
 
-    /// The contour points of one limit kind on one plane (`docs/cleanroom/limits_contours.md` section 4).
+    /// Extracts contour points for one limit kind on one plane (`docs/cleanroom/limits_contours.md` section 4).
     fn contour(&self, k: Kind, dm: bool) -> Vec<(f64, f64)> {
+        if self.points.iter().filter(|p| value(p, k).is_some()).count() < 3 {
+            return Vec::new();
+        }
         edges(&self.hist(k, dm), dm)
     }
 }
@@ -251,7 +254,7 @@ fn edges(h: &Hist, dm: bool) -> Vec<(f64, f64)> {
     out
 }
 
-/// A contour or a line of the key: a colour, a width in ROOT units and the dashes in points (none for a solid line).
+/// Builds a stroke for a contour or legend entry from ROOT line width and dash lengths in points.
 fn pen(color: Color, width: f64, dashes: &[f64]) -> Stroke {
     Stroke {
         color,
@@ -260,7 +263,7 @@ fn pen(color: Color, width: f64, dashes: &[f64]) -> Stroke {
     }
 }
 
-/// What both figures use.
+/// Shared configuration for both limit planes (`can_MC` and `can_dM`).
 struct Setup<'a> {
     options: &'a LimitsOptions,
     plane: Plane<'a>,
@@ -269,10 +272,10 @@ struct Setup<'a> {
     palette: Vec<Color>,
     levels: i32,
     theme: Theme,
-    /// Whether an experiment or the generic layout was asked for: its header, else ROOT's plain one.
+    /// True when an explicit experiment or generic preset selects the themed header over ROOT's plain one.
     themed: bool,
     stamp: String,
-    /// The colours of the expected contour and of its ±1σ ones.
+    /// Colors for the expected contour and its ±1σ band.
     expected: Color,
     band: Color,
 }
@@ -315,8 +318,8 @@ pub(super) fn draw(
         .collect()
 }
 
-/// The figure of the MC plane (m2 against m1, coloured by the expected limits) or, with `dm`, of the dM plane (m1 -
-/// m2 against m1, coloured by the observed limits where there are any).
+/// Draws the MC plane (`m2` vs. `m1`, colored by expected limits) or, when `dm` is true,
+/// the dM plane (`m1 - m2` vs. `m1`, colored by observed limits if present).
 fn draw_plane(s: &Setup, dm: bool) -> Result<Canvas, String> {
     let plane = &s.plane;
     let mut lines = vec![
@@ -351,7 +354,7 @@ fn draw_plane(s: &Setup, dm: bool) -> Result<Canvas, String> {
         }
     }
 
-    // the shown columns: those of the parent masses, where these span a range
+    // Visible columns spanning the parent-mass range (when non-degenerate).
     let (mut first, mut last) = (1, cells.x.n);
     let (lightest, heaviest) = plane.mp;
     if lightest >= 0.0 && lightest < heaviest {
@@ -369,7 +372,7 @@ fn draw_plane(s: &Setup, dm: bool) -> Result<Canvas, String> {
         p.frame_box();
     }
     let z_range = paint_cells(s, &mut p, &cells, first - 1..last)?;
-    // ROOT paints the colour bar of the MC plane after the axes and that of the dM plane before them
+    // ROOT draws the color bar after the axes on the MC plane and before them on the dM plane.
     if dm {
         draw_palette(s, &mut p, z_range);
     }
@@ -422,7 +425,7 @@ fn draw_plane(s: &Setup, dm: bool) -> Result<Canvas, String> {
     Ok(p.canvas)
 }
 
-/// The colour bar of the scale `range`, with its title.
+/// Draws the color bar for `range` with its axis title.
 fn draw_palette(s: &Setup, p: &mut Painter, range: Option<(f64, f64)>) {
     let Some((hmin, hmax)) = range else {
         return;
@@ -455,9 +458,9 @@ fn draw_palette(s: &Setup, p: &mut Painter, range: Option<(f64, f64)>) {
     .draw(&mut p.canvas, &p.text);
 }
 
-/// The cells of the columns `shown` (0-based) on a log colour scale, each clipped to the frame; returns the scale's
-/// (minimum, maximum), or none when nothing is positive and no cell is drawn. Dense grids are optionally embedded as
-/// a lossless compressed PNG layer while axes, contours, and labels remain pure vector.
+/// Paints columns `shown` (0-based) on a log color scale clipped to the frame.
+/// Returns `Some((z_min, z_max))`, or `None` when no positive values exist. Dense grids can be
+/// embedded as a lossless PNG layer while axes, contours, and labels stay vector.
 fn paint_cells(
     s: &Setup,
     p: &mut Painter,
@@ -482,7 +485,7 @@ fn paint_cells(
             Some(zaxis::level_of(v, lo, hi, true, s.levels))
         }
     };
-    let colour = |level| s.palette[zaxis::level_index(level, s.levels, s.palette.len())];
+    let color_of = |lvl| s.palette[zaxis::level_index(lvl, s.levels, s.palette.len())];
 
     let f = p.frame;
     let (columns, rows) = (shown.len(), h.y.n);
@@ -492,16 +495,27 @@ fn paint_cells(
         RasterMode::Auto => columns * rows > 2500,
     };
     if raster {
-        // from the top row down
-        let mut rgba = vec![0u8; columns * rows * 4];
-        let cells = (0..rows)
-            .rev()
-            .flat_map(|j| shown.clone().map(move |i| h.c[i][j]));
-        for (pixel, v) in rgba.chunks_exact_mut(4).zip(cells) {
-            if let Some(level) = level(v) {
-                let Color(r, g, b) = colour(level);
+        // Precompute the discrete RGBA lookup table once instead of per pixel (levels run 0..=s.levels).
+        let lut: Vec<[u8; 4]> = (0..=s.levels)
+            .map(|lvl| {
+                let Color(r, g, b) = color_of(lvl);
                 let [r, g, b] = [r, g, b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-                pixel.copy_from_slice(&[r, g, b, 255]);
+                [r, g, b, 255]
+            })
+            .collect();
+        let mut rgba = vec![0u8; columns * rows * 4];
+        let cols = &h.c[shown];
+        let mut offset = 0usize;
+        for j in (0..rows).rev() {
+            for col in cols {
+                let v = col[j];
+                if v != 0.0 {
+                    if let Some(lvl) = level(v) {
+                        let idx = lvl.clamp(0, s.levels) as usize;
+                        rgba[offset..offset + 4].copy_from_slice(&lut[idx]);
+                    }
+                }
+                offset += 4;
             }
         }
         let (w, h) = (f.x1 - f.x0, f.bottom - f.top);
@@ -510,7 +524,7 @@ fn paint_cells(
             .raster_rgba(f.x0, f.top, w, h, columns, rows, &rgba)?;
         return Ok(Some((lo, hi)));
     }
-    // one box for each run of neighbours of the same level, for compact vector PDFs
+    // Merge adjacent cells at the same level into one rectangle for compact vector PDFs.
     let column = |i: usize| f.px(h.x.edge(i).clamp(f.xmin, f.xmax));
     let row = |j: usize| f.py(h.y.edge(j).clamp(f.ymin, f.ymax));
     for j in 0..rows {
@@ -524,16 +538,15 @@ fn paint_cells(
             let start = end;
             end += run.len();
             let (x0, x1) = (column(start), column(end));
-            if let Some(level) = run[0].filter(|_| x0 != x1) {
-                p.canvas.root_box(x0, top, x1, bottom, colour(level), 1.0);
+            if let Some(lvl) = run[0].filter(|_| x0 != x1) {
+                p.canvas.root_box(x0, top, x1, bottom, color_of(lvl), 1.0);
             }
         }
     }
     Ok(Some((lo, hi)))
 }
 
-/// The key of the contours, its first row at the pad fraction `y`: the observed one, if any, then the expected one
-/// between its ±1σ ones.
+/// Draws the contour legend starting at pad fraction `y` (observed if present, then expected ± 1σ).
 fn draw_key(s: &Setup, p: &mut Painter, y: f64) {
     const X: f64 = 0.18;
     const ROW: f64 = 0.055;

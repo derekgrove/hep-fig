@@ -1,4 +1,4 @@
-//! The KU and Combine styles: stack, significance, cutflow, impacts, limits, z-score and point figures.
+//! KU and Combine style stress tests: stack, significance, cutflow, impacts, limits, z-score, and points.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use hep_fig::styles::{
 use hep_fig::zscore::{Axis, Histogram};
 use hep_fig::{limits, significance};
 
-/// Numbers no histogram should hold, those too large to compute with last.
+/// Hostile float values (non-finite, subnormal, and near-overflow values last).
 const NUMBERS: [f64; 12] = [
     f64::NAN,
     f64::INFINITY,
@@ -35,7 +35,7 @@ fn is_huge(value: f64) -> bool {
     NUMBERS[8..].contains(&value)
 }
 
-/// Texts TLatex cannot read, and one that is long.
+/// Malformed TLatex strings and an overlong label.
 fn texts() -> Vec<String> {
     let mut texts: Vec<String> = [
         "",
@@ -62,15 +62,14 @@ fn texts() -> Vec<String> {
     texts
 }
 
-/// A drawn page is a whole SVG file of a bounded size, and with `strict` every place in it is a number; an error
-/// says something.
+/// Asserts rendered pages are bounded valid SVGs (without `NaN`/`inf` when `strict`), or non-empty errors.
 fn check(what: &str, strict: bool, page: Result<Canvas, String>) {
     match page.map(|page| page.svg()) {
         Ok(svg) => {
             assert!(svg.ends_with("</svg>\n"), "{what}");
             assert!(svg.len() < 20_000_000, "{what}: {} bytes", svg.len());
             let mut tags = svg.split('<').filter_map(|part| part.split('>').next());
-            // the data of an image may spell anything
+            // Strip embedded base64 PNG payloads before checking SVG coordinates for "NaN"/"inf".
             let bad = tags.find(|tag| {
                 !tag.starts_with("image") && (tag.contains("NaN") || tag.contains("inf"))
             });
@@ -91,7 +90,7 @@ fn check_all(what: &str, strict: bool, figures: Result<Vec<Figure>, String>) {
     }
 }
 
-/// The three styles.
+/// Instantiates all three registered styles (`ku`, `generic`, `combine`).
 fn styles() -> [(&'static str, Box<dyn Style>); 3] {
     ["ku", "generic", "combine"].map(|name| (name, by_name(name).unwrap()))
 }
@@ -104,7 +103,7 @@ fn series(name: &str, values: Vec<f64>) -> Series {
     }
 }
 
-/// Draw a stack in every style.
+/// Renders a stack figure across all styles and validates outputs.
 fn stack(what: &str, strict: bool, stack: &StackData, labels: Option<&StackLabels>) {
     let group = Pattern {
         name: "g".into(),
@@ -174,7 +173,7 @@ fn stacks_of_unusual_shapes() {
                 None,
             );
         }
-        // channel names cut in the middle of what the bin names say
+        // Channel names truncated mid-token to stress KU bin-name parsing.
         let names = [
             "",
             "_",
@@ -244,7 +243,7 @@ fn significances_and_points_of_any_size() {
                     .map(|p| (p.signal.clone(), Some(p.z)))
                     .collect(),
             };
-            // the crop of a point figure is slow in a debug build: one figure a set, with every count of fits
+            // Cropping point figures rasterizes in debug mode; test one figure per set across 1..=4 fits.
             let fits = vec![fit.clone(); i % 6];
             let page = points(&fit.legend, &fits, &signals, &HashMap::new());
             check(&format!("points {i}"), strict, page);
@@ -326,7 +325,7 @@ fn param(name: &str, kind: &str, fit: [f64; 3]) -> Param {
 
 fn impacts(what: &str, file: &Impacts, options: &ImpactsOptions) {
     for (name, style) in styles() {
-        // no file can give the Combine figure a number that is none
+        // Ensure Combine impacts never emit non-finite SVG coordinates for any input file.
         let figures = style.impacts(file, options);
         check_all(&format!("{name}: {what}"), name != "combine", figures);
     }
@@ -501,7 +500,7 @@ fn z_scores_of_any_histogram() {
         }
     });
 }
-/// Draw the limits of a JSON text in both KU presets.
+/// Renders limits JSON in both `ku` and `generic` presets.
 fn limit_figures(json: &str, options: &LimitsOptions) {
     let limits = limits::parse(json, "limits").unwrap();
     for style in ["ku", "generic"] {
@@ -515,10 +514,10 @@ fn limit_figures(json: &str, options: &LimitsOptions) {
 fn a_limit_plane_of_any_size_is_drawn_on_a_bounded_grid() {
     for json in [
         r#"{"1e300": {"exp0": 1}, "-5": {"exp0": 2}, "0": {}}"#,
-        // the smallest and largest masses a key can hold, which saturate as 64-bit numbers
+        // Extreme masses that saturate 64-bit integer conversion.
         r#"{"9e99": {"exp0": 0.5}, "-9e99": {"exp0": 2}, "10000": {"exp0": 3}}"#,
         r#"{"a_9007199254740993_1": {"exp0": 0.5, "obs": 2}, "a_1_9007199254740993": {"exp0": 2}}"#,
-        // three masses far apart that do span a triangle, for every kind of limit
+        // Three widely separated masses spanning a non-degenerate triangle across all four limit quantiles.
         r#"{"a_900000000_0": {"exp0": 0.5, "exp+1": 0.6, "exp-1": 0.4, "obs": 0.5},
             "a_900000000_800000000": {"exp0": 2, "exp+1": 3, "exp-1": 1.5, "obs": 2},
             "a_10000_0": {"exp0": 0.1, "exp+1": 0.2, "exp-1": 0.05, "obs": 0.1}}"#,
@@ -533,11 +532,11 @@ fn limits_of_unusual_masses_and_values() {
         for json in [
             r#"{"0": {}}"#,
             r#"{"0": {"exp0": 0}}"#,
-            // parents of a negative mass
+            // Negative parent masses.
             r#"{"-500000": {"exp0": 1}, "-600010": {"exp0": 2}, "-500090": {"exp0": 0.5}}"#,
-            // a daughter heavier than its parent
+            // Daughter mass exceeding parent mass.
             r#"{"a_100_300": {"exp0": 1}, "a_120_310": {"exp0": 2}, "a_110_350": {"exp0": 0.5}}"#,
-            // all on one line, and all in one place
+            // Collinear and coincident mass points.
             r#"{"a_100_10": {"exp0": 1}, "a_200_20": {"exp0": 2}, "a_300_30": {"exp0": 0.5}}"#,
             r#"{"a_100_10": {"exp0": 1}, "b_100_10": {"exp0": 2}, "c_100_10": {"exp0": 0.5}}"#,
             r#"{"a_100_10": {"exp0": 0}, "a_200_10": {"exp0": -2}, "a_200_90": {"exp0": -1e300}}"#,
@@ -583,7 +582,7 @@ fn limits_of_unusual_masses_and_values() {
     });
 }
 
-/// A file that is gone when dropped.
+/// Temporary test file automatically deleted on drop.
 struct TempFile(PathBuf);
 
 impl TempFile {
@@ -635,7 +634,7 @@ fn side_files_of_any_content() {
                 limit_figures(json, &options);
                 let mut style = by_name("ku").unwrap();
                 match style.add_processes(&file.0) {
-                    // an empty list of fallback colours, or one with none that can be read, is no reason to stop
+                    // Empty or invalid fallback color lists in `--processes` files are ignored cleanly.
                     Ok(()) => {
                         let points = [("ttbar", 1.0), ("unknown", 2.0)].map(|(signal, z)| {
                             significance::Point {

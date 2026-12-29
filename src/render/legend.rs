@@ -214,8 +214,8 @@ impl Legend {
     }
 }
 
-/// A vertical error bar reaching `reach` above and below (x, y), split around the marker there (style, size, colour).
-/// Returns whether it sticks out of the marker at all.
+/// Draws a vertical error bar extending `reach` pixels above and below `(x, y)`, split around the
+/// marker. Returns `true` if any part of the bar extends beyond the marker gap.
 fn error_bar(
     c: &mut Canvas,
     x: f64,
@@ -551,12 +551,12 @@ impl UnifiedLegend {
         self
     }
 
-    /// Whether the legend has a frame or a background.
+    /// Returns whether the legend draws a border frame or opaque background.
     fn has_box(&self) -> bool {
         self.frame || self.bg_alpha > 0.0
     }
 
-    /// Where everything goes; none for a legend without entries and title.
+    /// Computes legend dimensions and column/row positions, or `None` if empty.
     fn layout(&self, pad: &Pad) -> Option<LegendLayout<'_>> {
         let title = self.title.as_deref().filter(|s| !s.is_empty());
         if self.entries.is_empty() && title.is_none() {
@@ -569,13 +569,13 @@ impl UnifiedLegend {
         };
         let pad_x = self.pad_x.unwrap_or(pad_x);
         let pad_y = self.pad_y.unwrap_or(pad_y);
-        // the height of a row that is at least `least` high and holds a text `text` high
+        // Row height fitting `text` with padding, at least `least` px (or explicit `row_height`).
         let row_height = |text: f64, least: f64| {
             let height = (text + 6.0).max(least).max(20.0);
             self.row_height.unwrap_or(height)
         };
         let mut height = 2.0 * pad_y;
-        // the widest title or heading, and the widest entry of each column
+        // Maximum width of title/section headers and per-column entry widths.
         let mut widest = 0.0f64;
         let mut column_widths: Vec<f64> = Vec::new();
 
@@ -740,7 +740,7 @@ impl UnifiedLegend {
     }
 }
 
-/// The font of a title or heading: bold, unless its markup or the legend's font says otherwise.
+/// Selects bold Helvetica for titles/headers unless the font or TLatex markup already overrides styling.
 fn heading_font(base_font: u16, label: &str) -> u16 {
     let styled = ["#mbox", "#bf{", "#it{"].iter().any(|m| label.contains(m));
     if base_font == 42 && !styled {
@@ -750,10 +750,10 @@ fn heading_font(base_font: u16, label: &str) -> u16 {
     }
 }
 
-/// A heading, or up to `ncol` entries side by side.
+/// One visual legend row: either a section header or up to `ncol` side-by-side entries.
 struct LegendRow<'a> {
     entries: &'a [UnifiedLegendEntry],
-    /// The room above the row.
+    /// Vertical gap above this row.
     gap: f64,
     height: f64,
 }
@@ -763,10 +763,10 @@ struct LegendLayout<'a> {
     height: f64,
     pad_x: f64,
     pad_y: f64,
-    /// The title with its text size and the height of its row.
+    /// Optional legend title with its font size and row height.
     title: Option<(&'a str, f64, f64)>,
     rows: Vec<LegendRow<'a>>,
-    /// Where each column starts.
+    /// X offset for the start of each column.
     columns: Vec<f64>,
 }
 
@@ -790,7 +790,7 @@ fn draw_swatch_hatch(
         "horiz" | "horizontal" => ('-', 1),
         "plus" | "grid" => ('+', 1),
         "dots" | "dot" | "stipple" => ('.', 1),
-        // one mark, repeated for a denser hatch
+        // Repeated single hatch symbol scales line density (up to 4x).
         marks => match marks.chars().next() {
             Some(m) if "/\\x|-+.o".contains(m) && marks.chars().all(|c| c == m) => {
                 (m, marks.len().min(4))
@@ -799,7 +799,7 @@ fn draw_swatch_hatch(
         },
     };
 
-    // no finer than a couple of thousand lines across, however large the swatch
+    // Cap swatch hatch density at ~2,000 lines across regardless of swatch dimensions.
     let step = (5.6 / (1.0 + 0.45 * (density - 1) as f64))
         .clamp(2.4, 7.0)
         .max(w.hypot(h) / 2000.0);

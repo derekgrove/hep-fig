@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::files;
 use crate::shapes::{garwood, Channel, Data, Fit, Shapes, Yield};
 
-/// `[value, error]`, where the error may be missing.
+/// Parses a `[value, error]` JSON array, defaulting missing errors to `0.0`.
 fn read_yield(name: &str, pair: &Value) -> Option<Yield> {
     Some(Yield {
         name: name.into(),

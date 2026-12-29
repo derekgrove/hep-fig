@@ -40,9 +40,9 @@ impl Pattern {
     }
 }
 
-/// Put together the processes that the figures show as one. Each rule takes the processes no earlier rule took, and
-/// `merge` makes one of them, called as the rule is (and replacing an earlier one of that name). The rest stay as they
-/// are.
+/// Merges processes according to `rules` in order. Each rule consumes all remaining processes it
+/// matches and passes them to `merge` under `rule.name` (overwriting any earlier entry with that
+/// name). Unmatched processes are preserved as-is.
 pub(crate) fn merge_processes<T>(
     mut processes: BTreeMap<String, T>,
     rules: &[Pattern],
@@ -84,13 +84,13 @@ pub fn fnmatch(pattern: &str, s: &str) -> bool {
     })
 }
 
-/// Match all of `s` against a pattern with `*` for any run of characters. For everything else in the pattern,
-/// `match_one` says how much of the (never empty) rest of the pattern matches one character, if it does.
+/// Matches all of `s` against `pattern`, where `*` matches any sequence of characters and
+/// `match_one` returns how many chars of the non-empty remaining pattern match one char of `s`.
 fn glob(pattern: &str, s: &str, match_one: impl Fn(&[char], char) -> Option<usize>) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let s: Vec<char> = s.chars().collect();
     let (mut at, mut i) = (0, 0);
-    // behind the last `*`, and where in `s` the pattern from there on is being tried
+    // Position right after the last `*` in `pattern`, and the corresponding index in `s`.
     let mut star = None;
     while i < s.len() {
         let rest = &pattern[at..];
@@ -110,13 +110,13 @@ fn glob(pattern: &str, s: &str, match_one: impl Fn(&[char], char) -> Option<usiz
     pattern[at..].iter().all(|&c| c == '*')
 }
 
-/// Whether `c` is in the bracket class that `class` starts with, and the class's length with its `]`. The bracket
-/// was already read. `None` if the class does not end.
+/// Matches `c` against a bracket class starting after `[`, returning `(matched, consumed_len)`
+/// including the closing `]`, or `None` if the bracket class is unclosed.
 fn in_class(class: &[char], c: char) -> Option<(bool, usize)> {
     let negate = matches!(class.first(), Some('!' | '^'));
     let start = usize::from(negate);
     let (mut i, mut matches) = (start, false);
-    // right at the start, a `]` is one of the characters
+    // A leading `]` is treated as a literal member of the class rather than its terminator.
     while let Some(&low) = class.get(i) {
         if low == ']' && i > start {
             return Some((matches != negate, i + 1));
@@ -226,7 +226,7 @@ fn from_toml(text: &str) -> Result<Groups, String> {
         let items = items.iter().filter_map(Value::as_str);
         items.map(String::from).collect()
     };
-    // `names` and `includes`: the keys that may hold the name and the patterns
+    // `names` and `includes` list the candidate keys for the rule name and pattern list.
     let patterns = |list: Option<&Value>, what: &str, names: &[&str], includes: &[&str]| {
         let items = list.and_then(Value::as_array).into_iter().flatten();
         let patterns = items.enumerate().map(|(i, item)| {

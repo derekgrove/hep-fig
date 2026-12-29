@@ -104,7 +104,7 @@ impl EffSpec {
         Ok(EffSpec {
             meta,
             series,
-            // an explicit null switches the line off
+            // Explicit JSON null disables the reference line.
             plateau: v.get("plateau").map_or(Some(1.0), Value::as_f64),
             ratio,
             ratio_ref,
@@ -118,8 +118,7 @@ impl EffSpec {
         files::read(path, Self::from_json)
     }
 
-    /// The x range from the left end of the first bin to the right end of the last. A log axis starts at 0.001, or a
-    /// decade below its end if that is lower still.
+    /// Computes the x-axis span across all bins; on log-x, floors at `0.001` (or one decade below `xmax`).
     fn x_range(&self) -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
@@ -138,7 +137,7 @@ impl EffSpec {
         (lo, hi)
     }
 
-    /// Every other series divided by the reference, point by point, where both are above zero.
+    /// Computes point-by-point ratios of every non-reference series to the reference where both are positive.
     fn ratios(&self) -> Vec<Ratio<'_>> {
         let reference = &self.series[self.ratio_ref];
         let mut out = Vec::new();
@@ -166,7 +165,7 @@ impl EffSpec {
     }
 }
 
-/// A point of the ratio pad: point `point` of `series` over the reference, and the ends of its error bar.
+/// Ratio pad point: `series[point] / reference[point]` with lower and upper error endpoints.
 struct Ratio<'a> {
     series: &'a EffSeries,
     point: usize,
@@ -175,16 +174,16 @@ struct Ratio<'a> {
     hi: f64,
 }
 
-/// Values with their errors down and up.
+/// Central values paired with lower and upper uncertainties.
 type WithErrors = (Vec<f64>, Vec<f64>, Vec<f64>);
 
 impl EffSeries {
-    /// Series `i` of `items`.
+    /// Parses `series[i]` from `items`.
     fn from_json(items: &[Value], i: usize, theme: Theme) -> Result<Self, String> {
         let item = &items[i];
         let (x, x_lo, x_hi) = Self::positions(item, i)?;
         let (eff, err_lo, err_hi) = Self::efficiencies(item, i, x.len())?;
-        // two series are data in black and simulation in colour
+        // For a 2-series plot, default to black data over colored MC.
         let color = match (items.len(), i) {
             (2, 0) => Color::BLACK,
             (2, _) => theme.color(0),
@@ -207,7 +206,7 @@ impl EffSeries {
         })
     }
 
-    /// The points' x and half widths, from bin edges or as given.
+    /// Computes bin centers and half-widths from explicit bin edges or center arrays.
     fn positions(item: &Value, i: usize) -> Result<WithErrors, String> {
         if let Some(edges) = json_opt_f64_vec(item, "edges")? {
             if !rising(&edges) {
@@ -227,7 +226,7 @@ impl EffSeries {
         Ok((x, half.clone(), half))
     }
 
-    /// The `n` efficiencies with their errors, from counts or as given.
+    /// Computes `n` efficiencies and asymmetric uncertainties from passed/total counts or explicit values.
     fn efficiencies(item: &Value, i: usize, n: usize) -> Result<WithErrors, String> {
         let passed = json_opt_f64_vec(item, "passed")?;
         let total = json_opt_f64_vec(item, "total")?;
@@ -261,7 +260,7 @@ impl EffSeries {
     }
 }
 
-/// Point `i` of `s` at height `y`: its bin width, its error bar from `lo` to `hi` and a marker of `size`.
+/// Draws point `i` of `s` at `y` with horizontal bin width, vertical error bar `[lo, hi]`, and marker.
 fn draw_point(fig: &mut Sheet, s: &EffSeries, i: usize, y: f64, (lo, hi): (f64, f64), size: f64) {
     let x = s.x[i];
     let least = if fig.frame.logx {
@@ -289,7 +288,7 @@ fn draw_point(fig: &mut Sheet, s: &EffSeries, i: usize, y: f64, (lo, hi): (f64, 
     fig.marker((x, y), marker);
 }
 
-/// The lower pad: every other series divided by the reference.
+/// Draws the lower ratio pad comparing every non-reference series against the reference.
 fn draw_ratio(fig: &mut Sheet, spec: &EffSpec) {
     let theme = fig.meta.theme;
     let ratios = spec.ratios();
@@ -352,7 +351,7 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
         fig.level(y, (Color(0.45, 0.45, 0.45), 1.5, LineStyle::Dashed));
     }
     fig.ref_lines(&meta.vlines, &meta.hlines);
-    // the first series, usually data, ends up on top
+    // Draw in reverse order so the first series (typically data) renders on top.
     for s in spec.series.iter().rev() {
         for i in 0..s.x.len() {
             let ends = (

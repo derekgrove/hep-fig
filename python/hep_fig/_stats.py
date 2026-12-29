@@ -1,4 +1,4 @@
-"""Poisson errors and significances in pure Python, matching ``src/stats.rs`` and ``src/shapes.rs``."""
+"""Pure-Python Poisson error and significance helpers matching ``src/stats.rs`` and ``src/shapes.rs``."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from functools import lru_cache
 
 _GARWOOD_ALPHA = 1.0 - 0.682689492137086
 
-# The gamma series needs about 9 sqrt(n) terms. Beyond this count the large-n formulas are as good and take no time.
+# The incomplete-gamma series takes ~9*sqrt(n) terms; above this threshold use O(1) large-n asymptotics.
 _LARGE_COUNT = 1e8
 
 
@@ -170,7 +170,7 @@ def garwood_errors(n: float) -> tuple[float, float]:
 
 
 def _asymptotic_significance(n: float, bkg: float, err: float) -> float:
-    """Size of the profile-likelihood significance of Cowan et al. (2011), with a Gaussian background uncertainty."""
+    """Magnitude of Cowan et al. (2011) profile-likelihood significance with Gaussian background uncertainty."""
     s2 = err * err
     if s2 <= 0.0:
         val = 2.0 * bkg if n == 0.0 else 2.0 * (n * math.log(n / bkg) - (n - bkg))
@@ -186,7 +186,7 @@ def _asymptotic_significance(n: float, bkg: float, err: float) -> float:
 
 
 def _tail_probability(n: float, bkg: float, err: float) -> float:
-    """Probability of a count at least as far from *bkg* as *n*, averaged over the Gamma-distributed background."""
+    """Two-sided tail probability of observing *n* given Gamma-marginalized background *bkg* ± *err*."""
     excess = n > bkg
     if err <= 0.0 or (bkg / err) > 1e4:
         return _gamma_p(n, bkg) if excess else 1.0 - _gamma_p(n + 1.0, bkg)
@@ -230,7 +230,7 @@ def compute_significance(
         denom = math.hypot(g_lo if obs > bkg else g_hi, err)
         return (obs - bkg) / denom if denom > 0.0 else 0.0
 
-    # The exact tail is not computed for huge counts, and it can underflow for tiny probabilities.
+    # Skip exact tail evaluation for huge counts, and fall back to asymptotics if the exact tail underflows to 0.
     p = 0.0 if m == "asymptotic" or max(n, bkg) > _LARGE_COUNT else _tail_probability(n, bkg, err)
     if p <= 0.0:
         sign = 1.0 if obs > bkg else -1.0

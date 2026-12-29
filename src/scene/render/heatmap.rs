@@ -1,4 +1,4 @@
-//! Heatmaps: the grid of cells that heatmap and contour layers share, its colours, and the colour bar.
+//! Heatmap grid preparation, color mapping, raster/vector cell rendering, and color bars.
 
 use crate::plots::binning::bin_centers;
 use crate::plots::cmap::{
@@ -16,7 +16,7 @@ use super::ranges::{shown, Extent};
 use super::text::{format_num, TextStyle};
 use super::{map_x, map_y, Painter};
 
-/// The cells of the first heatmap layer that has any: given, or interpolated between scattered points.
+/// Extracts or Delaunay-interpolates the shared grid from the first heatmap layer in `panel`.
 pub(super) fn cells(panel: &PanelSpec, f: &Frame) -> Result<Option<RegularGrid>, String> {
     for layer in &panel.layers {
         let LayerKind::Heatmap {
@@ -64,22 +64,22 @@ pub(super) fn cells(panel: &PanelSpec, f: &Frame) -> Result<Option<RegularGrid>,
     Ok(None)
 }
 
-/// The colours of a panel's z axis.
+/// Resolved z-axis color palette and normalization for a panel.
 pub(super) struct ColorScale {
     bar: ColorbarSpec,
     colors: Vec<Color>,
-    /// Steps of the colour bar.
+    /// Number of discrete color-bar divisions.
     steps: i32,
     z: (f64, f64),
-    /// `z` in decades.
+    /// Whether z values map logarithmically.
     log_z: (f64, f64),
 }
 
 impl ColorScale {
-    /// `None` when the panel has neither cells nor a colour bar with a range of its own.
+    /// Builds a color scale for the panel, or `None` if neither heatmap cells nor an explicit colorbar z-range exist.
     pub fn of(panel: &PanelSpec, cells: Option<&RegularGrid>) -> Option<Self> {
         let mut bar = panel.colorbar.clone().unwrap_or_default();
-        // One level bounds no interval.
+        // A single contour level defines no interval.
         bar.z_levels = bar.z_levels.filter(|levels| levels.len() >= 2);
         if cells.is_none() && !(bar.show && bar.z_range.is_some()) {
             return None;
@@ -114,7 +114,7 @@ impl ColorScale {
         })
     }
 
-    /// Which colour a cell gets, if it is painted at all.
+    /// Maps cell value `z` to a color, returning `None` for masked or non-finite cells.
     fn index_of(&self, z: f64, mask_zeros: bool) -> Option<usize> {
         let log = self.bar.log_z;
         if !z.is_finite() || ((mask_zeros || log) && z <= 0.0) {
@@ -133,7 +133,7 @@ impl ColorScale {
     }
 }
 
-/// A z range that shows all of `seen`; around zero for palettes with a neutral middle.
+/// Computes an automatic z-axis range from `seen` (symmetrized around 0 for diverging palettes).
 fn fitted_z(seen: &Extent, bar: &ColorbarSpec) -> (f64, f64) {
     let (lo, hi) = (seen.min, seen.max);
     if seen.is_empty() {
@@ -155,11 +155,11 @@ fn fitted_z(seen: &Extent, bar: &ColorbarSpec) -> (f64, f64) {
     }
 }
 
-/// A column or a row of cells in pixels.
+/// Pixel span of a single heatmap column or row.
 struct Span {
     from: f64,
     to: f64,
-    /// Nothing of it is above zero on a log axis.
+    /// Returns `true` if a log axis cannot represent any part of this span.
     hidden: bool,
 }
 
@@ -206,7 +206,7 @@ impl Painter<'_> {
             RasterMode::Never => false,
             RasterMode::Auto => n_cells > 2500,
         };
-        // Per row, the colours of its cells. A short row leaves the rest of the grid empty.
+        // Resolve per-row cell colors; short rows leave trailing cells empty.
         let painted = cells.values.iter().zip(&rows).filter(|(_, y)| !y.hidden);
         let painted = painted.map(|(row, y)| {
             let color = |(&z, x): (&f64, &Span)| color_of(z).filter(|_| !x.hidden);
@@ -217,7 +217,7 @@ impl Painter<'_> {
             self.raster_cells(f, &columns, rows.len(), painted)?;
         } else {
             for (y, colors) in painted {
-                // Neighbours of the same colour make one box.
+                // Merge adjacent same-colored cells into single rectangles.
                 let mut start = 0;
                 for run in colors.chunk_by(|a, b| a == b) {
                     let end = start + run.len();
@@ -252,7 +252,7 @@ impl Painter<'_> {
         Ok(())
     }
 
-    /// Paint cells as one image, which stays small where thousands of boxes would not.
+    /// Rasterizes heatmap cells into a single embedded PNG layer to keep dense plots compact.
     fn raster_cells<'s>(
         &mut self,
         f: &Frame,
@@ -272,7 +272,7 @@ impl Painter<'_> {
         };
         let width = pixels(self.w, columns.len(), 1200);
         let height = pixels(self.h, n_rows, 1000);
-        // The image pixels, `n` over `size`, that the span from..to touches.
+        // Map pixel span [from, to] over `size` to image pixel index range in `0..n`.
         let touched = |from: f64, to: f64, size: f64, n: usize| {
             let at = |v: f64| (v / size * n as f64).clamp(0.0, n as f64);
             at(from).floor() as usize..at(to).ceil() as usize
@@ -296,7 +296,7 @@ impl Painter<'_> {
         (self.c).raster_rgba(f.x0, f.top, self.w, self.h, w, h, &image)
     }
 
-    /// Draw the colour bar right of the frame.
+    /// Draws the color bar to the right of the panel frame.
     pub(super) fn colorbar(&mut self) {
         let (Some(scale), Some((x1, x2))) = (self.scale, self.pl.colorbar_x) else {
             return;
@@ -308,7 +308,7 @@ impl Painter<'_> {
         let title_size = self.by_kind(0.036, 0.038);
         let levels = bar.z_levels.as_deref();
 
-        // The title keeps clear of the widest label, however wide the canvas is.
+        // Position the color-bar title clear of the widest tick label at any canvas width.
         let labels: Vec<String> = match levels {
             Some(levels) => levels.iter().map(|&z| format_g(z, 5)).collect(),
             None => {

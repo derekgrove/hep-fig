@@ -43,7 +43,7 @@ fn is_generic_root_axis_name(name: &str) -> bool {
     matches!(name, "xaxis" | "yaxis" | "zaxis")
 }
 
-/// What to call the only histogram of a file: its own name, or the file's.
+/// Selects the name for a single-histogram file: the histogram's own name, or the file stem.
 fn fallback_single_key(h: &Hist, path: Option<&Path>) -> String {
     let stem = path.and_then(Path::file_stem).and_then(|s| s.to_str());
     non_empty_owned(h.name())
@@ -229,7 +229,7 @@ pub fn load_rntuples_selected(
     keys.iter().map(read).collect()
 }
 
-/// The histogram called `key`, or the only one there is.
+/// Looks up the histogram named `key`, or returns the sole histogram when `key` is `None`.
 fn select_from_map(
     mut map: BTreeMap<String, Hist>,
     key: Option<&str>,
@@ -458,7 +458,7 @@ impl UhiAxis {
 fn extract_errors(h: &Hist, variances: Option<&[f64]>) -> Option<Vec<f64>> {
     let variances = variances?.iter().copied();
     let zeros = || vec![0.0; variances.len()];
-    // the root of `squared`, if all it is made of is positive
+    // Return sqrt(squared) only when all variances are finite and non-negative.
     let root = |parts: &[f64], squared: f64| {
         let is_positive = |x: &f64| x.is_finite() && *x > 0.0;
         if parts.iter().all(is_positive) {
@@ -485,7 +485,7 @@ fn extract_errors(h: &Hist, variances: Option<&[f64]>) -> Option<Vec<f64>> {
     })
 }
 
-/// `label`, falling back to `name`, else empty.
+/// Returns `label` if non-empty, falling back to `name` or an empty string.
 fn label_or_name(label: &Option<String>, name: &Option<String>) -> String {
     label
         .as_ref()
@@ -893,7 +893,7 @@ fn panel(
     }
 }
 
-/// A panel of events over the x axis of `reference`.
+/// Builds an `"Events"` panel sharing the x-axis of `reference`.
 fn events_panel(
     id: Option<&str>,
     reference: &UhiHist1D,
@@ -948,7 +948,7 @@ fn check_compatible_1d(reference: &UhiHist1D, other: &UhiHist1D, idx: usize) -> 
     Ok(())
 }
 
-/// The first of histograms that all have its binning.
+/// Validates that all histograms share the first histogram's binning and returns that reference.
 fn common_reference<'a>(hists: &[&'a UhiHist1D], what: &str) -> Result<&'a UhiHist1D, String> {
     let Some((&first, rest)) = hists.split_first() else {
         return Err(format!("cannot build {what} from an empty list"));
@@ -1055,10 +1055,10 @@ pub fn data_mc_figure_spec(
 // Mapping UHI histograms into `crate::shapes` (`Shapes` / `Fit` / `Channel`)
 // ---------------------------------------------------------------------------
 
-/// The histograms of one channel directory (none for histograms without directories) by process.
+/// Histograms grouped by optional channel directory name, holding `(process_name, histogram)` pairs.
 type Directories = BTreeMap<Option<String>, Vec<(String, UhiHist1D)>>;
 
-/// The bins of a channel directory as channels, and their names.
+/// Expands one channel directory's histograms into named per-bin [`Channel`] entries.
 fn channels_of(
     directory: Option<&str>,
     processes: &[(String, UhiHist1D)],
@@ -1114,7 +1114,7 @@ fn channels_of(
     Ok(channels.map(|(bin, name)| (name, channel(bin))).collect())
 }
 
-/// The channels of one fit, and their names in order.
+/// Converts one fit's grouped channel directories into ordered channel names and a [`Fit`].
 fn read_fit(directories: &Directories) -> Result<(Vec<String>, Fit), String> {
     let (mut names, mut fit) = (Vec::new(), Fit::default());
     for (directory, processes) in directories {
@@ -1170,7 +1170,7 @@ fn read_process(key: &str, name: &str, h: &Hist) -> Result<(String, UhiHist1D), 
     Ok((name.to_string(), histogram))
 }
 
-/// The layout `<fit>/<channel>/<process>`.
+/// Parses `<fit>/<channel>/<process>` keyed UHI histograms into [`Shapes`].
 fn several_fits(histograms: &BTreeMap<String, Hist>, fits: &[&str]) -> Result<Shapes, String> {
     let mut found: BTreeMap<&str, Directories> = BTreeMap::new();
     for (key, h) in histograms {
@@ -1204,7 +1204,7 @@ fn several_fits(histograms: &BTreeMap<String, Hist>, fits: &[&str]) -> Result<Sh
     Ok(shapes)
 }
 
-/// The layouts `<channel>/<process>` and `<process>`.
+/// Parses single-fit `<channel>/<process>` or flat `<process>` keyed UHI histograms into [`Shapes`].
 fn single_fit(histograms: &BTreeMap<String, Hist>, fits: &[&str]) -> Result<Shapes, String> {
     if fits.len() > 1 {
         let fits = fits.join(", ");

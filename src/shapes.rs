@@ -81,7 +81,8 @@ pub fn load(path: &Path, fits: &[&str]) -> Result<Shapes, String> {
     }
 }
 
-/// The shapes if the file has UHI histograms. A ROOT file is asked for them only if there is no fit in it.
+/// Attempts to load UHI shapes from `path`. For `.root` files, falls back to UHI RNTuples only if
+/// standard FitDiagnostics loading fails or contains no non-empty channels.
 #[cfg(feature = "uhi")]
 fn load_uhi(path: &Path, fits: &[&str]) -> Option<Result<Shapes, String>> {
     use crate::input::{fitdiag, uhi};
@@ -115,7 +116,8 @@ pub fn garwood(n: f64) -> (f64, f64) {
     if !n.is_finite() || n < 0.0 {
         return (0.0, 0.0);
     }
-    // The gamma series needs about 9 sqrt(n) terms. Here the first terms of the expansion in 1/sqrt(n) are as good.
+    // The incomplete-gamma series requires ~9*sqrt(n) terms; above 1e9, the 1/sqrt(n) asymptotic
+    // expansion is accurate to ~1e-10 relative error and executes in O(1).
     if n > 1e9 {
         return (n.sqrt(), 1.0 + (n + 1.0).sqrt());
     }

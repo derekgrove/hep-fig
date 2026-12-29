@@ -767,7 +767,7 @@ fn parse_layout(v: &Value, main_count: usize) -> Result<LayoutSpec, String> {
         None => LayoutKind::StackV,
     };
     let heights = v.numbers("layout", "heights")?.unwrap_or_default();
-    // Zero rows or columns in a given layout leave the count to the layout solver.
+    // Zero rows or columns delegates grid dimensions to the layout solver.
     let (rows, cols) = if v.is_object() {
         (0, 0)
     } else {
@@ -874,11 +874,11 @@ pub fn parse_unified_entries_opt(
     )
 }
 
-/// The colour, width and style of a line in a legend swatch, as they stand in the JSON.
+/// Raw line swatch attributes (`color`, `width`, `style`) parsed from JSON before validation.
 type RawLine<'a> = (Option<&'a Value>, Option<&'a Value>, Option<&'a Value>);
 
-/// Every part of a swatch can be written in several ways: as a list, as an object, or as a plain value with its details
-/// in fields of the entry itself. Each part is first reduced to its raw pieces and then read in one place.
+/// Each legend swatch component (line, fill, marker) accepts shorthand arrays, nested objects,
+/// or flat entry fields; normalize each form into raw fields before resolving colors and styles.
 fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry> {
     let label = item.text_at("label")?;
     let is_header = item
@@ -894,7 +894,7 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
     let fill = match item.get("fill") {
         Some(Value::Bool(true)) => Some((base, own_alpha)),
         Some(name @ Value::String(_)) => named_color(Some(name), theme).map(|c| (c, own_alpha)),
-        // A list without a colour makes the whole entry invalid.
+        // An array shorthand without a color string invalidates the entry.
         Some(Value::Array(list)) => Some((
             named_color(list.first(), theme)?,
             clamped(list.get(1), 1.0, UNIT),
@@ -961,7 +961,7 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
 
     let error_bar = item.bool_at("error_bar").unwrap_or(false);
     let marker = match item.get("marker") {
-        // A list or object that names no marker makes the whole entry invalid.
+        // An array or object shorthand that omits a marker name invalidates the entry.
         Some(Value::Array(list)) => {
             Some((parse_marker(list.first(), None)?, list.get(1), list.get(2)))
         }
@@ -1027,7 +1027,7 @@ fn parse_axis(v: &Value, theme: Theme) -> AxisSpec {
     }
 }
 
-/// One tier of brackets. A span is `[lo, hi, label]` or `{"lo", "hi", "label"}`; others are left out.
+/// Parses one bracket tier; spans accept `[lo, hi, label]` or `{"lo", "hi", "label"}` (invalid spans skipped).
 fn parse_bracket_tier(v: &Value) -> BracketTierSpec {
     let spans = v
         .first_of(&["spans", "brackets"])
@@ -1052,7 +1052,7 @@ fn parse_bracket_tier(v: &Value) -> BracketTierSpec {
             ))
         })
         .collect();
-    // `BracketTierSpec` counts categories from 1. A tier with a 0 in it counts from 0.
+    // `BracketTierSpec` uses 1-based category indices; convert 0-based tiers when index 0 appears.
     if spans.iter().any(|&(lo, ..)| lo == 0) {
         for (lo, hi, _) in &mut spans {
             *lo = lo.saturating_add(1);
@@ -1072,7 +1072,7 @@ fn parse_secondary_axis(v: &Value, theme: Theme) -> Option<SecondaryAxisSpec> {
     })
 }
 
-/// A grid is `true`, `false`, or an object that says more; what it leaves open comes from the theme.
+/// Parses a panel `"grid"` field (`true`, `false`, or config object), falling back to `theme`.
 fn parse_panel_grid(v: &Value, theme: Theme) -> PanelGridSpec {
     let default = PanelGridSpec::from_theme(theme);
     let minor = v.bool_at("minor");
@@ -1094,7 +1094,7 @@ fn parse_panel_grid(v: &Value, theme: Theme) -> PanelGridSpec {
     }
 }
 
-/// A colorbar is `true`, `false`, or an object.
+/// Parses a panel `"colorbar"` field (`true`, `false`, or config object).
 fn parse_colorbar(v: &Value, theme: Theme) -> Result<Option<ColorbarSpec>, String> {
     if !v.is_boolean() && !v.is_object() {
         return Ok(None);
@@ -1120,7 +1120,7 @@ fn parse_colorbar(v: &Value, theme: Theme) -> Result<Option<ColorbarSpec>, Strin
     }))
 }
 
-/// The stops of a colour map: `[[t, color], ...]`, or `[color, ...]` at equal distances.
+/// Parses colormap stops as `[[t, color], ...]` or evenly spaced `[color, ...]`.
 fn parse_color_stops(v: Option<&Value>, theme: Theme) -> Vec<(f64, Color)> {
     let Some(stops) = v.and_then(Value::as_array).filter(|s| s.len() >= 2) else {
         return Vec::new();
@@ -1144,7 +1144,7 @@ fn parse_color_stops(v: Option<&Value>, theme: Theme) -> Vec<(f64, Color)> {
     stops
 }
 
-/// A panel's header is `true`, `false`, or an object.
+/// Parses a panel `"header"` field (`true`, `false`, or config object).
 fn parse_panel_header(v: &Value) -> Option<PanelHeaderSpec> {
     if !v.is_boolean() && !v.is_object() {
         return None;
@@ -1158,7 +1158,7 @@ fn parse_panel_header(v: &Value) -> Option<PanelHeaderSpec> {
     })
 }
 
-/// A legend is `true`, `false`, the name of a place, or an object.
+/// Parses a panel `"legend"` field (`true`, `false`, position string, or config object).
 fn parse_panel_legend(v: &Value, theme: Theme) -> Option<PanelLegendSpec> {
     let placement = match v {
         Value::Bool(true) => LegendPlacement::Auto,

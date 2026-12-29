@@ -1,4 +1,4 @@
-//! The fit workflows (`hep-fig stack`, `limits`, `impacts`, ...) and what they compute.
+//! Fit-workflow CLI and statistics stress tests (`stack`, `limits`, `impacts`, etc.).
 
 use std::path::PathBuf;
 
@@ -10,7 +10,7 @@ use super::soon;
 #[test]
 fn garwood_intervals_of_huge_counts_are_quick_and_continuous() {
     let (below, above) = soon("garwood", || (garwood(0.999e9), garwood(1.001e9)));
-    // sqrt(n) below and 1 + sqrt(n + 1) above, whichever way they are computed
+    // Asymptotic Garwood bounds: sqrt(n) below and 1 + sqrt(n + 1) above.
     for (n, (lo, hi)) in [(0.999e9f64, below), (1.001e9, above)] {
         assert!((lo - n.sqrt()).abs() < 1e-4, "{n}: {lo}");
         assert!((hi - 1.0 - (n + 1.0).sqrt()).abs() < 1e-4, "{n}: {hi}");
@@ -46,7 +46,7 @@ fn unfinished_brackets_and_escapes_are_characters() {
     assert!(fnmatch("a\\", "a\\") && fnmatch("\\*", "*") && !fnmatch("\\*", "a"));
 }
 
-/// Files, and a command line that reads them.
+/// Temporary input files paired with a CLI command invocation.
 type Case = (&'static str, &'static [(&'static str, &'static str)]);
 
 const GROUPS: (&str, &str) = (
@@ -55,7 +55,7 @@ const GROUPS: (&str, &str) = (
 );
 
 const CASES: &[Case] = &[
-    // stack: no channels, nothing in them, yields nobody has, and wrong types
+    // stack: empty channels, zero yields, extreme values, and invalid field types.
     ("stack diagnostics.json --groups groups.toml", &[GROUPS, ("diagnostics.json", r#"{"bins": [], "prefit": {"bins": {}}, "fit_b": {"bins": {}}}"#)]),
     ("stack diagnostics.json --groups groups.toml --fit prefit", &[GROUPS, ("diagnostics.json", r#"{"bins": ["a", "b"], "prefit": {"bins": {}}}"#)]),
     ("stack diagnostics.json --groups groups.toml --fit prefit", &[GROUPS, ("diagnostics.json", r#"{"bins": ["a"], "data": {"a": 0}, "prefit": {"bins": {"a": {"processes": {"x": [0, 0]}}}}}"#)]),
@@ -72,14 +72,14 @@ const CASES: &[Case] = &[
     ("cutflow2d yields.json --groups groups.toml --lumi 138", &[GROUPS, ("yields.json", r#"{"a": {"x": {"nominal": [1, 2]}, "y": 3}, "b": [1]}"#)]),
     ("tables yields.json --tables groups.toml --lumi 138", &[GROUPS, ("yields.json", r#"{"a": {"x": {"nominal": [1, -2, 3]}, "sig": {"nominal": [1e300, 1e300, 1]}}}"#)]),
     ("tables yields.json --tables groups.toml --lumi NaN", &[GROUPS, ("yields.json", r#"{"a": {}}"#)]),
-    // impacts: nothing to rank, no widths, no errors on the POI
+    // impacts: empty/degenerate parameters and zero POI uncertainties.
     ("impacts impacts.json", &[("impacts.json", r#"{"POIs": [{"name": "r", "fit": [0, 1, 2]}], "params": []}"#)]),
     ("impacts impacts.json --per-page 0", &[("impacts.json", r#"{"POIs": [{"name": "r", "fit": [1, 1, 1]}], "params": [{"name": "p", "fit": [0, 0, 0], "prefit": [0, 0, 0], "r": [1, 1, 1]}]}"#)]),
     ("impacts impacts.json --style ku --pulls", &[("impacts.json", r#"{"POIs": [{"name": "r", "fit": [1, 1, 1]}], "params": [{"name": "p", "fit": [0, 0, 0], "prefit": [0, 0, 0], "r": [1, 1, 1]}]}"#)]),
     ("impacts impacts.json --relative", &[("impacts.json", r#"{"POIs": [{"name": "r", "fit": [-1e300, 0, 1e300]}], "params": [{"name": "^{_{", "fit": [-1e300, 5, 1e300], "prefit": [1, 0, -1], "r": [1e300, 0, -1e300], "impact_r": 1e300}]}"#)]),
     ("impacts impacts.json --style ku", &[("impacts.json", r#"{"POIs": [{"name": "r", "fit": [-1e300, 0, 1e300]}], "params": [{"name": "^{_{", "fit": [-1e300, 5, 1e300], "prefit": [1, 0, -1], "r": [1e300, 0, -1e300], "impact_r": 1e300}]}"#)]),
     ("impacts impacts.json", &[("impacts.json", r#"{"POIs": [{"name": "r"}], "params": 3}"#)]),
-    // limits: too few points for a surface, all in one place or on one line, limits nobody has
+    // limits: too few points, coincident/collinear points, and extreme limit values.
     ("limits limits.json", &[("limits.json", r#"{"sig_300_200": {"exp0": 1}}"#)]),
     ("limits limits.json", &[("limits.json", r#"{"1e300": {"exp0": 1}, "-5": {"exp0": 2}, "0": {}}"#)]),
     ("limits limits.json", &[("limits.json", r#"{"a_300_200": {"exp0": 1}, "b_300_200": {"exp0": 2}, "c_300_200": {"exp0": null}}"#)]),
@@ -97,13 +97,13 @@ const CASES: &[Case] = &[
     ("points p.json", &[("p.json", r#"{"signals": [], "series": []}"#)]),
     ("points p.json", &[("p.json", r#"{"signals": ["a"], "series": [["", {"a": 1e300}], ["^{", {"a": -1e300}]]}"#)]),
     ("points p.json", &[("p.json", r#"{"signals": ["a", "a", "b"], "series": [["x", {"a": 0, "b": null}]], "labels": {"a": 3}}"#)]),
-    // a group file that is no group file
+    // Invalid groups config file.
     ("groups groups.yaml", &[("groups.yaml", "bins: {a: *b}")]),
     ("groups groups.yaml", &[("groups.yaml", "- [")]),
     ("groups groups.toml", &[("groups.toml", "group = 3\nbins = [1, 2]")]),
 ];
 
-/// Every case ends in a figure whose numbers are numbers, or a message.
+/// Asserts every hostile CLI case either renders finite SVG output or returns an error.
 #[test]
 fn hostile_files_give_figures_or_messages() {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("hostile_workflows");

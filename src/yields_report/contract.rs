@@ -1,8 +1,8 @@
 //! The input of the yields report: one folder per run with `yields.json`, and optionally `hists.json` and `limits.json`
 //! (each may be gzipped, `.json.gz`). [`read`] checks everything, so the rest of the module can trust every position.
 //!
-//! Structs with `Deserialize` are parts of the files: their fields are the keys, and `Option` or `default` marks what
-//! may be left out. Labels and colours that were left out are filled in. For `remote = "Self"` see [`Object`].
+//! Structs with `Deserialize` map to file keys, with `Option` or `default` marking optional fields.
+//! Omitted labels and colors are filled in automatically. For `remote = "Self"`, see `Object`.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};

@@ -80,13 +80,13 @@ pub struct ForestSpec {
     pub unit: String,
 }
 
-/// The height of a row, of the strip with the key above the rows, and of the margins around the frame, in pixels.
+/// Row height, header key height, and frame margins in pixels.
 const ROW: f64 = 46.0;
 const KEY: f64 = 42.0;
 const TOP: f64 = 58.0;
 const BOTTOM: f64 = 86.0;
 
-/// Widths of the pens for total and statistical errors, in line units.
+/// Stroke widths for total and statistical error bars in line units.
 const TOTAL_PEN: f64 = 1.9;
 const STAT_PEN: f64 = 4.4;
 
@@ -125,7 +125,7 @@ impl ForestSpec {
         files::read(path, Self::from_json)
     }
 
-    /// The x range that holds every error bar and the reference band, with some room on both sides.
+    /// Computes the x-axis range covering all error bars and any reference band, with horizontal padding.
     fn x_range(&self) -> (f64, f64) {
         let err = self.ref_err.unwrap_or(0.0);
         let entries = self.entries.iter();
@@ -139,9 +139,9 @@ impl ForestSpec {
 }
 
 impl ForestEntry {
-    /// `None` without a value.
+    /// Parses one forest entry, returning `None` if it lacks a numeric value.
     fn from_json(v: &Value, theme: Theme) -> Option<Self> {
-        // one side of an error, or else the symmetric one
+        // Prefer the directional error key, falling back to the symmetric error.
         let error = |side: &str, both: &str| {
             let given = v.f64_at(side).or_else(|| v.f64_at(both));
             given.map(f64::abs)
@@ -173,7 +173,7 @@ impl ForestEntry {
         })
     }
 
-    /// `text` in the weight of this row.
+    /// Wraps `text` in `#bf{...}` when this entry is marked bold.
     fn styled(&self, text: String) -> String {
         if self.bold {
             format!("#bf{{{text}}}")
@@ -182,7 +182,7 @@ impl ForestEntry {
         }
     }
 
-    /// The value with its error, or with both errors if they differ in the digits shown.
+    /// Formats the central value with symmetric `±` or asymmetric `^{+hi}_{-lo}` errors depending on displayed digits.
     fn readout(&self, precision: usize, unit: &str) -> String {
         let (value, lo, hi) = (self.value, self.tot_lo, self.tot_hi);
         let half_digit = 0.5 * 10f64.powi(-(precision as i32));
@@ -198,12 +198,12 @@ impl ForestEntry {
     }
 }
 
-/// The pixel height of the middle of row `i` in the frame of the rows.
+/// Pixel y coordinate at the vertical center of row `i`.
 fn row_middle(rows: &Frame, i: usize) -> f64 {
     rows.top + (i as f64 + 0.5) * ROW
 }
 
-/// Ticks on the bottom edge of the frame, and shorter ones on its top edge.
+/// Draws major ticks along the bottom frame edge and shorter mirrored ticks along the top edge.
 fn draw_x_ticks(fig: &mut Sheet, divisions: &Divisions) {
     let (f, pen) = (fig.frame, fig.frame_pen());
     let longest = fig.meta.theme.x_tick_size * (f.x1 - f.x0) / fig.rect.w * fig.rect.h;
@@ -215,7 +215,7 @@ fn draw_x_ticks(fig: &mut Sheet, divisions: &Divisions) {
     }
 }
 
-/// The band and line of the reference value.
+/// Draws the shaded reference band and vertical reference line.
 fn draw_reference(fig: &mut Sheet, spec: &ForestSpec) {
     let Some(value) = spec.ref_value else {
         return;
@@ -231,7 +231,7 @@ fn draw_reference(fig: &mut Sheet, spec: &ForestSpec) {
     fig.canvas.line(x, f.top, x, f.bottom, &pen);
 }
 
-/// One row: its tint and divider, the error bars and the marker.
+/// Draws one measurement row: background tint, divider line, error bars, and marker.
 fn draw_entry(fig: &mut Sheet, e: &ForestEntry, y: f64) {
     let (f, unit) = (fig.frame, fig.canvas.line_unit());
     let (top, bottom) = (y - 0.5 * ROW, y + 0.5 * ROW);
@@ -272,7 +272,7 @@ fn draw_entry(fig: &mut Sheet, e: &ForestEntry, y: f64) {
     fig.marker_at((fig.px(e.value), y), inside, marker);
 }
 
-/// The key at height `y`, in the strip above the rows: what the bars mean, and the reference.
+/// Draws the inline legend strip at `y` above the rows explaining error bars and reference band.
 fn draw_key(fig: &mut Sheet, spec: &ForestSpec, y: f64) {
     let unit = fig.canvas.line_unit();
     let size = 0.032;
@@ -307,7 +307,7 @@ fn draw_key(fig: &mut Sheet, spec: &ForestSpec, y: f64) {
     }
 }
 
-/// `size`, or less if the widest of `texts` would not fit into `room` pixels.
+/// Scales `size` down if the widest string in `texts` exceeds `room` pixels.
 fn fitted_size(fig: &Sheet, texts: &[String], size: f64, room: f64) -> f64 {
     let widths = texts.iter().map(|text| fig.text_width(text, size));
     let widest = widths.fold(0.0f64, f64::max);
@@ -318,7 +318,7 @@ fn fitted_size(fig: &Sheet, texts: &[String], size: f64, room: f64) -> f64 {
     }
 }
 
-/// The names of the entries left of the frame, with the dividers going on beside them.
+/// Draws row labels to the left of the frame along with extended section dividers.
 fn draw_names(fig: &mut Sheet, spec: &ForestSpec) {
     let rows = fig.frame;
     let names: Vec<String> = spec
@@ -343,7 +343,7 @@ fn draw_names(fig: &mut Sheet, spec: &ForestSpec) {
     }
 }
 
-/// The values of the entries right of the frame.
+/// Draws formatted numeric value readouts to the right of the frame.
 fn draw_readouts(fig: &mut Sheet, spec: &ForestSpec) {
     let rows = fig.frame;
     let readouts: Vec<String> = spec
@@ -402,7 +402,7 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     fig.annotations(false);
 
     draw_names(&mut fig, spec);
-    // the header reaches from the frame's left edge to the right end of the readouts
+    // Align the experiment header across both the plot frame and the right-hand readout column.
     let mut right = whole.x1;
     if spec.show_values {
         draw_readouts(&mut fig, spec);

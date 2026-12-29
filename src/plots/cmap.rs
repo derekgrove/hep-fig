@@ -151,12 +151,12 @@ impl NamedPalette {
 
     /// Build the 255-entry colour lookup table for this palette.
     pub fn colors(self, reversed: bool) -> Vec<Color> {
-        /// The colours through anchors at equal distances.
+        /// Builds a 255-color gradient across evenly spaced anchor stops.
         fn even<const N: usize>(red: [f64; N], green: [f64; N], blue: [f64; N]) -> Vec<Color> {
             let stops: [f64; N] = std::array::from_fn(|k| k as f64 / (N - 1) as f64);
             gradient(&stops, &red, &green, &blue, 255)
         }
-        /// The colours of a map with a single hue.
+        /// Builds a 255-color sequential single-hue gradient.
         fn tinted(red: [f64; 4], green: [f64; 4], blue: [f64; 4]) -> Vec<Color> {
             gradient(&[0.0, 0.35, 0.70, 1.0], &red, &green, &blue, 255)
         }
@@ -376,7 +376,7 @@ pub fn color_index_for(
         };
         return ((frac * (colors_len - 1) as f64).round() as usize).min(colors_len - 1);
     }
-    // unlike `clamp`, this takes a range that is upside down
+    // Unlike `f64::clamp`, handles inverted `[lo, hi]` ranges without panicking.
     let z = z.max(zmin).min(zmax);
     let t = if log_z {
         (z.log10() - log_lo) / (log_hi - log_lo)
@@ -386,22 +386,22 @@ pub fn color_index_for(
     ((t.clamp(0.0, 1.0) * (colors_len - 1) as f64).round() as usize).min(colors_len - 1)
 }
 
-/// The colours of a map and the values they stand for.
+/// Resolved palette and z-range mapping for heatmaps and color bars.
 pub(crate) struct ColorScale<'a> {
     pub colors: Vec<Color>,
-    /// Divisions of the colour bar's axis: one for each colour, if there are only a few.
+    /// Number of discrete color-bar divisions (`ndivz`).
     pub divisions: i32,
     pub min: f64,
     pub max: f64,
     pub log: bool,
-    /// The logarithms that the first and the last colour stand for.
+    /// Precomputed `(log10(min), log10(max))` for log color scales.
     log_range: (f64, f64),
     levels: Option<&'a [f64]>,
 }
 
 impl<'a> ColorScale<'a> {
-    /// Colours of `palette` (its name, whether it is reversed, custom stops instead) for values from `min` to `max`:
-    /// one for each bin between `levels`, or `n_levels` in all, or a continuous range.
+    /// Builds a color scale from `palette` over `[min, max]`, using explicit `levels`,
+    /// `n_levels` quantized bins, or a continuous 255-entry gradient.
     pub fn new(
         palette: (NamedPalette, bool, &[(f64, Color)]),
         levels: Option<&'a [f64]>,
@@ -427,7 +427,7 @@ impl<'a> ColorScale<'a> {
         }
     }
 
-    /// Which of the colours stands for `z`.
+    /// Returns the palette index for scalar value `z`.
     pub fn index(&self, z: f64) -> usize {
         color_index_for(
             z,
@@ -441,7 +441,7 @@ impl<'a> ColorScale<'a> {
         )
     }
 
-    /// The value at the share `t` of the way from the lowest to the highest one.
+    /// Returns the z value at normalized fraction `t` in `[0, 1]` along the scale.
     pub fn value(&self, t: f64) -> f64 {
         if self.log {
             let (lo, hi) = self.log_range;
@@ -535,7 +535,7 @@ mod tests {
         assert_eq!((scale.colors.len(), scale.divisions), (3, 3));
         let indices = [-1.0, 0.5, 1.0, 9.0, 10.0, 500.0].map(|z| scale.index(z));
         assert_eq!(indices, [0, 0, 1, 1, 2, 2]);
-        // a range that is upside down still has a colour for every value
+        // Inverted ranges still map every value to a valid palette index.
         assert!(color_index_for(3.0, 5.0, 1.0, false, 0.0, 0.0, None, 4) < 4);
     }
 }

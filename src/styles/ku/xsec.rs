@@ -96,7 +96,7 @@ fn parse_delimited(text: &str) -> Result<Vec<(f64, f64)>, String> {
     Ok(out)
 }
 
-/// The entry of a map from mass to cross section.
+/// Single `(mass_gev, cross_section_fb)` entry in a cross-section lookup table.
 fn keyed(mass: &str, xsec: Option<f64>) -> Result<(f64, f64), String> {
     let m = mass
         .parse()

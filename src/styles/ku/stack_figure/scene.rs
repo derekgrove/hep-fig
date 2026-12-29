@@ -1,5 +1,4 @@
-//! The stack figure in the generic layout: a scene in the experiment's theme, with nothing read from the channel
-//! names.
+//! Generic-preset stack figure compiled into a theme-aware Scene IR without parsing KU channel names.
 
 use crate::plots::{LegendPlacement, LineStyle};
 use crate::render::axis::BracketTierSpec;
@@ -14,7 +13,7 @@ use crate::styles::StackFigure;
 
 use super::{hex, quotient_range_capped, quotients, stack_up, Ku, Quotient, RATIO_MAX_AUTO};
 
-/// Colours of the signal curves, distinct from the Okabe-Ito and Petroff fills.
+/// Signal curve colors chosen to stay distinct from Okabe-Ito and Petroff background fills.
 const SIGNAL_COLORS: [&str; 6] = [
     "#BD1F01", "#0052CC", "#832DB6", "#008080", "#C2185B", "#2E7D32",
 ];
@@ -24,10 +23,10 @@ const SIGNAL_STYLES: [LineStyle; 4] = [
     LineStyle::Dotted,
     LineStyle::LongDash,
 ];
-/// The highest top of the ratio panel.
+/// Upper cap for automatic ratio-panel y-axis scaling.
 const RATIO_MAX: f64 = 2.4;
 
-/// Compile a [`StackFigure`] into a scene.
+/// Compiles a [`StackFigure`] into a Scene IR [`FigureSpec`].
 pub(super) fn compile_generic_scene(ku: &Ku, fig: &StackFigure) -> Result<FigureSpec, String> {
     let group = &fig.group.name;
     let input = &fig.stack;
@@ -49,7 +48,7 @@ pub(super) fn compile_generic_scene(ku: &Ku, fig: &StackFigure) -> Result<Figure
     let data = input.data.as_ref().unwrap_or(&nothing);
     let (data_lo, data_hi): (Vec<f64>, Vec<f64>) = match &input.data_errors {
         Some((lo, hi)) if lo.len() == n && hi.len() == n => (lo.clone(), hi.clone()),
-        // an empty bin without an error of its own gets the exact interval's upper bar
+        // Empty data bins without explicit errors receive their upward Garwood error bar.
         _ => (data.values.iter().zip(&data.errors))
             .map(|(&v, &e)| {
                 let e = if e.is_finite() { e } else { 0.0 };
@@ -68,7 +67,7 @@ pub(super) fn compile_generic_scene(ku: &Ku, fig: &StackFigure) -> Result<Figure
         input.total_background.as_ref(),
     );
 
-    // the theme's colours go out from the largest background down; the stack is listed from the bottom up
+    // Assign theme colors from largest to smallest background; stack layers render bottom-up.
     let mut series: Vec<StackSeriesSpec> = (stacked.order.iter().enumerate())
         .map(|(rank, &k)| {
             let s = &input.backgrounds[k];
@@ -255,13 +254,13 @@ pub(super) fn compile_generic_scene(ku: &Ku, fig: &StackFigure) -> Result<Figure
     })
 }
 
-/// The values a log axis can show; the others as 0.
+/// Filters values for a log axis, replacing non-positive or non-finite entries with `0.0`.
 fn positive(values: &[f64]) -> Vec<f64> {
     let shown = |&v: &f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
     values.iter().map(shown).collect()
 }
 
-/// Black points at the bin centres, with the bars of empty bins and no horizontal ones.
+/// Builds a black data-point layer at bin centers with vertical error bars (including empty bins).
 fn data_points(
     edges: &[f64],
     values: Vec<f64>,
@@ -291,7 +290,7 @@ fn data_points(
     }
 }
 
-/// The ratio panel's range in steps of 0.2: from 0 when a point or its bar comes near it, up to [`RATIO_MAX`].
+/// Computes the ratio panel y-range in 0.2 steps (flooring at 0 when points/errors approach 0, capped at [`RATIO_MAX`]).
 fn ratio_range(points: &[Quotient]) -> (f64, f64) {
     let (lo, hi) = quotient_range_capped(points, RATIO_MAX);
     let empty_bin = |q: &Quotient| q.valid && q.r == 0.0 && q.err_hi > 0.0;
@@ -303,7 +302,7 @@ fn ratio_range(points: &[Quotient]) -> (f64, f64) {
     (bottom, ((hi * 5.0).ceil() / 5.0).clamp(1.4, RATIO_MAX))
 }
 
-/// The ratio panel: the relative uncertainty hatched about a line at 1, and the points.
+/// Builds the lower ratio panel containing the hatched relative uncertainty band around 1 and ratio points.
 fn ratio_layers(edges: &[f64], band: Vec<f64>, points: &[Quotient]) -> Vec<Layer> {
     let gray = Color(0.32, 0.32, 0.32);
     let band = LayerKind::Hist {

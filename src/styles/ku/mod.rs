@@ -71,12 +71,12 @@ const RATIO_TITLE_X: f64 = 23.0;
 /// plain rules give.
 const TICK_LABEL_DY: f64 = 1.0;
 
-/// A table of process labels and colours.
+/// Lookup table mapping process names to display labels and colors.
 #[derive(Default)]
 struct Table {
     labels: HashMap<String, String>,
     colors: HashMap<String, Color>,
-    /// The colours handed out to processes that have none.
+    /// Fallback colors assigned to unlisted processes.
     fallback: Option<Vec<Color>>,
 }
 
@@ -109,7 +109,7 @@ impl Table {
         Ok(table)
     }
 
-    /// Add another table, whose entries win.
+    /// Merges entries from `other` into `self`, with `other` taking precedence.
     fn extend(&mut self, other: Table) {
         self.labels.extend(other.labels);
         self.colors.extend(other.colors);
@@ -120,10 +120,9 @@ impl Table {
 /// The KU style (with opt-in [`Preset::Generic`] theme-aware rendering isolation).
 pub struct Ku {
     builtin: Table,
-    /// The tables of `--processes` files, which win over the built-in one.
+    /// User-supplied `--processes` tables (take precedence over the built-in table).
     user: Table,
-    /// Colours handed out to processes no table knows, in order of appearance (the framework keeps these for the
-    /// rest of the run).
+    /// Fallback colors assigned lazily to unknown processes in order of first appearance.
     assigned: RefCell<HashMap<String, Color>>,
     /// Optional experiment/status label override (`--experiment` / `--exp-label`).
     exp_label: Option<String>,
@@ -160,8 +159,7 @@ impl Ku {
         painter::theme(self.preset, self.experiment)
     }
 
-    /// The text at the top left: the caller's, else `status` with the experiment's name in its own type in the
-    /// generic layout, else `classic`.
+    /// Resolves the top-left stamp text: explicit override, generic experiment stamp with `status`, or `classic`.
     fn stamp(&self, status: &str, classic: &str) -> String {
         match (&self.exp_label, self.preset) {
             (Some(given), _) => given.clone(),
@@ -170,13 +168,13 @@ impl Ku {
         }
     }
 
-    /// The colour a table gives to a process.
+    /// Looks up a process color in the user table, falling back to the built-in table.
     fn table_color(&self, process: &str) -> Option<Color> {
         let tables = [&self.user, &self.builtin];
         tables.iter().find_map(|t| t.colors.get(process)).copied()
     }
 
-    /// The colour of a process; one that is in no table gets the next fallback colour, and keeps it.
+    /// Returns the color for `process`, assigning and caching the next fallback color if unlisted.
     fn color(&self, process: &str) -> Color {
         self.table_color(process).unwrap_or_else(|| {
             let mut assigned = self.assigned.borrow_mut();
@@ -194,7 +192,7 @@ impl Ku {
         })
     }
 
-    /// The label of a process: a `--processes` one, else the built-in title, else its name.
+    /// Resolves the display label for `process`: `--processes` override, built-in title, or raw name.
     fn label(&self, process: &str) -> String {
         let tables = [&self.user, &self.builtin];
         let label = tables.iter().find_map(|t| t.labels.get(process));
@@ -208,7 +206,7 @@ impl Default for Ku {
     }
 }
 
-/// A pad of the stack figure: its vertical extent in pixels.
+/// Vertical extent of one pad in the stack figure (pixels).
 #[derive(Clone, Copy)]
 struct PadBox {
     top: f64,
@@ -231,7 +229,7 @@ impl PadBox {
             h: self.height(),
         }
     }
-    /// The plot frame between the margins (fractions of the pad); only its edges are used.
+    /// Computes the plot frame inset by fractional pad margins (only pixel edges are used).
     fn frame(&self, top: f64, bottom: f64) -> Frame {
         Frame {
             top: self.y(1.0 - top),
@@ -409,7 +407,7 @@ fn linear_ticks(lo: f64, hi: f64, n1: i32, n2: i32) -> (Vec<f64>, Vec<f64>) {
 /// A linear axis label as ROOT prints it ("0.5", "1", "1.5", "10000").
 fn number(v: f64) -> String {
     let r = (v * 1e9).round() / 1e9;
-    // adding zero turns -0 into 0
+    // Adding 0.0 normalizes -0.0 to +0.0.
     format!("{}", r + 0.0)
 }
 
@@ -709,7 +707,7 @@ mod tests {
             ["a", "b", "c", "d"].map(|p| ku.label(p)),
             ["A2", "B", "C", "d"]
         );
-        // a process keeps the first fallback colour it was given; they start again when they run out
+        // A process keeps its first assigned fallback color; fallback colors cycle once exhausted.
         let shades = ["x", "y", "x", "z", "a"].map(|p| ku.color(p));
         let hex = |s: &str| Color::hex(s).unwrap();
         let want = ["#020202", "#030303", "#020202", "#020202", "#ff0000"].map(hex);

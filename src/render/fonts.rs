@@ -1,12 +1,13 @@
-//! The embedded fonts and their metrics.
+//! Embedded fonts and font metrics.
 //!
-//! ROOT's PDFs name the PostScript base fonts (Helvetica, Times, Symbol) without embedding them. hep-fig draws with
-//! TeX Gyre Heros and TeX Gyre Termes (GUST Font License, `assets/fonts/GUST-FONT-LICENSE.txt`), free clones of
-//! Helvetica and Times with the same shapes and widths. Text is laid out (widths, ink boxes, so alignments) with the
-//! metrics of the font files ROOT itself lays text out with (`assets/metrics/rootfonts.txt`: ROOT's FreeSans,
-//! FreeSerif and symbol.ttf advances and control boxes; they have no kerning pairs). The signs that symbol.ttf table
-//! lacks have the metrics of Adobe's core-14 Symbol (`assets/metrics/Symbol.afm`, free to use with its readme).
-//! Symbol (Greek, `±`) is drawn with TeX Gyre Termes, whose Greek is the same upright design.
+//! ROOT PDFs reference the PostScript base fonts (Helvetica, Times, Symbol) without embedding them.
+//! `hep-fig` renders using TeX Gyre Heros and TeX Gyre Termes (GUST Font License,
+//! `assets/fonts/GUST-FONT-LICENSE.txt`), metric-compatible free clones of Helvetica and Times.
+//! Text layout (widths, bounding boxes, and alignments) uses ROOT's own font metrics
+//! (`assets/metrics/rootfonts.txt`: FreeSans, FreeSerif, and `symbol.ttf` advances and bounding
+//! boxes; no kerning pairs). Symbols missing from `symbol.ttf` fall back to Adobe's core-14
+//! Symbol metrics (`assets/metrics/Symbol.afm`, see its `readme.txt`). Symbol glyphs (Greek, `±`)
+//! are rendered with TeX Gyre Termes, which shares the same upright design.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -81,7 +82,7 @@ impl Face {
     }
 }
 
-/// The signs of the Symbol font that only its AFM file has, and their codes in the font's encoding.
+/// Symbol glyphs present only in `Symbol.afm` (not `rootfonts.txt`), paired with their encoding codes.
 const AFM_SIGNS: [(char, u8); 23] = [
     ('∀', 34),
     ('∃', 36),
@@ -161,7 +162,7 @@ fn root_fonts() -> &'static [Layout; 6] {
     })
 }
 
-/// The metrics of [`AFM_SIGNS`].
+/// Parses metrics for [`AFM_SIGNS`] from `Symbol.afm`.
 fn afm_signs() -> &'static HashMap<char, Metric> {
     static T: OnceLock<HashMap<char, Metric>> = OnceLock::new();
     T.get_or_init(|| {
@@ -237,8 +238,8 @@ fn face_glyph_metric(f: &ttf_parser::Face<'_>, g: ttf_parser::GlyphId) -> Metric
     )
 }
 
-/// The metrics of `c`: those of ROOT's font file, else Adobe's for a sign of the Symbol font, else the drawing font's
-/// (falling back to Liberation Sans).
+/// Returns metrics for `c` from ROOT's font table, falling back to `Symbol.afm` for Symbol glyphs
+/// and then to the embedded drawing fonts (primary face, then Liberation Sans).
 fn metric(c: char, face: Face) -> Metric {
     let l = &root_fonts()[face.index()];
     if let Some((adv, bbox)) = l.glyphs.get(&c) {
@@ -285,10 +286,10 @@ pub struct Extent {
     pub descent: f64,
 }
 
-/// Text is measured at no more pixels than this either way, so that the fixed-point products stay in 64 bits.
+/// Maximum pixel size clamped during fixed-point text measurement to prevent integer overflow.
 const LARGEST: f64 = 1e12;
 
-/// The extent of `text` in `face` at `px` pixels: the ink box of the laid-out glyphs, grown to whole pixels.
+/// Computes the ink bounding box of `text` in `face` at `px` pixels, rounded up to whole pixels.
 pub fn extent(text: &str, face: Face, px: f64) -> Extent {
     let (extent, bottom) = lay_out(text, face, px);
     Extent {
@@ -297,30 +298,31 @@ pub fn extent(text: &str, face: Face, px: f64) -> Extent {
     }
 }
 
-/// Width, height above and depth below the baseline of `text` in `face` at `px` pixels. Unlike the descent of
-/// [`extent`], the depth is 0 for ink that lies above the baseline.
+/// Returns `(width, ascent, descent)` in pixels for `text` in `face` at `px` pixels.
+/// Unlike [`extent`], `descent` is clamped to 0 when all ink lies above the baseline.
 pub(super) fn ink(text: &str, face: Face, px: f64) -> (f64, f64, f64) {
     let (extent, bottom) = lay_out(text, face, px);
     let depth = -bottom.min(0).div_euclid(64);
     (extent.width, extent.ascent.max(0.0), depth as f64)
 }
 
-/// The extent of a text without its descent, and the bottom of its ink in 64ths of a pixel above the baseline.
+/// Computes `text` extent (with `descent = 0`) and the lowest ink coordinate in 1/64 px above the baseline.
 fn lay_out(text: &str, face: Face, px: f64) -> (Extent, i64) {
     if text.is_empty() {
         return Default::default();
     }
-    // FreeType's fixed-point arithmetic (26.6 pixels, 16.16 scale) on ROOT's font files, as ROOT's TTF class gets
-    // its boxes; glyphs those files lack fall back to the other metrics, scaled to the file's units
+    // Replicate FreeType's fixed-point arithmetic (26.6 pixels, 16.16 scale) on ROOT's font metrics,
+    // matching ROOT's TTF class; missing glyphs fall back to the other metric tables scaled to UPM.
     let l = &root_fonts()[face.index()];
     let px = px.round().clamp(-LARGEST, LARGEST) as i64;
     let scale = (px * 64 * 65536 + l.upm / 2) / l.upm;
-    let scaled = |units: i64| {
-        let r = (units.abs() * scale.abs() + 0x8000) >> 16;
+    let scaled = |units: i64| -> i64 {
+        let product = units.unsigned_abs() as u128 * scale.unsigned_abs() as u128;
+        let magnitude = ((product + 0x8000) >> 16).min(i64::MAX as u128) as i64;
         if (units < 0) != (scale < 0) {
-            -r
+            -magnitude
         } else {
-            r
+            magnitude
         }
     };
     let glyph = |c: char| -> Glyph {
@@ -334,26 +336,33 @@ fn lay_out(text: &str, face: Face, px: f64) -> (Extent, i64) {
     let mut pen = 0i64;
     for c in text.chars() {
         let (advance, bbox) = glyph(c);
-        // an empty glyph (a blank) has the control box (0, 0, 0, 0), wherever it is
+        // Empty glyphs (spaces) have control box (0, 0, 0, 0) regardless of pen position.
         let [left, bottom, right, top] = bbox.map_or([0; 4], |b| {
             let [left, bottom, right, top] = b.map(scaled);
-            [pen + left, bottom, pen + right, top]
+            [
+                pen.saturating_add(left),
+                bottom,
+                pen.saturating_add(right),
+                top,
+            ]
         });
         x0 = x0.min(left);
         y0 = y0.min(bottom);
         x1 = x1.max(right);
         y1 = y1.max(top);
-        pen += scaled(advance);
+        pen = pen.saturating_add(scaled(advance));
     }
-    // TTF::PrepareString: trailing blanks count the whole-pixel advance of glyph 3 of the font file (quotedbl in
-    // FreeSans and FreeSerif, space in symbol.ttf), not the blank's
+    // Match TTF::PrepareString: trailing spaces use the whole-pixel advance of glyph 3
+    // (quotedbl in FreeSans/FreeSerif, space in symbol.ttf).
     let blanks = text.chars().rev().take_while(|&c| c == ' ').count() as i64;
-    let trailing = blanks * (scaled(l.glyph3) >> 6);
-    // ft_glyph_bbox_pixels: the box grown to whole pixels
-    let (left, right) = (x0.div_euclid(64), (x1 + 63).div_euclid(64));
+    let trailing = blanks.saturating_mul(scaled(l.glyph3) >> 6);
+    // Match ft_glyph_bbox_pixels: expand box to whole pixels.
+    let (left, right) = (x0.div_euclid(64), x1.saturating_add(63).div_euclid(64));
     let extent = Extent {
-        width: (right + (-left).max(0) + trailing) as f64,
-        ascent: (y1 + 63).div_euclid(64) as f64,
+        width: (right
+            .saturating_add((-left).max(0))
+            .saturating_add(trailing)) as f64,
+        ascent: y1.saturating_add(63).div_euclid(64) as f64,
         descent: 0.0,
     };
     (extent, y0)

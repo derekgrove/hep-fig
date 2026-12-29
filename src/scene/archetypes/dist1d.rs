@@ -183,7 +183,7 @@ fn compile(spec: &Object) -> Result<FigureSpec, String> {
 
 struct Bins {
     edges: Option<Vec<f64>>,
-    /// From the categories or the edges, or else from the first list of values.
+    /// Infers bin count from categories, bin edges, or the first numeric value list.
     count: Option<usize>,
 }
 
@@ -202,29 +202,29 @@ impl Bins {
     }
 }
 
-/// A prediction to compare the data with: its values and their errors.
+/// Reference model prediction (`values` and asymmetric errors) for lower comparison pads.
 type Model = (Vec<f64>, Option<ErrorPair>);
 
-/// The data points and the object that says how they look.
+/// Parsed data values and their raw JSON display properties.
 struct Observed<'a> {
     values: Vec<f64>,
     errors: ErrorPair,
     style: &'a Object,
 }
 
-/// What the lower pads share with each other and with the main one.
+/// Shared context passed from the main panel to derived lower pads.
 struct Shared<'a> {
     spec: &'a Object,
     edges: Option<Vec<f64>>,
-    /// The sum of the stack, or else the first overlay.
+    /// Reference model: total stacked background, or else the first overlay histogram.
     model: Option<Vec<f64>>,
     model_errors: Option<ErrorPair>,
     data: Option<Observed<'a>>,
-    /// The `vlines` that run through all pads.
+    /// Vertical reference lines propagated across all pads.
     through_lines: Object,
 }
 
-/// Push the stacked histograms and return their sum.
+/// Appends the stacked background layer and returns the summed background [`Model`].
 fn push_stack(
     layers: &mut Vec<Value>,
     spec: &Object,
@@ -284,7 +284,7 @@ fn push_stack(
     Ok(Some((sum, errors)))
 }
 
-/// Push the histograms that are not stacked and return the first overlay.
+/// Appends unstacked overlay histograms and returns the first overlay as a fallback [`Model`].
 fn push_overlays(
     layers: &mut Vec<Value>,
     spec: &Object,
@@ -339,7 +339,7 @@ const HIST_LOOK: &[&str] = &[
     "zorder",
 ];
 
-/// Push the data points. The data can be a plain list of values, which has `nothing` for its other fields.
+/// Appends the data layer; bare value arrays use `nothing` as an empty style object.
 fn push_data<'a>(
     layers: &mut Vec<Value>,
     spec: &'a Object,
@@ -410,7 +410,7 @@ fn push_data<'a>(
     }))
 }
 
-/// Push a line at the cut and a level arrow to the side that is kept.
+/// Appends a vertical cut line and horizontal arrow pointing toward the accepted side.
 fn push_cut_arrow(
     layers: &mut Vec<Value>,
     spec: &Object,
@@ -433,7 +433,7 @@ fn push_cut_arrow(
         "zorder": 11.0,
     }));
 
-    // The arrow is placed in fractions of the frame.
+    // Position the cut arrow in axes-fraction coordinates.
     let log_x = spec.bool_at("log_x").unwrap_or(false);
     let from = if log_x && x_min > 0.0 && x_max > x_min && x > 0.0 {
         (x.log10() - x_min.log10()) / (x_max.log10() - x_min.log10())
@@ -470,7 +470,7 @@ fn push_cut_arrow(
     Ok(())
 }
 
-/// The lower pads in the order they are drawn: `bottom_pads`, `bottom_pad`, and the shortcuts named after their kind.
+/// Collects lower pad specs in order from `bottom_pads`, `bottom_pad`, and shorthand pad keys.
 fn lower_pad_specs(spec: &Object) -> Vec<Value> {
     let mut pads = list(spec, "bottom_pads").to_vec();
     pads.extend(spec.given("bottom_pad").cloned());
@@ -488,7 +488,7 @@ fn lower_pad_specs(spec: &Object) -> Vec<Value> {
     pads
 }
 
-/// The x axis of a pad; only the lowest one has a title and labels of its own.
+/// Builds the x-axis JSON for a pad; only the bottom pad displays titles and tick labels.
 fn x_axis(spec: &Object, is_lowest: bool) -> Object {
     let mut x_axis = axis(
         spec.str_at("x_title").filter(|_| is_lowest),
@@ -508,7 +508,7 @@ fn x_axis(spec: &Object, is_lowest: bool) -> Object {
     x_axis
 }
 
-/// Lower pad number `index` and its height.
+/// Compiles lower pad `index` and returns `(panel_json, relative_height)`.
 fn lower_pad(
     shared: &Shared,
     item: &Value,
@@ -646,14 +646,14 @@ fn lower_pad(
     Ok((panel, pad.positive_at("height").unwrap_or(1.0)))
 }
 
-/// The hatched band of the model's relative errors around 1, if it has any.
+/// Builds the hatched relative model uncertainty band centered at 1, if errors exist.
 fn ratio_band(shared: &Shared, model: &[f64], (lo, hi): &ErrorPair) -> Option<Value> {
     if !lo.iter().chain(hi).any(|&e| e > 0.0) {
         return None;
     }
     let relative = |errors: &[f64]| -> Vec<f64> {
         let bins = model.iter().zip(errors);
-        // The maximum also turns a missing error into 0.
+        // `.max(0.0)` also sanitizes NaN/negative errors to 0.
         bins.map(|(&m, &e)| if m > 0.0 { (e / m).max(0.0) } else { 0.0 })
             .collect()
     };
@@ -685,7 +685,7 @@ fn ratio_points(shared: &Shared, values: &[f64], errors: Option<&ErrorPair>) -> 
     layer
 }
 
-/// The data and their errors over the model, with a gap where there is no model or no data.
+/// Computes per-bin `data / model` values and scaled errors (`NaN` where model or data is missing).
 fn ratio_to_model(data: &Observed, model: &[f64]) -> (Vec<f64>, ErrorPair) {
     let n = model.len();
     let mut ratios = vec![f64::NAN; n];
@@ -700,8 +700,8 @@ fn ratio_to_model(data: &Observed, model: &[f64]) -> (Vec<f64>, ErrorPair) {
     (ratios, (lo, hi))
 }
 
-/// The significance or the pull of the data in every bin; 0 where there is no model or no data. Of the errors on both
-/// sides, those towards each other count.
+/// Computes per-bin signed significance or pull (`0` where data or model is missing), using the
+/// asymmetric error bar facing the other value on each side.
 fn deviations(
     data: &Observed,
     model: &[f64],
@@ -720,7 +720,7 @@ fn deviations(
         };
         let model_error = match model_errors {
             None => 0.0,
-            // The errors can be those of a stack or of an overlay with other bins than this model.
+            // Validate length in case inherited model errors came from a stack/overlay with different binning.
             Some(errors) => errors.get(i).map(|e| e.max(0.0)).ok_or_else(|| {
                 let (given, needed) = (errors.len(), model.len());
                 format!("model_errors length ({given}) != {needed}")
@@ -750,7 +750,7 @@ fn deviation_bars(shared: &Shared, pad: &Object, values: &[f64]) -> Value {
     bars.into()
 }
 
-/// Push what a lower pad draws besides its own comparison: `prefit`, `overlays`, `hists` and `curves`.
+/// Appends extra overlays (`prefit`, `overlays`, `hists`, `curves`) onto a lower pad.
 fn push_pad_overlays(
     layers: &mut Vec<Value>,
     shared: &Shared,

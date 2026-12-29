@@ -76,7 +76,7 @@ pub fn from_text(text: &str) -> Set {
     }
 }
 
-/// The number at the start of `text`, as C++'s `istream >> double` reads it.
+/// Parses a leading finite `f64` from `text`, matching C++ `istream >> double`.
 fn leading_number(text: &str) -> Option<f64> {
     let in_number = |c: char| matches!(c, '0'..='9' | '.' | 'e' | 'E' | '+' | '-');
     let end = text.find(|c| !in_number(c)).unwrap_or(text.len());
@@ -84,7 +84,8 @@ fn leading_number(text: &str) -> Option<f64> {
     number.filter(|number: &f64| number.is_finite())
 }
 
-/// The points of `{signal: Z}` or `{signal: {"significance": Z, ..}}`; what has no number is left out.
+/// Extracts signal significance points from `{signal: Z}` or `{signal: {"significance": Z, ..}}`,
+/// skipping entries without a numeric significance.
 fn points_of(signals: &Map<String, Value>) -> Vec<Point> {
     let points = signals.iter().filter_map(|(signal, value)| {
         Some(Point {

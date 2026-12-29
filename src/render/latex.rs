@@ -53,7 +53,7 @@ impl FormSize {
         self.over + self.under
     }
 
-    /// How far right and down of its anchor a formula's baseline starts, for an alignment.
+    /// Returns `(dx, dy)` baseline start offset from the anchor for ROOT alignment code `align`.
     pub(super) fn offset(&self, align: u8) -> (f64, f64) {
         let dx = match align / 10 {
             2 => -(0.5 * self.width).floor(),
@@ -62,7 +62,7 @@ impl FormSize {
         };
         let dy = match align % 10 {
             0 => -self.under,
-            // centred on the box, a pixel low
+            // Vertically centered on the bounding box, shifted 1 px down to match ROOT.
             2 => 0.5 * (self.over - self.under) + 1.0,
             3 => self.over,
             _ => 0.0,
@@ -280,7 +280,7 @@ enum Node {
     Group(Change, Vec<Node>),
 }
 
-/// The commands that stand for one character: names, each followed by its character.
+/// Single-character TLatex symbol commands (`(command_name, glyph)`).
 const SYMBOLS: &str = "
     alpha α  beta β  gamma γ  delta δ  epsilon ε  zeta ζ  eta η  theta θ  iota ι  kappa κ  lambda λ  mu μ
     nu ν  xi ξ  omicron ο  pi π  rho ρ  sigma σ  tau τ  upsilon υ  phi φ  chi χ  psi ψ  omega ω
@@ -296,7 +296,7 @@ const SYMBOLS: &str = "
     circ °  bullet •  upoint ·  cdot ·  3dots …  prime ′  dagger †  doublequote \"
     aleph ℵ  ell ℓ  hbar ℏ  club ♣  diamond ♦  heart ♥  spade ♠";
 
-/// The other commands.
+/// Structural and formatting TLatex commands (non-symbol).
 const COMMANDS: &str = "
     bar overline hat tilde vec dot ddot acute grave check slash not
     bf it mbox mathcal cal color scale font kern lower
@@ -355,7 +355,7 @@ fn parse_latex_color(spec: &str) -> Option<Color> {
     Color::hex(hex)
 }
 
-/// The command whose name is the longest one `word` starts with, and the character it stands for if it is a symbol.
+/// Finds the longest command prefix matching `word`, returning its name and optional symbol glyph.
 fn command_in(word: &str) -> Option<(&'static str, Option<char>)> {
     static LONGEST_FIRST: OnceLock<Vec<(&str, Option<char>)>> = OnceLock::new();
     let commands = LONGEST_FIRST.get_or_init(|| {
@@ -373,8 +373,8 @@ fn command_in(word: &str) -> Option<(&'static str, Option<char>)> {
         .copied()
 }
 
-/// How many arguments may sit inside each other, and how many scripts may pile up: more than any label has, and few
-/// enough for the stack. A deeper argument is read as ordinary characters.
+/// Recursion and script-stacking limits to prevent stack overflow on pathological markup;
+/// deeper arguments are parsed as literal text.
 const DEEPEST: usize = 100;
 
 /// Reads markup into nodes. Braces and brackets that open no argument, and closing braces that close nothing, are
@@ -382,11 +382,11 @@ const DEEPEST: usize = 100;
 struct Reader {
     s: Vec<char>,
     i: usize,
-    /// How many arguments are open at the reading position.
+    /// Current argument nesting depth.
     depth: usize,
-    /// How many scripts went into another script because both places of a pair were taken.
+    /// Number of chained script attachments promoted after both sub/sup slots were occupied.
     stacked: usize,
-    /// The `#` that start no command. The text around one may be read again, but it is not tried again.
+    /// Indices of `#` characters already known not to start a valid command (prevents re-scanning).
     plain: HashSet<usize>,
 }
 
@@ -455,8 +455,8 @@ impl Reader {
         out
     }
 
-    /// Attach a script to the last node of `list`: it becomes the base of a new script pair, or fills the free slot
-    /// of a pair; when the pair has both, the script goes to the one written last.
+    /// Attaches a subscript or superscript to the last node in `list` (creating a script pair,
+    /// filling its free slot, or chaining onto the last-written script if both slots are occupied).
     fn attach(&mut self, list: &mut Vec<Node>, sup: bool, arg: Vec<Node>) {
         if let Some(Node::Scripts {
             sup: up,
@@ -510,7 +510,7 @@ impl Reader {
         if self.peek(0) != Some('[') {
             return None;
         }
-        // no colour or number is longer than this
+        // No color name or numeric argument exceeds this length.
         let mut rest = self.s[self.i..].iter().take(100);
         let close = self.i + rest.position(|&c| c == ']')?;
         let v = self.s[self.i + 1..close].iter().collect();
@@ -550,7 +550,7 @@ impl Reader {
         Some(Node::Accent(accent, self.argument()?))
     }
 
-    /// A command that is neither a symbol nor an accent.
+    /// Parses a non-symbol, non-accent TLatex command.
     fn structure(&mut self, name: &str) -> Option<Node> {
         let change = match name {
             "mp" => return Some(Node::Turned('±')),
@@ -585,7 +585,7 @@ impl Reader {
 // ---------------------------------------------------------------------------------------------------------------
 // Laying out
 
-/// The face for a part of a formula inside `change`.
+/// Resolves the font face after applying a formatting [`Change`].
 fn changed(face: Face, change: &Change) -> Face {
     use Face::*;
     match (change, face) {
@@ -689,7 +689,7 @@ impl Block {
         });
     }
 
-    /// A line through several points, given in parts of `scale`.
+    /// Adds a polyline through vertices expressed as multiples of `scale`.
     fn path(&mut self, scale: f64, points: &[(f64, f64)], width: f64, color: Color) {
         let at = |(x, y): (f64, f64)| (x * scale, y * scale);
         for w in points.windows(2) {
@@ -710,18 +710,18 @@ fn symbol_encoded(c: char) -> char {
         .unwrap_or(c)
 }
 
-/// Signs drawn from other characters and lines, because the embedded fonts lack them.
+/// Composite glyphs synthesized from base characters and strokes because the embedded fonts lack them.
 const COMPOSED: &str = "⊥∼≃≲≳≪≫ℏℒ⇒⇐∧∨∇";
 
 fn is_composed(c: char) -> bool {
     !c.is_ascii() && COMPOSED.contains(c)
 }
 
-/// How the current part of a formula is set.
+/// Active typesetting state for the current formula subtree.
 #[derive(Debug, Clone, Copy)]
 struct Style<'p> {
     pad: &'p Pad,
-    /// Text size, a fraction of the pad height.
+    /// Font size as a fraction of pad height.
     size: f64,
     /// Script nesting depth.
     depth: u8,
@@ -730,7 +730,7 @@ struct Style<'p> {
 }
 
 impl Style<'_> {
-    /// The style of a script: two thirds of the size, down to three levels deep.
+    /// Returns the child style for a subscript/superscript (scaled by 2/3, capped at depth 3).
     fn script(&self) -> Self {
         let size = if self.depth < 3 {
             self.size * 2.0 / 3.0
@@ -749,7 +749,7 @@ impl Style<'_> {
         self.size * self.pad.height
     }
 
-    /// The whole-pixel size text is drawn with.
+    /// Whole-pixel font size used for rendering.
     fn px(&self) -> f64 {
         self.pad.px(self.size)
     }
@@ -774,7 +774,7 @@ impl Style<'_> {
         }
     }
 
-    /// A run of text, drawn `x` to the right of its slot.
+    /// Builds a text [`Piece`] offset by `(x, y)` from the current origin.
     fn text(&self, text: &str, face: Face, x: f64) -> Block {
         let px = self.px();
         let (width, over, under) = fonts::ink(text, face, px);
@@ -786,8 +786,8 @@ impl Style<'_> {
         }
     }
 
-    /// Characters above each other, centred in a slot at least 0.58 px wide: text, size, and how far below the
-    /// baseline each stands, in parts of the pixel size.
+    /// Stacks characters vertically centered in a slot at least 0.58 * px wide; each tuple is
+    /// `(glyph, scale, y_offset_in_px)`.
     fn stacked(&self, parts: &[(&str, f64, f64)]) -> Block {
         let px = self.px();
         let size = |part: f64| (part * px).max(1.0);
@@ -807,7 +807,7 @@ impl Style<'_> {
         }
     }
 
-    /// The sign `c` of [`COMPOSED`], both as a `#` command and as a character of a text.
+    /// Typesets a composite glyph from [`COMPOSED`] (invoked via `#cmd` or literal Unicode char).
     fn composed(&self, c: char) -> Option<Block> {
         let px = self.px();
         let line = 0.055 * px / LINE_UNIT;
@@ -896,7 +896,7 @@ impl Style<'_> {
         Some(b)
     }
 
-    /// A symbol-face glyph, centred in the slot of the classic Symbol glyph.
+    /// Typesets a Symbol-face glyph centered in the classic Symbol advance width.
     fn symbol(&self, c: char) -> Block {
         self.composed(c).unwrap_or_else(|| {
             let shift = fonts::symbol_shift(c, Face::Symbol) * self.px();
@@ -904,11 +904,11 @@ impl Style<'_> {
         })
     }
 
-    /// A run of plain text.
+    /// Typesets a plain text run.
     fn plain(&self, text: &str) -> Block {
         let mut b = Block::default();
         if self.face == Face::Symbol {
-            // text in the Symbol font (`#font[122]{^}`): its characters are the font's Greek letters and signs
+            // In Symbol face (`#font[122]{^}`), ASCII characters map to Symbol-encoding Greek letters and signs.
             for c in text.chars() {
                 b.append(self.symbol(symbol_encoded(c)));
             }

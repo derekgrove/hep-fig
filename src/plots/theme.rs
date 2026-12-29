@@ -319,7 +319,7 @@ impl Theme {
         y
     }
 
-    /// The header's lines in drawing order, without the empty ones.
+    /// Returns non-empty header lines in drawing order with their relative sizes and placements.
     pub(crate) fn header_lines<'a>(
         self,
         stamp: &'a str,
@@ -341,7 +341,7 @@ impl Theme {
             LabelLoc::AboveLeft | LabelLoc::Split => AboveLeft,
             _ => Inside,
         };
-        // the luminosity stays above the frame when CMS puts its name inside
+        // CMS inside-left keeps the luminosity label above the top-right frame corner.
         let lumi_above = match self.label_loc {
             LabelLoc::AboveLeft => true,
             LabelLoc::InsideTopLeft | LabelLoc::InsideTopLeftStacked => {
@@ -377,7 +377,7 @@ impl Theme {
         lines
     }
 
-    /// Where the header's lines inside the frame start (or end, on the right), and their text alignment.
+    /// Returns `(x, align)` for header lines drawn inside the plot frame.
     pub(crate) fn header_anchor(self, f: &Frame) -> (f64, u8) {
         match self.label_loc {
             LabelLoc::InsideTopRight => (f.x1 - 24.0, 33),
@@ -387,10 +387,10 @@ impl Theme {
     }
 }
 
-/// Text size of the luminosity and the extra lines in the header, relative to the experiment's name.
+/// Font size of luminosity and extra header lines relative to the experiment stamp.
 const SUB_SIZE: f64 = 0.84;
 
-/// Where a line of the header goes.
+/// Placement slot for a header line.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum HeaderPlace {
     AboveLeft,
@@ -398,12 +398,12 @@ pub(crate) enum HeaderPlace {
     Inside,
 }
 
-/// A line of the header.
+/// Single line of an experiment header.
 pub(crate) struct HeaderLine<'a> {
     pub text: &'a str,
     pub size: f64,
     pub place: HeaderPlace,
-    /// The line with the experiment's name, which gets more room.
+    /// True for the primary experiment stamp line (receives extra vertical spacing).
     pub is_stamp: bool,
 }
 
