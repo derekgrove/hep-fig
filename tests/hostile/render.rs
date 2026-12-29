@@ -1,11 +1,17 @@
 //! The drawing engine: axes, text, colours, canvas.
 
-use hep_fig::render::axis::{self, HorizontalAxis, Side, VerticalAxis};
+use hep_fig::render::axis::{
+    self, BracketTierSpec, CategoricalAxis, HorizontalAxis, Side, VerticalAxis,
+};
+use hep_fig::render::contour::{contour_label_placement, delaunay_to_grid, extract_contours};
+use hep_fig::render::curve::smooth_curve;
+use hep_fig::render::delaunay::{triangulate, Interpolator};
 use hep_fig::render::graph::{self, Look, Point};
 use hep_fig::render::hist::{self, Bin};
 use hep_fig::render::legend::{UnifiedLegend, UnifiedLegendEntry};
 use hep_fig::render::pad::{self, PadRect};
-use hep_fig::render::{Canvas, Color, Latex, Pad, Stroke};
+use hep_fig::render::zaxis::{gradient, paint_boxes, paint_boxes_reversed};
+use hep_fig::render::{marker, Canvas, Color, Latex, Pad, Stroke};
 
 use crate::soon;
 
@@ -402,5 +408,132 @@ fn pages_without_a_sensible_size_are_errors() {
     for v in ODD {
         failed(v, 10.0, 1.0, 72.0);
         failed(10.0, 10.0, v, 72.0);
+    }
+}
+
+#[test]
+fn contours_of_odd_grids() {
+    let steps = [0.0, 1.0, 2.0, 3.0];
+    let hill = |x: f64, y: f64| (x - 1.4).powi(2) + (y - 1.6).powi(2);
+    let grid: Vec<Vec<f64>> = steps
+        .iter()
+        .map(|&y| steps.iter().map(|&x| hill(x, y)).collect())
+        .collect();
+    assert_eq!(extract_contours(&steps, &steps, &grid, 1.0, false).len(), 1);
+    for v in ODD {
+        let grid = grid.clone();
+        soon(&format!("contours at {v}"), move || {
+            for smooth in [false, true] {
+                let mut found = extract_contours(&steps, &steps, &grid, v, smooth);
+                for k in 0..4 {
+                    // one odd corner, one odd column, one odd row
+                    let mut holed = grid.clone();
+                    holed[k][3 - k] = v;
+                    found.extend(extract_contours(&steps, &steps, &holed, 1.0, smooth));
+                    let mut moved = steps;
+                    moved[k] = v;
+                    found.extend(extract_contours(&moved, &steps, &grid, 1.0, smooth));
+                    found.extend(extract_contours(&steps, &moved, &grid, 1.0, smooth));
+                }
+                for line in &found {
+                    assert!(line.points.len() >= 2);
+                    assert!(!line.closed || line.points.first() == line.points.last());
+                    contour_label_placement(line, (0.0, 3.0), (0.0, 3.0));
+                    contour_label_placement(line, (v, 3.0), (0.0, v));
+                }
+            }
+            smooth_curve(
+                &[0.0, v, 2.0, 3.0],
+                &[1.0, 2.0, v, 0.0],
+                (0.0, 0.0, 3.0, 3.0),
+            );
+            smooth_curve(&steps, &[1.0, 2.0, 0.5, 0.0], (0.0, v, 3.0, v));
+        });
+    }
+}
+
+#[test]
+fn contours_of_grids_without_cells() {
+    let two = [0.0, 1.0];
+    let none: [Vec<f64>; 0] = [];
+    assert!(extract_contours(&[], &[], &none, 1.0, true).is_empty());
+    assert!(extract_contours(&two, &two, &none, 1.0, true).is_empty());
+    assert!(extract_contours(&two, &two, &[vec![0.0, 2.0], vec![0.0]], 1.0, true).is_empty());
+    assert!(extract_contours(&[0.0], &two, &[vec![0.0], vec![2.0]], 1.0, true).is_empty());
+}
+
+#[test]
+fn triangulations_of_odd_points() {
+    for v in ODD {
+        soon(&format!("triangles with {v}"), move || {
+            let x = [0.0, 1.0, 1.0, 0.0, v, 0.5, v];
+            let y = [0.0, 0.0, 1.0, 1.0, 0.5, v, v];
+            let z = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, v];
+            let surface = Interpolator::new(&x, &y, &z);
+            for at in [(0.5, 0.5), (v, 0.5), (0.5, v), (v, v)] {
+                surface.interpolate(at.0, at.1);
+            }
+            let points: Vec<(f64, f64, f64)> = (0..7).map(|k| (x[k], y[k], z[k])).collect();
+            for log in [false, true] {
+                if let Ok(grid) = delaunay_to_grid(&points, 5, 4, None, None, log) {
+                    assert_eq!((grid.values.len(), grid.values[0].len()), (4, 5));
+                }
+                let _ = delaunay_to_grid(&points, 5, 4, Some((v, 1.0)), Some((0.0, v)), log);
+            }
+        });
+    }
+    // points on a line, and one point many times
+    assert!(triangulate(&[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]]).is_empty());
+    assert!(triangulate(&[[1.0, 1.0]; 9]).is_empty());
+    assert_eq!(Interpolator::new(&[], &[], &[]).interpolate(0.0, 0.0), 0.0);
+}
+
+#[test]
+fn colour_bars_without_colours() {
+    assert!(gradient(&[], &[], &[], &[], 20).is_empty());
+    let mut c = canvas();
+    let empty = c.svg();
+    for levels in [i32::MIN, -1, 0, 5] {
+        paint_boxes(&mut c, (0.0, 9.0), (90.0, 0.0), &[], levels);
+        paint_boxes_reversed(&mut c, (0.0, 9.0), (90.0, 0.0), &[], levels);
+    }
+    paint_boxes(&mut c, (0.0, 9.0), (90.0, 0.0), &[Color::RED], 0);
+    paint_boxes(&mut c, (0.0, 9.0), (90.0, 0.0), &[Color::RED], i32::MIN);
+    assert_eq!(c.svg(), empty);
+}
+
+#[test]
+fn markers_and_bin_labels_of_odd_sizes() {
+    for v in ODD {
+        soon(&format!("markers and bin labels at {v}"), move || {
+            let mut c = canvas();
+            for style in [i32::MIN, -1, 0, 1, 5, 20, 24, 29, 34, 99, i32::MAX] {
+                marker::draw(&mut c, style, v, 5.0, 1.0, Color::BLACK);
+                marker::draw(&mut c, style, 5.0, 5.0, v, Color::BLACK);
+                marker::error_gap(style, v);
+            }
+            let labels = || vec!["a_{1}".to_string(), String::new(), "漢".to_string()];
+            for axis in [
+                CategoricalAxis::new(v, 800.0, 600.0, labels()),
+                CategoricalAxis::new(100.0, v, v, labels()).angle(45.0),
+                CategoricalAxis::new(100.0, 800.0, 600.0, labels()).angle(v),
+                CategoricalAxis::new(100.0, 800.0, 600.0, labels()).label_size(v),
+                CategoricalAxis::new(100.0, 800.0, 600.0, labels()).tick_len(v),
+                CategoricalAxis::new(100.0, 800.0, 600.0, Vec::new()).line_width(v),
+            ] {
+                axis.needed_bottom_margin(PAD);
+                axis.draw(&mut c, PAD);
+            }
+            let spans = vec![
+                (0, 1, "none".into()),
+                (3, 1, "backwards".into()),
+                (1, usize::MAX, "all".into()),
+                (usize::MAX, usize::MAX, "beyond".into()),
+            ];
+            let tiers = [BracketTierSpec::new("caption", spans)];
+            axis::draw_bracket_tiers(&mut c, 100.0, 800.0, 3, &tiers, v, 0.03, PAD);
+            axis::draw_bracket_tiers(&mut c, v, 800.0, 3, &tiers, 600.0, 0.03, PAD);
+            axis::draw_bracket_tiers(&mut c, 100.0, 800.0, 3, &tiers, 600.0, v, PAD);
+        });
     }
 }
