@@ -1,4 +1,4 @@
-//! The single-figure specs (`hep-fig hist`, `brazil`, ...).
+//! The binned specs (`hep-fig hist`, `hist2d`, `overlay`, `spectrum`, `massfit`) and what all specs share.
 
 use hep_fig::plots::hist;
 

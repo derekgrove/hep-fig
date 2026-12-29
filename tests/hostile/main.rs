@@ -1,9 +1,12 @@
 //! Inputs nobody should give, but somebody will: every one must end in a figure or in an error message, soon, and
 //! never in a panic, a hang or a runaway allocation.
 
+mod curves;
 mod plots;
 mod render;
 mod scene;
+mod spec;
+mod styles;
 mod workflows;
 mod yields_report;
 
