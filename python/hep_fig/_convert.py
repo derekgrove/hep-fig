@@ -22,7 +22,9 @@ def _normalize(obj: Any) -> Any:
     if isinstance(obj, os.PathLike):
         return os.fspath(obj)
     if callable(getattr(obj, "tolist", None)):
-        return _normalize(obj.tolist())
+        plain = obj.tolist()
+        # NumPy has no built-in type for its extended precision numbers and gives back the same object.
+        return float(plain) if type(plain) is type(obj) else _normalize(plain)
     if isinstance(obj, Mapping):
         return {str(k): _normalize(v) for k, v in obj.items()}
     if callable(getattr(obj, "item", None)):

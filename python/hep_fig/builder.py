@@ -1559,24 +1559,23 @@ class Panel:
         if side not in ("right", "left"):
             raise ValueError(f"direction must be 'right' or 'left' (got {direction!r})")
         cut = _to_float(x)
+        arrow = {
+            "x": cut,
+            "y": float(y_frac),
+            "sign": 1.0 if side == "right" else -1.0,
+            "length": float(length_frac),
+            "look": {
+                "color": str(color),
+                "width": float(width),
+                "style": "solid",
+                "text": label,
+                "text_pos": "end" if label is not None else None,
+                "text_size": _opt(float, text_size),
+                "zorder": float(zorder) + 0.1,
+            },
+        }
         self.add_vline(cut, color=color, style=line_style, width=line_width, zorder=zorder)
-        self._cut_arrows.append(
-            {
-                "x": cut,
-                "y": float(y_frac),
-                "sign": 1.0 if side == "right" else -1.0,
-                "length": float(length_frac),
-                "look": {
-                    "color": str(color),
-                    "width": float(width),
-                    "style": "solid",
-                    "text": label,
-                    "text_pos": "end" if label is not None else None,
-                    "text_size": _opt(float, text_size),
-                    "zorder": float(zorder) + 0.1,
-                },
-            }
-        )
+        self._cut_arrows.append(arrow)
         return self
 
     def add_arrow(
