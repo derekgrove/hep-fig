@@ -427,7 +427,7 @@ fn clearance(dir: TickDir, length: f64, side: f64) -> f64 {
 }
 
 /// The size of a text, wherever it is drawn.
-fn measure(text: &str, size: f64, font: u16, align: u8, pad: &Pad) -> FormSize {
+pub(super) fn measure(text: &str, size: f64, font: u16, align: u8, pad: &Pad) -> FormSize {
     Latex::new(text, 0.0, 0.0, size, font, align).size(pad)
 }
 

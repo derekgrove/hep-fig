@@ -4,7 +4,7 @@
 //! end line is drawn only where a bar really ends inside the frame.
 
 use super::canvas::{Canvas, Color, Stroke};
-use super::hist::bar_end;
+use super::hist::ErrorBars;
 use super::marker;
 use super::pad::Frame;
 
@@ -40,35 +40,21 @@ fn place(f: &Frame, p: &Point) -> Option<(f64, f64)> {
 
 /// Error bars with end lines, then the markers, for the points inside the frame.
 pub fn asymm_errors(c: &mut Canvas, f: &Frame, points: &[Point], look: &Look) {
-    let stroke = Stroke::solid(look.line_color, look.line_width * c.line_unit());
-    let (gx, gy) = marker::error_gap(look.marker_style, look.marker_size);
-    let end = look.end_error_size;
+    let bars = ErrorBars {
+        gap: marker::error_gap(look.marker_style, look.marker_size),
+        end: look.end_error_size,
+        pen: Stroke::solid(look.line_color, look.line_width * c.line_unit()),
+    };
     for p in points {
-        let Some((x, y)) = place(f, p) else { continue };
-        let sides = [(p.exl, p.x - p.exl, f.x0), (p.exh, p.x + p.exh, f.x1)];
-        for (e, to, limit) in sides {
-            if e == 0.0 {
-                continue;
-            }
-            if let Some((outer, own)) = bar_end(x, f.px(f.ux(to)), gx, limit) {
-                c.line(x + (outer - x).signum() * gx, y, outer, y, &stroke);
-                if own && end > 0.0 {
-                    c.line(outer, y - end, outer, y + end, &stroke);
-                }
-            }
-        }
-        let sides = [(p.eyh, p.y + p.eyh, f.top), (p.eyl, p.y - p.eyl, f.bottom)];
-        for (e, to, limit) in sides {
-            if e == 0.0 {
-                continue;
-            }
-            if let Some((outer, own)) = bar_end(y, f.py(f.uy(to)), gy, limit) {
-                c.line(x, y + (outer - y).signum() * gy, x, outer, &stroke);
-                if own && end > 0.0 {
-                    c.line(x - end, outer, x + end, outer, &stroke);
-                }
-            }
-        }
+        let Some(at) = place(f, p) else { continue };
+        let x = |error: f64, to: f64, limit| (error != 0.0).then(|| (f.px(f.ux(to)), limit));
+        let y = |error: f64, to: f64, limit| (error != 0.0).then(|| (f.py(f.uy(to)), limit));
+        let across = [x(p.exl, p.x - p.exl, f.x0), x(p.exh, p.x + p.exh, f.x1)];
+        let along = [
+            y(p.eyh, p.y + p.eyh, f.top),
+            y(p.eyl, p.y - p.eyl, f.bottom),
+        ];
+        bars.draw(c, at, across, along);
     }
     markers(c, f, points, look);
 }

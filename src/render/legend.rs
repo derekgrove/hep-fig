@@ -4,7 +4,7 @@
 //! Each column is a symbol area (`margin` of the box's width shared out evenly) followed by its labels; with
 //! several columns the room for labels is shared in proportion to each column's widest label.
 
-use super::axis::pixel;
+use super::axis::{measure, pixel};
 use super::canvas::{steps, Canvas, Color, Stroke};
 use super::latex::{Latex, Pad};
 use super::marker;
@@ -92,9 +92,7 @@ impl Legend {
     fn widest(&self, size: f64, text: &Pad, columns: usize) -> Vec<f64> {
         let mut w = vec![0.0f64; columns];
         for (i, e) in self.entries.iter().enumerate() {
-            let width = Latex::new(&e.label, 0.0, 0.0, size, self.font, self.align)
-                .size(text)
-                .width;
+            let width = measure(&e.label, size, self.font, self.align, text).width;
             w[i % columns] = w[i % columns].max(width);
         }
         w
@@ -177,15 +175,8 @@ impl Legend {
                 3 => mid - 0.5 * row_h,
                 _ => mid,
             };
-            Latex::new(
-                &e.label,
-                pixel(label_x),
-                pixel(label_y),
-                size,
-                self.font,
-                self.align,
-            )
-            .draw(c, &text);
+            let (x, y) = (pixel(label_x), pixel(label_y));
+            Latex::new(&e.label, x, y, size, self.font, self.align).draw(c, &text);
         }
     }
 
@@ -193,25 +184,16 @@ impl Legend {
     fn symbol(&self, c: &mut Canvas, e: &Entry, x: f64, y: f64, w: f64, h: f64) {
         let option = e.option.to_ascii_lowercase();
         let unit = c.line_unit();
-        let pen = e
-            .line
-            .map_or(Stroke::solid(Color::BLACK, unit), |(color, lw)| {
-                Stroke::solid(color, lw * unit)
-            });
+        let (color, width) = e.line.unwrap_or((Color::BLACK, 1.0));
+        let pen = Stroke::solid(color, width * unit);
         let (half_w, half_h) = (0.35 * w, 0.35 * h);
         if option.contains('f') {
+            let (left, top) = (x - half_w, y - half_h);
             if let Some((color, alpha)) = e.fill {
-                c.root_box(x - half_w, y - half_h, x + half_w, y + half_h, color, alpha);
+                c.root_box(left, top, x + half_w, y + half_h, color, alpha);
             }
             if e.line.is_some() && !option.contains('l') {
-                c.rect(
-                    x - half_w,
-                    y - half_h,
-                    2.0 * half_w,
-                    2.0 * half_h,
-                    None,
-                    Some(&pen),
-                );
+                c.rect(left, top, 2.0 * half_w, 2.0 * half_h, None, Some(&pen));
             }
         }
         if option.contains('l') {
@@ -219,22 +201,36 @@ impl Legend {
         }
         let shown = e.marker.filter(|_| option.contains('p'));
         if option.contains('e') {
-            let gap = shown.map_or(0.0, |(style, size, _)| marker::error_gap(style, size).1);
             let reach = 0.3 * h;
-            if reach > gap {
-                c.line(x, y - gap, x, y - reach, &pen);
-                c.line(x, y + gap, x, y + reach, &pen);
-                if e.graph && self.end_error_size > 0.0 {
-                    let end = self.end_error_size;
-                    c.line(x - end, y - reach, x + end, y - reach, &pen);
-                    c.line(x - end, y + reach, x + end, y + reach, &pen);
-                }
+            if error_bar(c, x, y, shown, reach, &pen) && e.graph && self.end_error_size > 0.0 {
+                let end = self.end_error_size;
+                c.line(x - end, y - reach, x + end, y - reach, &pen);
+                c.line(x - end, y + reach, x + end, y + reach, &pen);
             }
         }
         if let Some((style, size, color)) = shown {
             marker::draw(c, style, x, y, size, color);
         }
     }
+}
+
+/// A vertical error bar reaching `reach` above and below (x, y), split around the marker there (style, size, colour).
+/// Returns whether it sticks out of the marker at all.
+fn error_bar(
+    c: &mut Canvas,
+    x: f64,
+    y: f64,
+    marker: Option<(i32, f64, Color)>,
+    reach: f64,
+    pen: &Stroke,
+) -> bool {
+    let gap = marker.map_or(0.0, |(style, size, _)| marker::error_gap(style, size).1);
+    let shown = reach > gap;
+    if shown {
+        c.line(x, y - gap, x, y - reach, pen);
+        c.line(x, y + gap, x, y + reach, pen);
+    }
+    shown
 }
 
 /// Where a [`UnifiedLegend`] should be placed relative to a plot frame.
@@ -555,220 +551,147 @@ impl UnifiedLegend {
         self
     }
 
-    fn layout<'a>(&'a self, pad: &Pad) -> LegendLayout<'a> {
+    /// Whether the legend has a frame or a background.
+    fn has_box(&self) -> bool {
+        self.frame || self.bg_alpha > 0.0
+    }
+
+    /// Where everything goes; none for a legend without entries and title.
+    fn layout(&self, pad: &Pad) -> Option<LegendLayout<'_>> {
         let title = self.title.as_deref().filter(|s| !s.is_empty());
         if self.entries.is_empty() && title.is_none() {
-            return LegendLayout::empty();
+            return None;
         }
-        let ncol = self.ncol.max(1);
-        let has_box = self.frame || self.bg_alpha > 0.0;
-        let pad_x = self.pad_x.unwrap_or(if has_box { 12.0 } else { 6.0 });
-        let pad_y = self.pad_y.unwrap_or(if has_box { 9.0 } else { 4.0 });
-        let base_row_h = self.row_height.unwrap_or_else(|| {
-            (self.font_size * pad.height * 1.48)
-                .max(self.swatch_h + 6.0)
-                .max(20.0)
-        });
-
-        // Partition entries into full-width section headers and ncol-wide regular item rows.
-        let mut rows: Vec<LegendRow<'a>> = Vec::new();
-        let mut current: Vec<&'a UnifiedLegendEntry> = Vec::with_capacity(ncol);
-        for e in &self.entries {
-            if e.is_header {
-                if !current.is_empty() {
-                    rows.push(LegendRow::Items(std::mem::take(&mut current)));
-                }
-                rows.push(LegendRow::Header(e));
-            } else {
-                current.push(e);
-                if current.len() == ncol {
-                    rows.push(LegendRow::Items(std::mem::take(&mut current)));
-                }
-            }
-        }
-        if !current.is_empty() {
-            rows.push(LegendRow::Items(current));
-        }
-
-        // Measure per-column widths and full-width header/title widths.
-        let used_cols = rows
-            .iter()
-            .filter_map(|r| match r {
-                LegendRow::Items(items) => Some(items.len()),
-                LegendRow::Header(_) => None,
-            })
-            .max()
-            .unwrap_or(0);
-        let mut col_widths = vec![0.0f64; used_cols];
-        let mut max_full_w = 0.0f64;
-
-        let title_size = self.font_size * 1.04;
-        let title_h = if let Some(t) = title {
-            let tf = heading_font(self.font, t);
-            let sz = Latex::new(t, 0.0, 0.0, title_size, tf, 12).size(pad);
-            max_full_w = max_full_w.max(sz.width);
-            let h = self.row_height.unwrap_or_else(|| {
-                (sz.height() + 6.0)
-                    .max(title_size * pad.height * 1.38)
-                    .max(20.0)
-            });
-            Some(h)
+        let (pad_x, pad_y) = if self.has_box() {
+            (12.0, 9.0)
         } else {
-            None
+            (6.0, 4.0)
         };
-
-        let mut row_heights = Vec::with_capacity(rows.len());
-        let mut row_top_gaps = Vec::with_capacity(rows.len());
-        for (idx, row) in rows.iter().enumerate() {
-            match row {
-                LegendRow::Header(e) => {
-                    let hf = heading_font(self.font, &e.label);
-                    let sz = Latex::new(&e.label, 0.0, 0.0, self.font_size, hf, 12).size(pad);
-                    max_full_w = max_full_w.max(sz.width);
-                    let h = self
-                        .row_height
-                        .unwrap_or_else(|| base_row_h.max(sz.height() + 6.0));
-                    row_heights.push(h);
-                    let gap = if idx > 0 || title_h.is_some() {
-                        4.0
-                    } else {
-                        0.0
-                    };
-                    row_top_gaps.push(gap);
-                }
-                LegendRow::Items(items) => {
-                    let mut tallest = 0.0f64;
-                    for (col, e) in items.iter().enumerate() {
-                        let sz =
-                            Latex::new(&e.label, 0.0, 0.0, self.font_size, self.font, 12).size(pad);
-                        let cell_w = self.swatch_w + self.swatch_gap + sz.width;
-                        col_widths[col] = col_widths[col].max(cell_w);
-                        tallest = tallest.max(sz.height());
-                    }
-                    let h = self
-                        .row_height
-                        .unwrap_or_else(|| base_row_h.max(tallest + 6.0));
-                    row_heights.push(h);
-                    row_top_gaps.push(0.0);
-                }
-            }
-        }
-
-        let grid_w = if col_widths.is_empty() {
-            0.0
-        } else {
-            col_widths.iter().sum::<f64>()
-                + (col_widths.len().saturating_sub(1)) as f64 * self.col_gap
+        let pad_x = self.pad_x.unwrap_or(pad_x);
+        let pad_y = self.pad_y.unwrap_or(pad_y);
+        // the height of a row that is at least `least` high and holds a text `text` high
+        let row_height = |text: f64, least: f64| {
+            let height = (text + 6.0).max(least).max(20.0);
+            self.row_height.unwrap_or(height)
         };
-        let content_w = grid_w.max(max_full_w);
-        let width = 2.0 * pad_x + content_w;
-
         let mut height = 2.0 * pad_y;
-        if let Some(th) = title_h {
-            height += th;
-            if !rows.is_empty() {
+        // the widest title or heading, and the widest entry of each column
+        let mut widest = 0.0f64;
+        let mut column_widths: Vec<f64> = Vec::new();
+
+        let title = title.map(|text| {
+            let size = self.font_size * 1.04;
+            let extent = measure(text, size, heading_font(self.font, text), 12, pad);
+            let title_h = row_height(extent.height(), size * pad.height * 1.38);
+            widest = extent.width;
+            height += title_h;
+            if !self.entries.is_empty() {
                 height += 4.0;
             }
-        }
-        for (h, gap) in row_heights.iter().zip(&row_top_gaps) {
-            height += h + gap;
+            (text, size, title_h)
+        });
+
+        let least = (self.font_size * pad.height * 1.48).max(self.swatch_h + 6.0);
+        let mut rows: Vec<LegendRow> = Vec::new();
+        for group in self.entries.chunk_by(|a, b| !a.is_header && !b.is_header) {
+            for entries in group.chunks(self.ncol.max(1)) {
+                let mut tallest = 0.0f64;
+                for (column, e) in entries.iter().enumerate() {
+                    let font = self.label_font(e);
+                    let extent = measure(&e.label, self.font_size, font, 12, pad);
+                    tallest = tallest.max(extent.height());
+                    if e.is_header {
+                        widest = widest.max(extent.width);
+                        continue;
+                    }
+                    let width = self.swatch_w + self.swatch_gap + extent.width;
+                    match column_widths.get_mut(column) {
+                        Some(w) => *w = w.max(width),
+                        None => column_widths.push(width.max(0.0)),
+                    }
+                }
+                let spaced = entries[0].is_header && (!rows.is_empty() || title.is_some());
+                let row = LegendRow {
+                    entries,
+                    gap: if spaced { 4.0 } else { 0.0 },
+                    height: row_height(tallest, least),
+                };
+                height += row.height + row.gap;
+                rows.push(row);
+            }
         }
 
-        let mut col_offsets = Vec::with_capacity(col_widths.len());
-        let mut cx = 0.0;
-        for w in &col_widths {
-            col_offsets.push(cx);
-            cx += *w + self.col_gap;
-        }
-
-        LegendLayout {
-            empty: false,
-            width,
+        let gaps = column_widths.len().saturating_sub(1) as f64 * self.col_gap;
+        let grid_w = column_widths.iter().sum::<f64>() + gaps;
+        let mut x = 0.0;
+        let columns = column_widths.iter().map(|w| {
+            let start = x;
+            x += w + self.col_gap;
+            start
+        });
+        Some(LegendLayout {
+            columns: columns.collect(),
+            width: 2.0 * pad_x + grid_w.max(widest),
             height,
             pad_x,
             pad_y,
             title,
-            title_size,
-            title_h,
             rows,
-            row_heights,
-            row_top_gaps,
-            col_offsets,
-        }
+        })
     }
 
     /// Exact rendered `(width, height)` in canvas pixels for sidebar layout and collision scoring.
     pub fn measure(&self, pad: Pad) -> (f64, f64) {
-        let lay = self.layout(&pad);
-        (lay.width, lay.height)
+        self.layout(&pad)
+            .map_or((0.0, 0.0), |lay| (lay.width, lay.height))
     }
 
     /// Draw the legend with its top-left corner at `(x, y)` in canvas pixels.
     pub fn draw_at(&self, c: &mut Canvas, pad: Pad, x: f64, y: f64) {
-        let lay = self.layout(&pad);
-        if lay.empty {
+        let Some(lay) = self.layout(&pad) else {
             return;
-        }
-        let has_box = self.frame || self.bg_alpha > 0.0;
-        if has_box {
+        };
+        if self.has_box() {
             let fill = (self.bg_alpha > 0.0).then_some((self.bg_color, self.bg_alpha));
             let border = (self.frame && self.border_width > 0.0)
                 .then(|| Stroke::solid(self.border_color, self.border_width * c.line_unit()));
             c.rect_alpha(x, y, lay.width, lay.height, fill, border.as_ref());
         }
 
-        let mut cur_y = y + lay.pad_y;
-        if let (Some(title), Some(th)) = (lay.title, lay.title_h) {
-            let tf = heading_font(self.font, title);
-            let cy = cur_y + 0.5 * th;
-            Latex::new(
-                title,
-                pixel(x + lay.pad_x),
-                pixel(cy),
-                lay.title_size,
-                tf,
-                12,
-            )
-            .draw(c, &pad);
-            cur_y += th;
+        let left = x + lay.pad_x;
+        let mut y = y + lay.pad_y;
+        let label = |c: &mut Canvas, text: &str, x: f64, y: f64, size: f64, font: u16| {
+            Latex::new(text, pixel(x), pixel(y), size, font, 12).draw(c, &pad);
+        };
+        if let Some((text, size, height)) = lay.title {
+            let font = heading_font(self.font, text);
+            label(c, text, left, y + 0.5 * height, size, font);
+            y += height;
             if !lay.rows.is_empty() {
-                cur_y += 4.0;
+                y += 4.0;
             }
         }
-
-        for ((row, &rh), &top_gap) in lay.rows.iter().zip(&lay.row_heights).zip(&lay.row_top_gaps) {
-            cur_y += top_gap;
-            let cy = cur_y + 0.5 * rh;
-            match row {
-                LegendRow::Header(e) => {
-                    let hf = heading_font(self.font, &e.label);
-                    Latex::new(
-                        &e.label,
-                        pixel(x + lay.pad_x),
-                        pixel(cy),
-                        self.font_size,
-                        hf,
-                        12,
-                    )
-                    .draw(c, &pad);
+        for row in &lay.rows {
+            y += row.gap;
+            let middle = y + 0.5 * row.height;
+            for (column, e) in row.entries.iter().enumerate() {
+                let mut x = left;
+                if !e.is_header {
+                    x += lay.columns[column];
+                    self.draw_swatch(c, e, x, middle, row.height);
+                    x = x + self.swatch_w + self.swatch_gap;
                 }
-                LegendRow::Items(items) => {
-                    for (col, e) in items.iter().enumerate() {
-                        let col_x = x + lay.pad_x + lay.col_offsets[col];
-                        self.draw_swatch(c, e, col_x, cy, rh);
-                        Latex::new(
-                            &e.label,
-                            pixel(col_x + self.swatch_w + self.swatch_gap),
-                            pixel(cy),
-                            self.font_size,
-                            self.font,
-                            12,
-                        )
-                        .draw(c, &pad);
-                    }
-                }
+                label(c, &e.label, x, middle, self.font_size, self.label_font(e));
             }
-            cur_y += rh;
+            y += row.height;
+        }
+    }
+
+    fn label_font(&self, e: &UnifiedLegendEntry) -> u16 {
+        if e.is_header {
+            heading_font(self.font, &e.label)
+        } else {
+            self.font
         }
     }
 
@@ -782,148 +705,98 @@ impl UnifiedLegend {
         if let Some((col, alpha)) = e.fill {
             c.root_box(sx0, sy0, sx1, sy1, col, alpha);
         }
+        let height = 2.0 * hh;
         if let Some((ref pat, col, alpha)) = e.hatch {
-            draw_swatch_hatch(c, sx0, sy0, self.swatch_w, 2.0 * hh, pat, col, alpha);
+            draw_swatch_hatch(c, (sx0, sy0, self.swatch_w, height), pat, col, alpha);
         }
-        if let Some((col, w)) = e.fill_edge {
-            if w > 0.0 {
-                let stroke = Stroke::solid(col, w * c.line_unit());
-                c.rect(sx0, sy0, self.swatch_w, 2.0 * hh, None, Some(&stroke));
-            }
+        if let Some((col, w)) = e.fill_edge.filter(|&(_, w)| w > 0.0) {
+            let stroke = Stroke::solid(col, w * c.line_unit());
+            c.rect(sx0, sy0, self.swatch_w, height, None, Some(&stroke));
         }
-        if let Some((col, w, ls)) = e.band_lines {
-            if !ls.is_none() {
-                let s = ls.stroke(c, col, w);
-                c.line(sx0, sy0, sx1, sy0, &s);
-                c.line(sx0, sy1, sx1, sy1, &s);
-            }
-        }
-        if let Some((col, w, ls)) = e.line {
-            if !ls.is_none() {
-                let s = ls.stroke(c, col, w);
-                c.line(sx0, cy, sx1, cy, &s);
+        for (line, ys) in [(e.band_lines, &[sy0, sy1][..]), (e.line, &[cy][..])] {
+            if let Some((col, w, style)) = line.filter(|(_, _, style)| !style.is_none()) {
+                let stroke = style.stroke(c, col, w);
+                for &y in ys {
+                    c.line(sx0, y, sx1, y, &stroke);
+                }
             }
         }
         if e.error_bar {
-            let (err_col, err_w) = if let Some((col, w, _)) = e.line {
-                (col, w)
-            } else if let Some((_, _, col)) = e.marker {
-                (col, 1.35)
-            } else {
-                (Color::BLACK, 1.35)
+            let (col, w) = match (e.line, e.marker) {
+                (Some((col, w, _)), _) => (col, w),
+                (None, Some((_, _, col))) => (col, 1.35),
+                (None, None) => (Color::BLACK, 1.35),
             };
-            let pen = Stroke::solid(err_col, err_w * c.line_unit());
-            let gap = e
-                .marker
-                .map_or(0.0, |(style, size, _)| marker::error_gap(style, size).1);
+            let pen = Stroke::solid(col, w * c.line_unit());
             let reach = (0.42 * row_h).max(hh).min(0.46 * row_h);
-            if reach > gap {
-                c.line(sxm, cy - gap, sxm, cy - reach, &pen);
-                c.line(sxm, cy + gap, sxm, cy + reach, &pen);
-            }
+            error_bar(c, sxm, cy, e.marker, reach, &pen);
         }
         if let Some((m_style, m_size, col)) = e.marker {
             marker::draw(c, m_style, sxm, cy, m_size, col);
-            if let Some(edge_col) = e.marker_edge {
-                if let Some(open) = marker::open_counterpart(m_style) {
-                    marker::draw(c, open, sxm, cy, m_size, edge_col);
-                }
+            if let (Some(edge), Some(open)) = (e.marker_edge, marker::open_counterpart(m_style)) {
+                marker::draw(c, open, sxm, cy, m_size, edge);
             }
         }
     }
 }
 
+/// The font of a title or heading: bold, unless its markup or the legend's font says otherwise.
 fn heading_font(base_font: u16, label: &str) -> u16 {
-    if base_font == 42
-        && !label.contains("#mbox")
-        && !label.contains("#bf{")
-        && !label.contains("#it{")
-    {
+    let styled = ["#mbox", "#bf{", "#it{"].iter().any(|m| label.contains(m));
+    if base_font == 42 && !styled {
         62
     } else {
         base_font
     }
 }
 
-enum LegendRow<'a> {
-    Header(&'a UnifiedLegendEntry),
-    Items(Vec<&'a UnifiedLegendEntry>),
+/// A heading, or up to `ncol` entries side by side.
+struct LegendRow<'a> {
+    entries: &'a [UnifiedLegendEntry],
+    /// The room above the row.
+    gap: f64,
+    height: f64,
 }
 
 struct LegendLayout<'a> {
-    empty: bool,
     width: f64,
     height: f64,
     pad_x: f64,
     pad_y: f64,
-    title: Option<&'a str>,
-    title_size: f64,
-    title_h: Option<f64>,
+    /// The title with its text size and the height of its row.
+    title: Option<(&'a str, f64, f64)>,
     rows: Vec<LegendRow<'a>>,
-    row_heights: Vec<f64>,
-    row_top_gaps: Vec<f64>,
-    col_offsets: Vec<f64>,
-}
-
-impl<'a> LegendLayout<'a> {
-    fn empty() -> Self {
-        Self {
-            empty: true,
-            width: 0.0,
-            height: 0.0,
-            pad_x: 0.0,
-            pad_y: 0.0,
-            title: None,
-            title_size: 0.0,
-            title_h: None,
-            rows: Vec::new(),
-            row_heights: Vec::new(),
-            row_top_gaps: Vec::new(),
-            col_offsets: Vec::new(),
-        }
-    }
+    /// Where each column starts.
+    columns: Vec<f64>,
 }
 
 /// Draw crisp clipped vector hatch lines/dots inside a swatch rectangle `(x, y, w, h)`.
-#[allow(clippy::too_many_arguments)]
 fn draw_swatch_hatch(
     c: &mut Canvas,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
+    (x, y, w, h): (f64, f64, f64, f64),
     pattern: &str,
     color: Color,
     alpha: f64,
 ) {
-    let raw = pattern.trim();
-    if raw.is_empty() || w <= 0.5 || h <= 0.5 || alpha <= 0.0 {
+    if w <= 0.5 || h <= 0.5 || alpha <= 0.0 {
         return;
     }
-    let lower = raw.to_ascii_lowercase();
-    let count_ch = |ch: char| {
-        raw.chars()
-            .filter(|&c| c.to_ascii_lowercase() == ch)
-            .count()
-            .clamp(1, 4)
-    };
-    let (kind, density) = match lower.as_str() {
-        "slash" | "diag" | "diagonal" => ("/", 1usize),
-        "backslash" | "rdiag" => ("\\", 1usize),
-        "cross" | "crosshatch" => ("x", 1usize),
-        "vert" | "vertical" => ("|", 1usize),
-        "horiz" | "horizontal" => ("-", 1usize),
-        "plus" | "grid" => ("+", 1usize),
-        "dots" | "dot" | "stipple" => (".", 1usize),
-        _ if raw.chars().all(|c| c == '/') => ("/", count_ch('/')),
-        _ if raw.chars().all(|c| c == '\\') => ("\\", count_ch('\\')),
-        _ if raw.chars().all(|c| c == 'x' || c == 'X') => ("x", count_ch('x')),
-        _ if raw.chars().all(|c| c == '|') => ("|", count_ch('|')),
-        _ if raw.chars().all(|c| c == '-') => ("-", count_ch('-')),
-        _ if raw.chars().all(|c| c == '+') => ("+", count_ch('+')),
-        _ if raw.chars().all(|c| c == '.') => (".", count_ch('.')),
-        _ if raw.chars().all(|c| c == 'o' || c == 'O') => ("o", count_ch('o')),
-        _ => return,
+    let pattern = pattern.trim().to_ascii_lowercase();
+    let (mark, density) = match pattern.as_str() {
+        "slash" | "diag" | "diagonal" => ('/', 1),
+        "backslash" | "rdiag" => ('\\', 1),
+        "cross" | "crosshatch" => ('x', 1),
+        "vert" | "vertical" => ('|', 1),
+        "horiz" | "horizontal" => ('-', 1),
+        "plus" | "grid" => ('+', 1),
+        "dots" | "dot" | "stipple" => ('.', 1),
+        // one mark, repeated for a denser hatch
+        marks => match marks.chars().next() {
+            Some(m) if "/\\x|-+.o".contains(m) && marks.chars().all(|c| c == m) => {
+                (m, marks.len().min(4))
+            }
+            _ => return,
+        },
     };
 
     // no finer than a couple of thousand lines across, however large the swatch
@@ -932,56 +805,40 @@ fn draw_swatch_hatch(
         .max(w.hypot(h) / 2000.0);
     let pen = Stroke::solid(color, 0.95 * c.line_unit());
     let (rx, by) = (x + w, y + h);
-    c.begin_clip(x, y, w, h);
-
-    let diag = |c: &mut Canvas, forward: bool| {
-        for d in steps(-h, step).take_while(|&d| d <= w + h) {
-            let (from, to) = if forward { (by, y) } else { (y, by) };
-            c.line_alpha(x + d, from, x + d + h, to, &pen, alpha);
-        }
-    };
     let columns = |from: f64| steps(x + from, step).take_while(move |&px| px < rx);
     let rows = || steps(y + 0.5 * step, step).take_while(move |&py| py < by);
-    let draw_vert = |c: &mut Canvas| {
+
+    c.begin_clip(x, y, w, h);
+    for (marks, from, to) in [("/x", by, y), ("\\x", y, by)] {
+        if marks.contains(mark) {
+            for d in steps(-h, step).take_while(|&d| d <= w + h) {
+                c.line_alpha(x + d, from, x + d + h, to, &pen, alpha);
+            }
+        }
+    }
+    if "|+".contains(mark) {
         for px in columns(0.5 * step) {
             c.line_alpha(px, y, px, by, &pen, alpha);
         }
-    };
-    let draw_horiz = |c: &mut Canvas| {
+    }
+    if "-+".contains(mark) {
         for py in rows() {
             c.line_alpha(x, py, rx, py, &pen, alpha);
         }
-    };
-
-    match kind {
-        "/" => diag(c, true),
-        "\\" => diag(c, false),
-        "x" => {
-            diag(c, true);
-            diag(c, false);
-        }
-        "|" => draw_vert(c),
-        "-" => draw_horiz(c),
-        "+" => {
-            draw_vert(c);
-            draw_horiz(c);
-        }
-        "." | "o" => {
-            let r = if kind == "o" { 1.35 } else { 0.85 };
-            for (row, py) in rows().enumerate() {
-                let first = if row.is_multiple_of(2) {
-                    0.5 * step
-                } else {
-                    step
-                };
-                for px in columns(first) {
-                    c.circle(px, py, r, color);
-                }
+    }
+    if ".o".contains(mark) {
+        let r = if mark == 'o' { 1.35 } else { 0.85 };
+        for (row, py) in rows().enumerate() {
+            let first = if row.is_multiple_of(2) {
+                0.5 * step
+            } else {
+                step
+            };
+            for px in columns(first) {
+                c.circle(px, py, r, color);
             }
         }
-        _ => {}
     }
-
     c.end_clip();
 }
 

@@ -100,14 +100,50 @@ pub struct ErrorLook {
     pub error_x: f64,
 }
 
+/// How the error bars of a histogram or a graph are drawn.
+pub(super) struct ErrorBars {
+    /// The gap (x and y) left around the marker.
+    pub gap: (f64, f64),
+    /// Length of the end lines, 0 for none.
+    pub end: f64,
+    pub pen: Stroke,
+}
+
+impl ErrorBars {
+    /// The bars of the point at (x, y), left and right to `across`, up and down to `along`: each a pixel position
+    /// with the frame's edge on that side, or none. A bar that ends inside the frame gets an end line.
+    pub fn draw(
+        &self,
+        c: &mut Canvas,
+        (x, y): (f64, f64),
+        across: [Option<(f64, f64)>; 2],
+        along: [Option<(f64, f64)>; 2],
+    ) {
+        let (end, pen) = (self.end, &self.pen);
+        for (to, limit) in across.into_iter().flatten() {
+            if let Some((outer, own)) = bar_end(x, to, self.gap.0, limit) {
+                c.line(x + (outer - x).signum() * self.gap.0, y, outer, y, pen);
+                if own && end > 0.0 {
+                    c.line(outer, y - end, outer, y + end, pen);
+                }
+            }
+        }
+        for (to, limit) in along.into_iter().flatten() {
+            if let Some((outer, own)) = bar_end(y, to, self.gap.1, limit) {
+                c.line(x, y + (outer - y).signum() * self.gap.1, x, outer, pen);
+                if own && end > 0.0 {
+                    c.line(x - end, outer, x + end, outer, pen);
+                }
+            }
+        }
+    }
+}
+
 /// The pieces of an error bar from a marker at `centre` out to `end` (pixels along one direction), stopping `gap`
 /// short of the centre and at `limit` (the frame edge on that side). Returns the bar's outer end and whether it is
 /// the bar's own end (not cut by the frame), or none when nothing is left outside the gap.
-pub(crate) fn bar_end(centre: f64, end: f64, gap: f64, limit: f64) -> Option<(f64, bool)> {
+fn bar_end(centre: f64, end: f64, gap: f64, limit: f64) -> Option<(f64, bool)> {
     let dir = (end - centre).signum();
-    if dir == 0.0 {
-        return None;
-    }
     let cut = (limit - end) * dir < 0.0;
     let outer = if cut { limit } else { end };
     ((outer - centre) * dir > gap).then_some((outer, !cut))
@@ -116,18 +152,16 @@ pub(crate) fn bar_end(centre: f64, end: f64, gap: f64, limit: f64) -> Option<(f6
 /// Error bars with end lines and markers for the bins whose centre is in the frame: a horizontal bar over
 /// `error_x` of the bin width each side, a vertical bar of the error, both split around the marker.
 pub fn errors_e1(c: &mut Canvas, f: &Frame, bins: &[Bin], look: &ErrorLook) {
-    let stroke = Stroke::solid(look.color, look.line_width * c.line_unit());
     let with_marker = look.marker_size > 0.0 && look.marker_style > 0;
-    let (gx, gy) = if with_marker {
-        marker::error_gap(look.marker_style, look.marker_size)
-    } else {
-        (0.0, 0.0)
+    let mut bars = ErrorBars {
+        gap: (0.0, 0.0),
+        end: 0.0,
+        pen: Stroke::solid(look.color, look.line_width * c.line_unit()),
     };
-    let end = if with_marker {
-        look.end_error_size
-    } else {
-        0.0
-    };
+    if with_marker {
+        bars.gap = marker::error_gap(look.marker_style, look.marker_size);
+        bars.end = look.end_error_size;
+    }
     let mut drawn = Vec::new();
     for b in bins {
         let centre = 0.5 * (b.low + b.high);
@@ -137,29 +171,13 @@ pub fn errors_e1(c: &mut Canvas, f: &Frame, bins: &[Bin], look: &ErrorLook) {
         }
         let (x, y) = (f.px(u), f.py(v));
         let half = look.error_x * (b.high - b.low);
-        for (to, limit) in [
-            (f.px(f.ux(centre - half)), f.x0),
-            (f.px(f.ux(centre + half)), f.x1),
-        ] {
-            if let Some((outer, own)) = bar_end(x, to, gx, limit) {
-                c.line(x + (outer - x).signum() * gx, y, outer, y, &stroke);
-                if own && end > 0.0 {
-                    c.line(outer, y - end, outer, y + end, &stroke);
-                }
-            }
-        }
-        let (up, down) = (
-            f.py(f.uy(b.content + b.error)),
-            f.py(f.uy(b.content - b.error)),
-        );
-        for (to, limit) in [(up, f.top), (down, f.bottom)] {
-            if let Some((outer, own)) = bar_end(y, to, gy, limit) {
-                c.line(x, y + (outer - y).signum() * gy, x, outer, &stroke);
-                if own && end > 0.0 {
-                    c.line(x - end, outer, x + end, outer, &stroke);
-                }
-            }
-        }
+        let (px, py) = (|x| f.px(f.ux(x)), |y| f.py(f.uy(y)));
+        let across = [(px(centre - half), f.x0), (px(centre + half), f.x1)];
+        let along = [
+            (py(b.content + b.error), f.top),
+            (py(b.content - b.error), f.bottom),
+        ];
+        bars.draw(c, (x, y), across.map(Some), along.map(Some));
         drawn.push((x, y));
     }
     if with_marker {
