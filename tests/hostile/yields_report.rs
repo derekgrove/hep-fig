@@ -157,14 +157,15 @@ fn a_run_in_which_nothing_happened() {
 
 #[test]
 fn texts_that_look_like_markup() {
-    let evil = "</script><script>alert(1)</script><!-- \u{2028}\u{7f} #splitline{^{_{ \\frac";
+    let evil =
+        "</script><script>alert(1)</script><!-- \u{2028}\0\u{7f} #splitline{^{_{ \\frac \u{202e}";
     let file = with(&[
         ("/label", json!(evil)),
         ("/experiment", json!(evil)),
         ("/eras/0/label", json!(evil)),
         ("/processes/0", json!({"key": evil, "label": evil})),
         ("/sources/0", json!({"key": evil, "label": evil})),
-        ("/models/0/label", json!(evil)),
+        ("/models/0/label", json!("שלום (100, 90)")),
         (
             "/dimensions/0",
             json!({"key": "region", "label": evil, "short": evil, "unit": evil}),

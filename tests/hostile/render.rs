@@ -287,6 +287,10 @@ fn axes_over_odd_ranges() {
     assert_eq!(axis::format_g(0.5, usize::MAX), "0.5");
     assert!(axis::linear(-f64::MAX, f64::MAX, 510).labels.is_empty());
     assert!(!axis::linear(0.0, 5e-324, 510).ticks.is_empty());
+    for ndiv in [i32::MIN, i32::MAX, -510, 0] {
+        let labels = axis::linear(0.0, 1.0, ndiv).labels;
+        assert_eq!(labels.is_empty(), ndiv == 0, "{ndiv}");
+    }
 }
 
 #[test]

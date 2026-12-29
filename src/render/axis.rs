@@ -100,8 +100,8 @@ pub struct Divisions {
 /// The three counts packed in a divisions number: labelled intervals, secondary per labelled, tertiary per
 /// secondary (510: 10, 5, 0).
 fn unpack(ndiv: i32) -> (i32, i32, i32) {
-    let d = ndiv.abs();
-    (d % 100, d / 100 % 100, d / 10000 % 100)
+    let count = |unit: u32| (ndiv.unsigned_abs() / unit % 100) as i32;
+    (count(1), count(100), count(10_000))
 }
 
 /// How many parts a step splits into for about `n` parts: the most, up to `n`, that leave a round part (1, 2, 2.5 or

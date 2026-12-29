@@ -16,11 +16,12 @@ use hep_fig::zscore::{Axis, Histogram};
 use hep_fig::{limits, significance};
 
 /// Numbers no histogram should hold, those too large to compute with last.
-const NUMBERS: [f64; 11] = [
+const NUMBERS: [f64; 12] = [
     f64::NAN,
     f64::INFINITY,
     f64::NEG_INFINITY,
     1e-300,
+    5e-324,
     -0.0,
     -3.5,
     1e-9,
@@ -31,7 +32,7 @@ const NUMBERS: [f64; 11] = [
 ];
 
 fn is_huge(value: f64) -> bool {
-    NUMBERS[7..].contains(&value)
+    NUMBERS[8..].contains(&value)
 }
 
 /// Texts TLatex cannot read, and one that is long.

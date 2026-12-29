@@ -175,6 +175,7 @@ fn odd_values() -> Vec<Value> {
         json!(i64::MIN),
         json!(""),
         json!("none"),
+        json!("漢"),
         json!(" #{_^\\"),
         json!([]),
         json!({}),
