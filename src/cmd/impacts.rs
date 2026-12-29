@@ -2,12 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use super::{folder_name, CommandLine, Stamp, Target};
 use crate::impacts::{self, Sort};
-use crate::plots::Experiment;
-use crate::render::Canvas;
-use crate::styles::{self, Figure, ImpactsOptions, Preset};
-
-use super::{save, split, Output};
+use crate::styles::{ImpactsOptions, Preset};
 
 pub const HELP: &str = "\
 hep-fig impacts <input> [options]: nuisance impacts and pulls
@@ -54,113 +51,75 @@ examples:
   hep-fig impacts impacts.json --style custom --pulls --group all_impact --format png --out plots
 ";
 
-type ImpactBatch = (PathBuf, Vec<Figure>);
-
-fn collect_batches(args: &[String]) -> Result<(Vec<ImpactBatch>, Output), String> {
-    let (input, output, rest) = split(args, &["--relative", "--blind", "--pulls"])?;
-    let input = input.ok_or("missing <input> (see hep-fig impacts --help)")?;
-    let style_name = output.style.clone().unwrap_or_else(|| "combine".into());
-    let custom = matches!(style_name.to_ascii_lowercase().as_str(), "custom" | "ku");
-    let mut o = ImpactsOptions::default();
-    let mut datacard: Option<PathBuf> = None;
-    for (k, v) in &rest {
-        let v = v.clone().unwrap_or_default();
-        match k.as_str() {
+pub fn run(args: &[String], target: &mut Target) -> Result<(), String> {
+    let mut line = CommandLine::new(args, "hep-fig impacts --help");
+    let mut options = ImpactsOptions::default();
+    let mut stamp = Stamp::default();
+    while let Some(option) = line.next_option()? {
+        match option {
             "--sort" => {
-                o.sort = Sort::parse(&v)
-                    .ok_or(format!("--sort: '{v}' is not impact, constraint or pull"))?
+                let value = line.value()?;
+                options.sort = Sort::parse(&value).ok_or_else(|| {
+                    format!("--sort: '{value}' is not impact, constraint or pull")
+                })?;
             }
             "--per-page" => {
-                o.per_page = v
-                    .parse()
-                    .map_err(|_| "--per-page needs a number".to_string())?
+                let number = line.value()?.parse();
+                options.per_page = number.map_err(|_| "--per-page needs a number")?;
             }
-            "--poi" => o.poi = Some(v),
-            "--cms-label" | "--status" => o.cms_label = v,
-            "--experiment" | "--exp" => {
-                let e = Experiment::parse(&v).ok_or_else(|| {
-                    format!("unknown --experiment '{v}' (use cms, atlas, lhcb, alice, dune, none)")
-                })?;
-                o.experiment = Some(e);
-            }
-            "--translate" => o.translate = read_translate(Path::new(&v))?,
-            "--relative" => o.relative = true,
-            "--blind" => o.blind = true,
-            "--datacard" => datacard = Some(PathBuf::from(v)),
-            "--pulls" => o.pulls = true,
-            "--group" => o.groups.push(v),
-            other => {
-                return Err(format!(
-                    "unknown option {other} (see hep-fig impacts --help)"
-                ))
-            }
+            "--poi" => options.poi = Some(line.value()?),
+            "--cms-label" | "--status" => options.cms_label = line.value()?,
+            "--experiment" | "--exp" => stamp.experiment = Some(line.experiment()?),
+            "--translate" => options.translate = read_translate(&line.path()?)?,
+            "--relative" => options.relative = true,
+            "--blind" => options.blind = true,
+            "--datacard" => options.datacard = Some(line.path()?),
+            "--pulls" => options.pulls = true,
+            "--group" => options.groups.push(line.value()?),
+            _ => return Err(line.unknown()),
         }
     }
-    o.preset = Preset::resolve(output.preset, o.experiment);
-    let mut style = styles::by_name(&style_name)?;
-    style.set_experiment(o.experiment);
-    style.set_preset(o.preset);
+    let input = line.input("<input>")?;
+    let output = line.output;
+    options.experiment = stamp.experiment;
+    options.preset = Preset::resolve(output.preset, stamp.experiment);
+    let style = stamp.style(&output, "combine")?;
+    let style_name = output.style.as_deref().unwrap_or_default();
+    let is_custom = ["custom", "ku"].contains(&style_name.to_ascii_lowercase().as_str());
+
     let files = impacts::resolve(&input)?;
-    let mut batches = Vec::with_capacity(files.len());
-    for file in files {
-        let data = impacts::load(&file)?;
-        let mut opts = o.clone();
-        if custom {
-            // the default datacard: <dir>/<dir name>.txt next to impacts.json
-            opts.datacard = datacard.clone().or_else(|| {
-                let dir = file.parent()?;
-                let card = dir.join(format!("{}.txt", dir.file_name()?.to_str()?));
-                card.is_file().then_some(card)
-            });
-            if opts.datacard.is_none() && !opts.pulls {
+    let mut drawn = Vec::with_capacity(files.len());
+    for file in &files {
+        let data = impacts::load(file)?;
+        let mut options = options.clone();
+        if !is_custom {
+            options.datacard = None;
+        } else if options.datacard.is_none() {
+            options.datacard = datacard_beside(file);
+            if options.datacard.is_none() && !options.pulls {
                 eprintln!(
                     "hep-fig: no datacard for {} (--datacard FILE): every point is a pull",
                     file.display()
                 );
             }
         }
-        let figures = style.impacts(&data, &opts)?;
-        batches.push((file, figures));
+        drawn.push(style.impacts(&data, &options)?);
     }
-    Ok((batches, output))
+    for (file, figures) in files.iter().zip(drawn) {
+        let mut out = output.path();
+        if files.len() > 1 {
+            out.push(folder_name(file));
+        }
+        target.save(figures, &out, &output, "pick one with --group")?;
+    }
+    Ok(())
 }
 
-/// Render `hep-fig impacts` arguments directly into in-memory multi-page [`Canvas`]es without writing files.
-#[allow(dead_code)]
-pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
-    let (batches, _) = collect_batches(args)?;
-    Ok(batches
-        .into_iter()
-        .flat_map(|(_, figs)| figs)
-        .flat_map(|f| f.pages)
-        .collect())
-}
-
-pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
-    let (batches, output) = collect_batches(args)?;
-    let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
-    let multi = batches.len() > 1;
-    let mut written = Vec::new();
-    for (file, figures) in &batches {
-        let target = if multi {
-            let mp = file
-                .parent()
-                .and_then(|d| d.file_name())
-                .map(PathBuf::from)
-                .unwrap_or_default();
-            out.join(mp)
-        } else {
-            out.clone()
-        };
-        written.extend(save(
-            figures,
-            &target,
-            &output,
-            "pick one with --group",
-            quiet,
-        )?);
-    }
-    Ok(written)
+/// `<dir>/<dir name>.txt` next to an impacts file, if it is there.
+fn datacard_beside(file: &Path) -> Option<PathBuf> {
+    let folder = file.parent()?;
+    let card = folder.join(format!("{}.txt", folder.file_name()?.to_str()?));
+    card.is_file().then_some(card)
 }
 
 /// plotImpacts.py `--translate`: a JSON object of display names.

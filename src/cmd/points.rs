@@ -11,7 +11,8 @@ use crate::render::Canvas;
 use crate::styles::ku::{points_with_theme, Series};
 use crate::styles::Preset;
 
-use super::{say_line, split, Output};
+use super::plots::read_spec;
+use super::{CommandLine, Target};
 
 pub const HELP: &str = "\
 hep-fig points <spec.json> [--out FILE]: expected significance per signal across one to four fits
@@ -38,116 +39,83 @@ example:
 ";
 
 /// Parse a points JSON spec and render its [`Canvas`] directly in memory.
-#[allow(dead_code)]
+#[cfg(feature = "python")]
 pub fn draw_json(text: &str) -> Result<(Canvas, Option<PathBuf>), String> {
     draw_json_with_preset(text, None)
 }
 
-/// Parse a points JSON spec with an optional CLI `--preset` override and render its [`Canvas`] in memory.
+/// Parse a points JSON spec with an optional CLI `--preset` override and render its [`Canvas`] in memory. Also returns
+/// the spec's own `path`.
 pub fn draw_json_with_preset(
     text: &str,
-    preset_override: Option<Preset>,
+    preset: Option<Preset>,
 ) -> Result<(Canvas, Option<PathBuf>), String> {
     let spec: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-    let title = spec.str_at("title").unwrap_or("");
-    let strings = |v: Option<&Value>| -> Vec<String> {
-        v.and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let signals = strings(spec.get("signals"));
-    let mut series = Vec::new();
-    for s in spec.array_at("series").ok_or("no \"series\" list")? {
-        let (Some(legend), Some(z)) = (
-            s.get(0).and_then(Value::as_str),
-            s.get(1).and_then(Value::as_object),
-        ) else {
-            return Err("each series is [legend, {signal: Z or null}]".into());
-        };
-        let z = z.iter().map(|(k, v)| (k.clone(), v.as_f64())).collect();
-        series.push(Series {
-            legend: legend.to_string(),
-            z,
-        });
-    }
+    let signals: Vec<String> = spec
+        .array_at("signals")
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(String::from))
+        .collect();
+    let series = spec.array_at("series").ok_or("no \"series\" list")?;
+    let series = series
+        .iter()
+        .map(read_series)
+        .collect::<Result<Vec<_>, _>>()?;
     let labels: HashMap<String, String> = spec
         .get("labels")
         .and_then(Value::as_object)
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    let default_path = spec.str_at("path").map(PathBuf::from);
-    let parsed_exp = spec.str_at("experiment").and_then(Experiment::parse);
-    let explicit_preset = preset_override.or_else(|| spec.str_at("preset").and_then(Preset::parse));
-    let preset = Preset::resolve(explicit_preset, parsed_exp);
-    let exp_label = spec
-        .str_at("exp_label")
-        .or_else(|| spec.str_at("cms_label"))
-        .map(String::from)
-        .unwrap_or_else(|| {
-            let exp = parsed_exp.unwrap_or(Experiment::Cms);
-            let def_status = if exp == Experiment::None {
-                ""
-            } else {
-                "Simulation"
-            };
-            let status = spec.str_at("status").unwrap_or(def_status);
-            exp.format_stamp(status)
-        });
-    let canvas = points_with_theme(
-        title, &series, &signals, &labels, &exp_label, preset, parsed_exp,
-    )?;
-    Ok((canvas, default_path))
-}
-
-fn render_from_args(args: &[String]) -> Result<(Canvas, Option<PathBuf>, Output), String> {
-    let (input, output, rest) = split(args, &[])?;
-    let mut experiment: Option<String> = None;
-    let mut status: Option<String> = None;
-    for (k, v) in rest {
-        match k.as_str() {
-            "--experiment" | "--exp" => experiment = v,
-            "--status" => status = v,
-            other => {
-                return Err(format!(
-                    "unknown option {other} (see hep-fig points --help)"
-                ))
-            }
+        .into_iter()
+        .flatten()
+        .filter_map(|(signal, label)| Some((signal.clone(), label.as_str()?.to_string())))
+        .collect();
+    let experiment = spec.str_at("experiment").and_then(Experiment::parse);
+    let preset = preset.or_else(|| spec.str_at("preset").and_then(Preset::parse));
+    let label = spec.str_at("exp_label").or(spec.str_at("cms_label"));
+    let stamp = match (label, experiment.unwrap_or(Experiment::Cms)) {
+        (Some(label), _) => label.to_string(),
+        (None, Experiment::None) => {
+            Experiment::None.format_stamp(spec.str_at("status").unwrap_or_default())
         }
-    }
-    let input = input.ok_or("missing <spec.json> (see hep-fig points --help)")?;
-    let raw = std::fs::read_to_string(&input).map_err(|e| format!("{}: {e}", input.display()))?;
-    let text =
-        crate::plots::theme::apply_json_overrides(&raw, experiment.as_deref(), status.as_deref())?;
-    let (canvas, default_path) = draw_json_with_preset(&text, output.preset)
+        (None, named) => named.format_stamp(spec.str_at("status").unwrap_or("Simulation")),
+    };
+    let canvas = points_with_theme(
+        spec.str_at("title").unwrap_or_default(),
+        &series,
+        &signals,
+        &labels,
+        &stamp,
+        Preset::resolve(preset, experiment),
+        experiment,
+    )?;
+    Ok((canvas, spec.str_at("path").map(PathBuf::from)))
+}
+
+/// One fit: `[legend, {signal: Z or null}]`.
+fn read_series(fit: &Value) -> Result<Series, String> {
+    let legend = fit.get(0).and_then(Value::as_str);
+    let z = fit.get(1).and_then(Value::as_object);
+    let (Some(legend), Some(z)) = (legend, z) else {
+        return Err("each series is [legend, {signal: Z or null}]".into());
+    };
+    Ok(Series {
+        legend: legend.to_string(),
+        z: z.iter().map(|(k, v)| (k.clone(), v.as_f64())).collect(),
+    })
+}
+
+pub fn run(args: &[String], target: &mut Target) -> Result<(), String> {
+    let mut line = CommandLine::new(args, "hep-fig points --help");
+    let (input, text) = read_spec(&mut line)?;
+    let output = line.output;
+    let (canvas, path) = draw_json_with_preset(&text, output.preset)
         .map_err(|e| format!("{}: {e}", input.display()))?;
-    Ok((canvas, default_path, output))
-}
-
-/// Render `hep-fig points` arguments directly into an in-memory [`Canvas`] without writing files.
-#[allow(dead_code)]
-pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
-    let (canvas, _, _) = render_from_args(args)?;
-    Ok(vec![canvas])
-}
-
-pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
-    let (canvas, default_path, output) = render_from_args(args)?;
-    let out = output
-        .out
-        .clone()
-        .or(default_path)
-        .ok_or("no --out FILE (and no \"path\" in the spec)")?;
-    canvas.save(&out, output.dpi)?;
-    if !quiet {
-        say_line!("{}", out.display());
-    }
-    Ok(vec![out])
+    let out = match target {
+        Target::Files { .. } => output
+            .out
+            .or(path)
+            .ok_or("no --out FILE (and no \"path\" in the spec)")?,
+        Target::Memory(_) => PathBuf::new(),
+    };
+    target.save_as(vec![canvas], &out, output.dpi)
 }

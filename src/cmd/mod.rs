@@ -1,32 +1,35 @@
-//! The subcommands added after `stack`, `significance` and `cutflow2d`: each in its own file, sharing the output
-//! options and the saving of multi-page figures here.
+//! The subcommands, each in its own file (`stack`, `significance` and `cutflow2d` share `workflow`), and what they have
+//! in common: walking the command line, the options every figure takes, and where the figures go.
 
 pub mod impacts;
 pub mod limits;
 pub mod plots;
 pub mod points;
 pub mod tables;
+pub mod workflow;
 pub mod yields_report;
 pub mod zscore;
 
+use std::fmt::Display;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::groups::{Groups, Pattern};
+use crate::cutflow::Mode;
+use crate::groups::wildcard;
 use crate::plots::Experiment;
 use crate::render::canvas::save_pages;
 use crate::render::Canvas;
-use crate::shapes::{self, fit_name};
-use crate::stack;
-use crate::styles::{self, Figure, Preset, StackFigure, StackLabels};
+use crate::styles::{self, Figure, Preset, Style};
 
-/// Print a line; a closed stdout (e.g. `| head`) is not an error.
-macro_rules! say_line {
-    ($($t:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), $($t)*);
-    }};
+/// Print `text`; a closed stdout (e.g. `| head`) is not an error.
+pub fn print(text: impl Display) {
+    let _ = write!(std::io::stdout(), "{text}");
 }
-pub(crate) use say_line;
+
+/// Print a line.
+pub fn say(line: impl Display) {
+    print(format_args!("{line}\n"));
+}
 
 /// The output options every figure takes.
 #[derive(Debug, Clone)]
@@ -38,551 +41,308 @@ pub struct Output {
     pub preset: Option<Preset>,
 }
 
-impl Default for Output {
-    fn default() -> Self {
-        Output {
-            out: None,
-            format: "pdf".into(),
-            dpi: 200.0,
-            style: None,
-            preset: None,
-        }
+impl Output {
+    /// `--out`, by default the directory `plots`.
+    pub fn path(&self) -> PathBuf {
+        self.out.clone().unwrap_or_else(|| "plots".into())
     }
 }
 
-/// A subcommand's own options: (name, value), no value for flags.
-pub type Options = Vec<(String, Option<String>)>;
+/// A command line, read option by option. The input and the output options are taken in passing.
+pub struct CommandLine<'a> {
+    args: std::slice::Iter<'a, String>,
+    /// The option read last.
+    option: &'a str,
+    /// The command that explains the options, for error messages.
+    help: &'a str,
+    input: Option<PathBuf>,
+    pub output: Output,
+}
 
-/// Split the arguments into the input, the output options, and the rest for the subcommand.
-/// `flags` are the subcommand's options that take no value.
-pub fn split(
-    args: &[String],
-    flags: &[&str],
-) -> Result<(Option<PathBuf>, Output, Options), String> {
-    let mut input = None;
-    let mut o = Output::default();
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        let mut value = |name: &str| {
-            it.next()
-                .cloned()
-                .ok_or(format!("{name} needs a value (see --help)"))
+impl<'a> CommandLine<'a> {
+    pub fn new(args: &'a [String], help: &'a str) -> Self {
+        CommandLine {
+            args: args.iter(),
+            option: "",
+            help,
+            input: None,
+            output: Output {
+                out: None,
+                format: "pdf".into(),
+                dpi: 200.0,
+                style: None,
+                preset: None,
+            },
+        }
+    }
+
+    /// The next option that is the subcommand's own.
+    pub fn next_option(&mut self) -> Result<Option<&'a str>, String> {
+        while let Some(arg) = self.args.next() {
+            self.option = arg;
+            match arg.as_str() {
+                "--out" | "-o" => self.output.out = Some(self.path()?),
+                "--format" => {
+                    let value = self.value()?;
+                    let format = value.trim_start_matches('.').to_ascii_lowercase();
+                    if !FORMATS.contains(&format.as_str()) {
+                        return Err(format!("--format: '{format}' is not pdf, png or svg"));
+                    }
+                    self.output.format = format;
+                }
+                "--dpi" => {
+                    let dpi = self.value()?.parse();
+                    self.output.dpi = dpi.map_err(|_| "--dpi needs a number")?;
+                }
+                "--style" => self.output.style = Some(self.value()?),
+                "--preset" => {
+                    let name = self.value()?;
+                    let preset = Preset::parse(&name);
+                    self.output.preset =
+                        Some(preset.ok_or_else(|| {
+                            format!("unknown --preset '{name}' (use ku or generic)")
+                        })?);
+                }
+                option if option.starts_with('-') && option.len() > 1 => return Ok(Some(option)),
+                _ if self.input.is_some() => {
+                    return Err(format!("one input please; got a second one: {arg}"));
+                }
+                input => self.input = Some(input.into()),
+            }
+        }
+        Ok(None)
+    }
+
+    /// The value of the option read last.
+    pub fn value(&mut self) -> Result<String, String> {
+        let value = self.args.next().cloned();
+        value.ok_or_else(|| format!("{} needs a value (see {})", self.option, self.help))
+    }
+
+    pub fn path(&mut self) -> Result<PathBuf, String> {
+        self.value().map(PathBuf::from)
+    }
+
+    /// The luminosity of `--lumi`.
+    pub fn lumi(&mut self) -> Result<f64, String> {
+        let value = self.value()?;
+        let number = value.parse();
+        number.map_err(|_| format!("--lumi needs a number (fb^-1), got '{value}'"))
+    }
+
+    /// The tables of `--mode`.
+    pub fn modes(&mut self) -> Result<Vec<Mode>, String> {
+        let known = "yield, raw, effective, Zbi, SoverSqrtB, SoB";
+        let list = self.value()?;
+        list.split(',')
+            .map(|name| {
+                Mode::parse(name.trim())
+                    .ok_or_else(|| format!("--mode: unknown table '{name}' (use {known})"))
+            })
+            .collect()
+    }
+
+    pub fn experiment(&mut self) -> Result<Experiment, String> {
+        let name = self.value()?;
+        Experiment::parse(&name).ok_or_else(|| {
+            format!("unknown --experiment '{name}' (use cms, atlas, lhcb, alice, dune, none)")
+        })
+    }
+
+    /// The complaint about the option read last.
+    pub fn unknown(&self) -> String {
+        format!("unknown option {} (see {})", self.option, self.help)
+    }
+
+    /// The input; `what` it should be is said in the complaint if there is none.
+    pub fn input(&self, what: &str) -> Result<PathBuf, String> {
+        let input = self.input.clone();
+        input.ok_or_else(|| format!("missing {what} (see {})", self.help))
+    }
+}
+
+/// The options about the experiment's stamp on a figure.
+#[derive(Debug, Default)]
+pub struct Stamp {
+    pub experiment: Option<Experiment>,
+    pub status: Option<String>,
+    pub label: Option<String>,
+}
+
+impl Stamp {
+    /// Take the option read last, if it is one about the stamp.
+    pub fn take(&mut self, option: &str, line: &mut CommandLine) -> Result<bool, String> {
+        match option {
+            "--experiment" | "--exp" => self.experiment = Some(line.experiment()?),
+            "--status" => self.status = Some(line.value()?),
+            "--exp-label" | "--cms-label" => self.label = Some(line.value()?),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The stamp's text, if any of the options was given. An experiment of `none` has no default status.
+    pub fn text(&self, default_status: &str) -> Option<String> {
+        let default_status = match self.experiment {
+            Some(Experiment::None) => "",
+            _ => default_status,
         };
-        match arg.as_str() {
-            "--out" | "-o" => o.out = Some(value("--out")?.into()),
-            "--format" => {
-                o.format = value("--format")?
-                    .trim_start_matches('.')
-                    .to_ascii_lowercase();
-                if !["pdf", "png", "svg"].contains(&o.format.as_str()) {
-                    return Err(format!("--format: '{}' is not pdf, png or svg", o.format));
-                }
-            }
-            "--dpi" => {
-                o.dpi = value("--dpi")?
-                    .parse()
-                    .map_err(|_| "--dpi needs a number".to_string())?
-            }
-            "--style" => o.style = Some(value("--style")?),
-            "--preset" => {
-                let v = value("--preset")?;
-                o.preset = Some(
-                    Preset::parse(&v)
-                        .ok_or_else(|| format!("unknown --preset '{v}' (use ku or generic)"))?,
-                );
-            }
-            s if flags.contains(&s) => rest.push((s.to_string(), None)),
-            s if s.starts_with("--") => {
-                let v = value(s)?;
-                rest.push((s.to_string(), Some(v)));
-            }
-            s if s.starts_with('-') && s.len() > 1 => {
-                return Err(format!("unknown option {s} (see --help)"))
-            }
-            s => {
-                if input.is_some() {
-                    return Err(format!("one input please; got a second one: {s}"));
-                }
-                input = Some(PathBuf::from(s));
-            }
-        }
+        self.text_with_status(default_status)
     }
-    Ok((input, o, rest))
+
+    /// The same, with this default status also for `none`.
+    pub fn text_with_status(&self, default_status: &str) -> Option<String> {
+        if self.label.is_some() {
+            return self.label.clone();
+        }
+        if self.experiment.is_none() && self.status.is_none() {
+            return None;
+        }
+        let experiment = self.experiment.unwrap_or(Experiment::Cms);
+        Some(experiment.format_stamp(self.status.as_deref().unwrap_or(default_status)))
+    }
+
+    /// The style of `output` (by default `default_name`), set to this experiment and the preset that goes with it.
+    pub fn style(&self, output: &Output, default_name: &str) -> Result<Box<dyn Style>, String> {
+        let mut style = styles::by_name(output.style.as_deref().unwrap_or(default_name))?;
+        style.set_experiment(self.experiment);
+        style.set_preset(Preset::resolve(output.preset, self.experiment));
+        Ok(style)
+    }
 }
+
+/// Whether `name` is asked for: it matches one of the wildcard patterns, or there are none.
+pub fn is_wanted(patterns: &[String], name: &str) -> bool {
+    patterns.is_empty() || patterns.iter().any(|pattern| wildcard(pattern, name))
+}
+
+const FORMATS: [&str; 3] = ["pdf", "png", "svg"];
 
 /// Whether `out` names one file (by its extension).
-pub fn is_file(out: &Path) -> bool {
-    out.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| ["pdf", "png", "svg"].contains(&e.to_ascii_lowercase().as_str()))
+fn is_file(out: &Path) -> bool {
+    let extension = out.extension().and_then(|e| e.to_str());
+    extension.is_some_and(|e| FORMATS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Save figures under `out` (a directory: `<out>/<name>.<format>`), or as the one file `out` names when there is
-/// exactly one figure. Multi-page figures become one PDF, or one PNG/SVG per page. Returns the files written;
-/// prints each path to stdout unless `quiet` is true.
-pub fn save(
-    figures: &[Figure],
-    out: &Path,
-    o: &Output,
-    what: &str,
-    quiet: bool,
-) -> Result<Vec<PathBuf>, String> {
-    let single = is_file(out);
-    if single && figures.len() > 1 {
-        return Err(format!(
-            "--out {} is one file but this makes {} figures; give a directory, or {what}",
-            out.display(),
-            figures.len()
-        ));
-    }
-    let mut written = Vec::new();
-    for f in figures {
-        let path = if single {
-            out.to_path_buf()
-        } else {
-            out.join(format!("{}.{}", f.name.display(), o.format))
-        };
-        let files = save_pages(&f.pages, &path, o.dpi)?;
-        if !quiet {
-            for p in &files {
-                say_line!("{}", p.display());
-            }
-        }
-        written.extend(files);
-    }
-    Ok(written)
+/// `<parent directory>` of an input file: the subdirectory for its figures when there are several inputs.
+pub fn folder_name(file: &Path) -> PathBuf {
+    let folder = file.parent().and_then(Path::file_name);
+    folder.map(PathBuf::from).unwrap_or_default()
 }
 
-/// Resolve an experiment/status stamp for workflow subcommands.
-pub(crate) fn resolve_exp_label(
-    exp_label: Option<&str>,
-    experiment: Option<Experiment>,
-    status: Option<&str>,
-    default_status: &str,
-) -> Option<String> {
-    if let Some(explicit) = exp_label {
-        return Some(explicit.to_string());
-    }
-    if experiment.is_some() || status.is_some() {
-        let e = experiment.unwrap_or(Experiment::Cms);
-        let def = if e == Experiment::None {
-            ""
-        } else {
-            default_status
-        };
-        Some(e.format_stamp(status.unwrap_or(def)))
-    } else {
-        None
-    }
+/// Where the figures of a command go.
+pub enum Target {
+    /// To files, whose paths are printed unless `quiet`.
+    Files { quiet: bool, written: Vec<PathBuf> },
+    /// To memory: what Python asks for.
+    #[cfg_attr(not(any(test, feature = "python")), allow(dead_code))]
+    Memory(Vec<Canvas>),
 }
 
-/// Parsed options for `stack`, `significance`, and `cutflow2d` in-memory workflow collection.
-#[allow(dead_code)]
-struct WorkflowArgs {
-    input: PathBuf,
-    groups: Option<PathBuf>,
-    labels: Option<PathBuf>,
-    fits: Vec<&'static str>,
-    only: Vec<String>,
-    signals: Vec<String>,
-    sum_rows: Vec<crate::cutflow::SumRow>,
-    style: String,
-    preset: Option<Preset>,
-    processes: Option<PathBuf>,
-    list: bool,
-    lumi: Option<i64>,
-    modes: Vec<crate::cutflow::Mode>,
-    sets: Vec<String>,
-    experiment: Option<Experiment>,
-    status: Option<String>,
-    exp_label: Option<String>,
-}
+impl Target {
+    pub fn files(quiet: bool) -> Self {
+        let written = Vec::new();
+        Target::Files { quiet, written }
+    }
 
-#[allow(dead_code)]
-fn parse_workflow_args(args: &[String]) -> Result<WorkflowArgs, String> {
-    let (input, output, rest) = split(args, &["--list"])?;
-    let input = input.ok_or("missing <input> (see hep-fig <figure> --help)")?;
-    let mut a = WorkflowArgs {
-        input,
-        groups: None,
-        labels: None,
-        fits: vec!["prefit", "fit_b"],
-        only: Vec::new(),
-        signals: Vec::new(),
-        sum_rows: Vec::new(),
-        style: output.style.unwrap_or_else(|| "ku".into()),
-        preset: output.preset,
-        processes: None,
-        list: false,
-        lumi: None,
-        modes: crate::cutflow::Mode::ALL.to_vec(),
-        sets: Vec::new(),
-        experiment: None,
-        status: None,
-        exp_label: None,
-    };
-    for (k, v) in rest {
-        let val = v.unwrap_or_default();
-        match k.as_str() {
-            "--groups" => a.groups = Some(PathBuf::from(val)),
-            "--labels" => a.labels = Some(PathBuf::from(val)),
-            "--fit" | "--fits" => {
-                a.fits = val
-                    .split(',')
-                    .map(|f| {
-                        fit_name(f).ok_or(format!(
-                            "--fit: unknown fit '{f}' (use prefit, fit_b or fit_s)"
-                        ))
-                    })
-                    .collect::<Result<_, _>>()?;
-            }
-            "--group" => a.only.push(val),
-            "--signal" => a.signals.push(val),
-            "--sum-row" => a.sum_rows.push(crate::cutflow::SumRow::parse(&val)?),
-            "--processes" => a.processes = Some(PathBuf::from(val)),
-            "--list" => a.list = true,
-            "--lumi" => {
-                let n: f64 = val
-                    .parse()
-                    .map_err(|_| format!("--lumi needs a number (fb^-1), got '{val}'"))?;
-                a.lumi = Some(n.trunc() as i64);
-            }
-            "--mode" | "--modes" => {
-                a.modes = val
-                    .split(',')
-                    .map(|m| {
-                        crate::cutflow::Mode::parse(m.trim()).ok_or(format!(
-                            "--mode: unknown table '{m}' (use yield, raw, effective, Zbi, SoverSqrtB, SoB)"
-                        ))
-                    })
-                    .collect::<Result<_, _>>()?;
-            }
-            "--set" => a.sets.push(val),
-            "--experiment" | "--exp" => {
-                a.experiment = Some(Experiment::parse(&val).ok_or_else(|| {
-                    format!(
-                        "unknown --experiment '{val}' (use cms, atlas, lhcb, alice, dune, none)"
-                    )
-                })?);
-            }
-            "--status" => a.status = Some(val),
-            "--exp-label" | "--cms-label" => a.exp_label = Some(val),
-            other => return Err(format!("unknown option {other} (see hep-fig --help)")),
-        }
-    }
-    Ok(a)
-}
-
-/// Resolve a `stack` input path to `(shapes_file, optional_groups_file)`.
-#[allow(dead_code)]
-fn resolve_stack_input(input: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
-    if !input.exists() {
-        return Err(format!("{}: no such file or directory", input.display()));
-    }
-    if input.is_file() {
-        return Ok((input.to_path_buf(), None));
-    }
-    let json = input.join("diagnostics.json");
-    if json.is_file() {
-        let toml = input.join("groups.toml");
-        return Ok((json, toml.is_file().then_some(toml)));
-    }
-    let mut roots = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(input.join("datacards")) {
-        for e in entries.flatten() {
-            let f = e.path().join("fitDiagnostics.Test.root");
-            if f.is_file() {
-                roots.push(f);
+    /// `--list` prints, so it makes no sense for figures in memory.
+    pub fn check_list(&self) -> Result<(), String> {
+        match self {
+            Target::Files { .. } => Ok(()),
+            Target::Memory(_) => {
+                Err("--list is a CLI inspection flag and does not render figures".into())
             }
         }
     }
-    roots.sort();
-    let pattern = std::fs::read_dir(input.join("configs"))
-        .ok()
-        .and_then(|entries| {
-            let mut v: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                        n.contains("FDpattern") && (n.ends_with(".yaml") || n.ends_with(".yml"))
-                    })
-                })
-                .collect();
-            v.sort();
-            v.into_iter().next()
-        });
-    match roots.len() {
-        0 => Err(format!(
-            "{}: found neither diagnostics.json nor datacards/*/fitDiagnostics.Test.root here",
-            input.display()
-        )),
-        1 => Ok((roots.remove(0), pattern)),
-        _ => Err(format!(
-            "{}: several fitDiagnostics files; pass one of them:\n  {}",
-            input.display(),
-            roots
-                .iter()
-                .map(|r| r.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n  ")
-        )),
-    }
-}
 
-/// Render `hep-fig stack` arguments directly into in-memory [`Canvas`] pages without writing files.
-#[allow(dead_code)]
-pub fn collect_stack_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
-    let a = parse_workflow_args(args)?;
-    if a.list {
-        return Err("--list is a CLI inspection flag and does not render figures".into());
-    }
-    let (source, found_groups) = resolve_stack_input(&a.input)?;
-    let labels = match &a.labels {
-        Some(path) => StackLabels::load(path)?,
-        None => Vec::new(),
-    };
-    let (groups, groups_path) = match (a.groups.clone().or(found_groups), &a.labels) {
-        (Some(path), _) => (Groups::load(&path)?, path),
-        (None, Some(path)) => {
-            let figure = |(name, l): &(String, StackLabels)| Pattern {
-                name: name.clone(),
-                include: l.channels.clone(),
-                exclude: Vec::new(),
-            };
-            (Groups { groups: labels.iter().map(figure).collect(), merges: Vec::new() }, path.clone())
-        }
-        (None, None) => {
+    /// Refuse an `--out` that names one file when there are more figures, described by `figures`. `hint` is the way out
+    /// besides giving a directory.
+    pub fn check_count(
+        &self,
+        count: usize,
+        figures: impl Display,
+        out: &Path,
+        hint: &str,
+    ) -> Result<(), String> {
+        if count > 1 && is_file(out) && matches!(self, Target::Files { .. }) {
             return Err(format!(
-                "no channel groups: pass --groups FILE (an FDpattern .yaml or a .toml with [[group]] and [[merge]] tables)\n  e.g. hep-fig stack {} --groups configs/FDpattern.yaml",
-                a.input.display()
-            ))
+                "--out {} is one file but this makes {figures}; give a directory, or {hint}",
+                out.display()
+            ));
         }
-    };
-    let mut style = styles::by_name(&a.style)?;
-    style.set_experiment(a.experiment);
-    style.set_preset(Preset::resolve(a.preset, a.experiment));
-    style.set_exp_label(resolve_exp_label(
-        a.exp_label.as_deref(),
-        a.experiment,
-        a.status.as_deref(),
-        "Preliminary",
-    ));
-    if let Some(p) = &a.processes {
-        style.add_processes(p)?;
+        Ok(())
     }
-    let shapes = shapes::load(&source, &a.fits)?;
-    let selected: Vec<_> = groups
-        .assign(&shapes.channels)
-        .into_iter()
-        .filter(|(g, _)| {
-            a.only.is_empty() || a.only.iter().any(|o| crate::groups::wildcard(o, &g.name))
-        })
-        .collect();
-    if selected.is_empty() {
-        return Err(if a.only.is_empty() {
-            format!(
-                "no group of {} matches any channel of {}",
-                groups_path.display(),
-                source.display()
-            )
-        } else {
-            format!(
-                "--group {} matches no group with channels; `hep-fig stack {} --list` shows them",
-                a.only.join(", "),
-                a.input.display()
-            )
-        });
+
+    /// Save figures under `out` (a directory: `<out>/<name>.<format>`), or as the one file `out` names when there is
+    /// exactly one.
+    pub fn save(
+        &mut self,
+        figures: Vec<Figure>,
+        out: &Path,
+        output: &Output,
+        hint: &str,
+    ) -> Result<(), String> {
+        let count = figures.len();
+        self.check_count(count, format_args!("{count} figures"), out, hint)?;
+        for figure in figures {
+            let path = if is_file(out) {
+                out.to_path_buf()
+            } else {
+                out.join(format!("{}.{}", figure.name.display(), output.format))
+            };
+            self.save_as(figure.pages, &path, output.dpi)?;
+        }
+        Ok(())
     }
-    let mut pages = Vec::new();
-    for &fit in &a.fits {
-        let f = shapes
-            .fit(fit)
-            .ok_or(format!("{}: no {fit}", source.display()))?;
-        for (g, channels) in &selected {
-            let given = labels
-                .iter()
-                .find(|(name, _)| *name == g.name)
-                .map(|(_, l)| l);
-            let mut channels = channels.clone();
-            match given {
-                Some(l) => {
-                    let (mut listed, mut found) = (l.channels.clone(), channels.clone());
-                    listed.sort();
-                    found.sort();
-                    if listed != found {
-                        return Err(format!(
-                            "figure {}: the labels file lists {} channels, and the input has {} of this group; the two must be the same channels",
-                            g.name,
-                            listed.len(),
-                            found.len()
-                        ));
-                    }
-                    channels = l.channels.clone();
+
+    /// Save the pages of one figure as `path`: one PDF, or one PNG or SVG per page.
+    pub fn save_as(&mut self, pages: Vec<Canvas>, path: &Path, dpi: f64) -> Result<(), String> {
+        match self {
+            Target::Memory(all) => all.extend(pages),
+            Target::Files { quiet, written } => {
+                let files = save_pages(&pages, path, dpi)?;
+                if !*quiet {
+                    files.iter().for_each(|file| say(file.display()));
                 }
-                None => style.order_channels(&mut channels),
+                written.extend(files);
             }
-            let st = stack::build_with_signals(f, &channels, &groups.merges, &a.signals);
-            let figure = StackFigure {
-                group: g,
-                all_groups: &groups.groups,
-                labels: given,
-                fit,
-                stack: st,
-            };
-            pages.push(style.stack(&figure)?);
         }
+        Ok(())
     }
-    Ok(pages)
 }
 
-/// Render `hep-fig significance` arguments directly into in-memory [`Canvas`] pages without writing files.
-#[allow(dead_code)]
-pub fn collect_significance_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
-    let a = parse_workflow_args(args)?;
-    if a.list {
-        return Err("--list is a CLI inspection flag and does not render figures".into());
-    }
-    let path = crate::significance::resolve(&a.input)?;
-    let sets = crate::significance::load(&path)?;
-    let selected: Vec<_> = sets
-        .iter()
-        .filter(|s| a.sets.is_empty() || a.sets.iter().any(|w| crate::groups::wildcard(w, &s.name)))
-        .filter(|s| !s.points.is_empty())
-        .collect();
-    if selected.is_empty() {
-        let names: Vec<&str> = sets
-            .iter()
-            .filter(|s| !s.points.is_empty())
-            .map(|s| s.name.as_str())
-            .collect();
-        return Err(format!(
-            "--set {} matches none of: {}",
-            a.sets.join(", "),
-            names.join(", ")
-        ));
-    }
-    let mut style = styles::by_name(&a.style)?;
-    style.set_experiment(a.experiment);
-    style.set_preset(Preset::resolve(a.preset, a.experiment));
-    style.set_exp_label(resolve_exp_label(
-        a.exp_label.as_deref(),
-        a.experiment,
-        a.status.as_deref(),
-        "Simulation Preliminary",
-    ));
-    if let Some(p) = &a.processes {
-        style.add_processes(p)?;
-    }
-    let mut pages = Vec::with_capacity(selected.len());
-    for s in selected {
-        pages.push(style.significance(s)?);
-    }
-    Ok(pages)
+/// A subcommand: takes its arguments and sends its figures to the target.
+type Command = fn(&[String], &mut Target) -> Result<(), String>;
+
+/// The commands that draw the results of fits, by name.
+pub fn workflow_command(name: &str) -> Option<Command> {
+    Some(match name {
+        "stack" => workflow::stack,
+        "significance" => workflow::significance,
+        "cutflow2d" => workflow::cutflow2d,
+        "impacts" => impacts::run,
+        "limits" => limits::run,
+        "zscore" => zscore::run,
+        "tables" => tables::run,
+        "points" => points::run,
+        "yields-report" => yields_report::run,
+        _ => return None,
+    })
 }
 
-/// Render `hep-fig cutflow2d` arguments directly into in-memory [`Canvas`] pages without writing files.
-#[allow(dead_code)]
-pub fn collect_cutflow2d_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
-    let a = parse_workflow_args(args)?;
-    if a.list {
-        return Err("--list is a CLI inspection flag and does not render figures".into());
-    }
-    let found = crate::cutflow::resolve(&a.input)?;
-    let groups_path = a.groups.clone().or(found.groups.clone()).ok_or_else(|| {
-        format!(
-            "no channel groups: pass --groups FILE (an FDpattern .yaml or a .toml with [[group]] and [[merge]] tables)\n  e.g. hep-fig cutflow2d {} --groups configs/FDpattern.yaml",
-            a.input.display()
-        )
-    })?;
-    let groups = Groups::load(&groups_path)?;
-    let yields = crate::cutflow::load(&found.yields)?;
-    let selected: Vec<_> = crate::cutflow::group(&yields, &groups)
-        .into_iter()
-        .filter(|g| a.only.is_empty() || a.only.iter().any(|o| crate::groups::wildcard(o, &g.name)))
-        .collect();
-    if selected.is_empty() {
-        return Err(if a.only.is_empty() {
-            format!(
-                "no group of {} matches any bin of {}",
-                groups_path.display(),
-                found.yields.display()
-            )
-        } else {
-            format!(
-                "--group {} matches no group with bins; `hep-fig cutflow2d {} --list` shows them",
-                a.only.join(", "),
-                a.input.display()
-            )
-        });
-    }
-    let lumi = a.lumi.or(found.lumi).ok_or_else(|| {
-        format!(
-            "the luminosity is not known: pass --lumi N (fb^-1; it is only written in the colour-axis title)\n  e.g. hep-fig cutflow2d {} --lumi <fb^-1>",
-            a.input.display()
-        )
-    })?;
-    let mut style = styles::by_name(&a.style)?;
-    style.set_experiment(a.experiment);
-    style.set_preset(Preset::resolve(a.preset, a.experiment));
-    style.set_exp_label(resolve_exp_label(
-        a.exp_label.as_deref(),
-        a.experiment,
-        a.status.as_deref(),
-        "Preliminary",
-    ));
-    if let Some(p) = &a.processes {
-        style.add_processes(p)?;
-    }
-    let tables: Vec<_> = selected
-        .iter()
-        .flat_map(|g| {
-            a.modes.iter().filter_map(|&m| {
-                g.table_with_options(
-                    m,
-                    yields.has_data,
-                    crate::cutflow::Summation::Plain,
-                    &a.signals,
-                    &a.sum_rows,
-                )
-            })
-        })
-        .collect();
-    if tables.is_empty() {
-        return Err("no tables to make (Zbi is not made when the input has data)".into());
-    }
-    let mut pages = Vec::with_capacity(tables.len());
-    for t in &tables {
-        pages.push(style.cutflow2d(t, lumi)?);
-    }
-    Ok(pages)
-}
-
-/// Render any Combine/ROOT workflow command (`stack`, `limits`, `impacts`, `tables`, `cutflow2d`,
-/// `significance`, `zscore`, `points`, or `yields-report`) directly into in-memory [`Canvas`] pages without writing files.
-#[allow(dead_code)]
+/// The pages of one of these commands, without writing files.
+#[cfg(any(test, feature = "python"))]
 pub fn render_workflow(kind: &str, args: &[String]) -> Result<Vec<Canvas>, String> {
-    let pages = match kind.trim().to_ascii_lowercase().as_str() {
-        "stack" => collect_stack_canvases(args)?,
-        "limits" => limits::collect_canvases(args)?,
-        "impacts" => impacts::collect_canvases(args)?,
-        "tables" => tables::collect_canvases(args)?,
-        "cutflow2d" => collect_cutflow2d_canvases(args)?,
-        "significance" => collect_significance_canvases(args)?,
-        "zscore" => zscore::collect_canvases(args)?,
-        "points" => points::collect_canvases(args)?,
-        "yields-report" => yields_report::collect_canvases(args)?,
-        other => {
-            return Err(format!(
-                "unknown workflow '{other}' (expected one of: stack, limits, impacts, tables, cutflow2d, significance, zscore, points, yields-report)"
-            ))
-        }
-    };
-    if pages.is_empty() {
-        return Err(format!("workflow '{kind}' produced no pages"));
+    let name = kind.trim().to_ascii_lowercase();
+    let command = workflow_command(&name).ok_or_else(|| {
+        format!("unknown workflow '{name}' (expected one of: stack, limits, impacts, tables, cutflow2d, significance, zscore, points, yields-report)")
+    })?;
+    let mut target = Target::Memory(Vec::new());
+    command(args, &mut target)?;
+    match target {
+        Target::Memory(pages) if !pages.is_empty() => Ok(pages),
+        _ => Err(format!("workflow '{kind}' produced no pages")),
     }
-    Ok(pages)
 }
 
 #[cfg(test)]

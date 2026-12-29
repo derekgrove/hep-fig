@@ -1,12 +1,9 @@
 //! `hep-fig limits`: 2D mass-plane exclusion limits (`can_MC` and `can_dM`).
 
-use std::path::PathBuf;
-
-use crate::plots::Experiment;
-use crate::render::Canvas;
-use crate::styles::{self, Figure, LimitsOptions, Preset};
-
-use super::{resolve_exp_label, save, split, Output};
+use super::{CommandLine, Stamp, Target};
+use crate::limits;
+use crate::plots::RasterMode;
+use crate::styles::{LimitsOptions, Preset};
 
 pub const HELP: &str = "\
 hep-fig limits <input> [options]: 95% CL upper limits over a 2D mass plane
@@ -45,77 +42,44 @@ examples:
   hep-fig limits limits.json --xsec xsec.csv --lumi-label \"138 fb^{-1} (13 TeV)\" --format png --out plots
 ";
 
-fn collect_figures(args: &[String]) -> Result<(Vec<Figure>, Output), String> {
-    let (input, output, rest) = split(args, &[])?;
-    let mut opts = LimitsOptions::default();
-    let mut experiment: Option<Experiment> = None;
-    let mut status: Option<String> = None;
-    for (k, v) in rest {
-        let v = v.unwrap_or_default();
-        match k.as_str() {
-            "--xsec" => opts.xsec = Some(PathBuf::from(v)),
-            "--x-title" => opts.x_title = Some(v),
-            "--y-title" => opts.y_title = Some(v),
-            "--dm-title" => opts.dm_title = Some(v),
-            "--z-title" => opts.z_title = Some(v),
-            "--cms-label" | "--exp-label" => opts.cms_label = Some(v),
-            "--experiment" | "--exp" => {
-                experiment = Some(Experiment::parse(&v).ok_or_else(|| {
-                    format!("unknown --experiment '{v}' (use cms, atlas, lhcb, alice, dune, none)")
-                })?);
-            }
-            "--status" => status = Some(v),
-            "--lumi-label" => opts.lumi_label = Some(v),
-            "--palette" => opts.palette = Some(v),
+pub fn run(args: &[String], target: &mut Target) -> Result<(), String> {
+    let mut line = CommandLine::new(args, "hep-fig limits --help");
+    let mut options = LimitsOptions::default();
+    let mut stamp = Stamp::default();
+    while let Some(option) = line.next_option()? {
+        match option {
+            "--xsec" => options.xsec = Some(line.path()?),
+            "--x-title" => options.x_title = Some(line.value()?),
+            "--y-title" => options.y_title = Some(line.value()?),
+            "--dm-title" => options.dm_title = Some(line.value()?),
+            "--z-title" => options.z_title = Some(line.value()?),
+            "--lumi-label" => options.lumi_label = Some(line.value()?),
+            "--palette" => options.palette = Some(line.value()?),
             "--n-levels" => {
-                let n = v
-                    .parse::<usize>()
-                    .map_err(|_| format!("--n-levels expects an integer, got '{v}'"))?;
-                opts.n_levels = Some(n.clamp(2, 255));
+                let value = line.value()?;
+                let levels: usize = value
+                    .parse()
+                    .map_err(|_| format!("--n-levels expects an integer, got '{value}'"))?;
+                options.n_levels = Some(levels.clamp(2, 255));
             }
             "--rasterize" => {
-                opts.rasterize = crate::plots::RasterMode::parse_str(&v).ok_or_else(|| {
-                    format!("unknown --rasterize '{v}' (use auto, true, or false)")
+                let value = line.value()?;
+                options.rasterize = RasterMode::parse_str(&value).ok_or_else(|| {
+                    format!("unknown --rasterize '{value}' (use auto, true, or false)")
                 })?;
             }
-            other => {
-                return Err(format!(
-                    "unknown option {other} (see hep-fig limits --help)"
-                ))
-            }
+            _ if stamp.take(option, &mut line)? => {}
+            _ => return Err(line.unknown()),
         }
     }
-    let preset = Preset::resolve(output.preset, experiment);
-    opts.experiment = experiment;
-    opts.preset = preset;
-    if opts.cms_label.is_none() {
-        opts.cms_label = resolve_exp_label(None, experiment, status.as_deref(), "Preliminary");
-    }
-    let input = input.ok_or("missing <input> (see hep-fig limits --help)")?;
-    let mut style = styles::by_name(output.style.as_deref().unwrap_or("ku"))?;
-    style.set_experiment(experiment);
-    style.set_preset(preset);
-    let path = crate::limits::resolve(&input)?;
-    let limits = crate::limits::load(&path)?;
-    let figures = style.limits_with(&limits, &opts)?;
-    Ok((figures, output))
-}
-
-/// Render `hep-fig limits` arguments directly into in-memory [`Canvas`] pages without writing files.
-#[allow(dead_code)]
-pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
-    let (figures, _) = collect_figures(args)?;
-    Ok(figures.into_iter().flat_map(|f| f.pages).collect())
-}
-
-pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
-    let (figures, output) = collect_figures(args)?;
-    let out = output.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
-    save(
-        &figures,
-        &out,
-        &output,
-        "use a directory (limits produces two canvases)",
-        quiet,
-    )
+    let input = line.input("<input>")?;
+    let output = line.output;
+    options.experiment = stamp.experiment;
+    options.preset = Preset::resolve(output.preset, stamp.experiment);
+    options.cms_label = stamp.text("Preliminary");
+    let style = stamp.style(&output, "ku")?;
+    let limits = limits::load(&limits::resolve(&input)?)?;
+    let figures = style.limits_with(&limits, &options)?;
+    let hint = "use a directory (limits produces two canvases)";
+    target.save(figures, &output.path(), &output, hint)
 }

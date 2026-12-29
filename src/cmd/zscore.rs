@@ -1,12 +1,7 @@
 //! `hep-fig zscore`: post-fit z-score (pull) distribution figures from ROOT `TH1` histograms.
 
-use std::path::PathBuf;
-
-use crate::plots::Experiment;
-use crate::render::Canvas;
-use crate::styles::{self, Figure, Preset};
-
-use super::{resolve_exp_label, save, say_line, split, Output};
+use super::{folder_name, is_wanted, say, CommandLine, Stamp, Target};
+use crate::zscore::{self, Histogram};
 
 pub const HELP: &str = "\
 hep-fig zscore <input> [options]: post-fit z-score (pull) distributions, one figure per TH1 histogram
@@ -38,159 +33,66 @@ examples:
   hep-fig zscore Analysis.root --hist 'histz*' --format png --out zscores
 ";
 
-struct Parsed {
-    input: PathBuf,
-    output: Output,
-    only: Vec<String>,
-    list: bool,
-    style: Box<dyn styles::Style>,
-}
-
-fn parse_args(args: &[String]) -> Result<Parsed, String> {
-    let (input, output, rest) = split(args, &["--list"])?;
-    let input = input.ok_or("missing <input> (see hep-fig zscore --help)")?;
-    let mut only: Vec<String> = Vec::new();
-    let mut list = false;
-    let mut exp_label: Option<String> = None;
-    let mut experiment: Option<Experiment> = None;
-    let mut status: Option<String> = None;
-    for (k, v) in &rest {
-        let val = v.clone().unwrap_or_default();
-        match k.as_str() {
-            "--hist" => only.push(val),
+pub fn run(args: &[String], target: &mut Target) -> Result<(), String> {
+    let mut line = CommandLine::new(args, "hep-fig zscore --help");
+    let mut stamp = Stamp::default();
+    let (mut only, mut list) = (Vec::new(), false);
+    while let Some(option) = line.next_option()? {
+        match option {
+            "--hist" => only.push(line.value()?),
             "--list" => list = true,
-            "--exp-label" | "--cms-label" => exp_label = Some(val),
-            "--experiment" | "--exp" => {
-                experiment = Some(Experiment::parse(&val).ok_or_else(|| {
-                    format!(
-                        "unknown --experiment '{val}' (use cms, atlas, lhcb, alice, dune, none)"
-                    )
-                })?);
-            }
-            "--status" => status = Some(val),
-            other => {
-                return Err(format!(
-                    "unknown option {other} (see hep-fig zscore --help)"
-                ))
-            }
+            _ if stamp.take(option, &mut line)? => {}
+            _ => return Err(line.unknown()),
         }
     }
-    let mut style = styles::by_name(output.style.as_deref().unwrap_or("ku"))?;
-    style.set_experiment(experiment);
-    style.set_preset(Preset::resolve(output.preset, experiment));
-    if let Some(lbl) = resolve_exp_label(
-        exp_label.as_deref(),
-        experiment,
-        status.as_deref(),
-        "Preliminary",
-    ) {
-        style.set_exp_label(Some(lbl));
+    let input = line.input("<input>")?;
+    let output = line.output;
+    let mut style = stamp.style(&output, "ku")?;
+    style.set_exp_label(stamp.text("Preliminary"));
+    if list {
+        target.check_list()?;
     }
-    Ok(Parsed {
-        input,
-        output,
-        only,
-        list,
-        style,
-    })
-}
-
-/// Render `hep-fig zscore` arguments directly into in-memory [`Canvas`] pages without writing files.
-#[allow(dead_code)]
-pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
-    let p = parse_args(args)?;
-    if p.list {
-        return Err("--list is a CLI inspection flag and does not render figures".into());
-    }
-    let files = crate::zscore::resolve(&p.input)?;
-    let mut pages = Vec::new();
+    let files = zscore::resolve(&input)?;
     for file in &files {
-        let hists: Vec<_> = crate::zscore::load(file)?
-            .into_iter()
-            .filter(|h| {
-                p.only.is_empty() || p.only.iter().any(|w| crate::groups::wildcard(w, &h.name))
-            })
-            .collect();
-        if hists.is_empty() {
+        let mut histograms = zscore::load(file)?;
+        histograms.retain(|histogram| is_wanted(&only, &histogram.name));
+        if histograms.is_empty() {
             return Err(format!(
                 "--hist {} matches no histogram of {}; `hep-fig zscore {} --list` shows them",
-                p.only.join(", "),
+                only.join(", "),
                 file.display(),
-                p.input.display()
+                input.display()
             ));
         }
-        for h in &hists {
-            for fig in p.style.zscore(h)? {
-                pages.extend(fig.pages);
-            }
-        }
-    }
-    Ok(pages)
-}
-
-pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
-    let p = parse_args(args)?;
-    let files = crate::zscore::resolve(&p.input)?;
-    let out = p
-        .output
-        .out
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("plots"));
-    let mut written = Vec::new();
-    for file in &files {
-        let hists: Vec<_> = crate::zscore::load(file)?
-            .into_iter()
-            .filter(|h| {
-                p.only.is_empty() || p.only.iter().any(|w| crate::groups::wildcard(w, &h.name))
-            })
-            .collect();
-        if hists.is_empty() {
-            return Err(format!(
-                "--hist {} matches no histogram of {}; `hep-fig zscore {} --list` shows them",
-                p.only.join(", "),
-                file.display(),
-                p.input.display()
-            ));
-        }
-        if p.list {
+        if list {
             if files.len() > 1 {
-                say_line!("{}:", file.display());
+                say(format_args!("{}:", file.display()));
             }
-            for h in &hists {
-                say_line!(
-                    "{:<20} {:>3} bins [{}, {}] {:>6} entries  mean {:.3}  std dev {:.3}",
-                    h.name,
-                    h.bins(),
-                    h.xaxis.min,
-                    h.xaxis.max,
-                    h.entries,
-                    h.mean(),
-                    h.std_dev()
-                );
-            }
+            histograms.iter().for_each(describe);
             continue;
         }
-        let mut figures: Vec<Figure> = Vec::new();
-        for h in &hists {
-            figures.extend(p.style.zscore(h)?);
+        let mut figures = Vec::new();
+        for histogram in &histograms {
+            figures.extend(style.zscore(histogram)?);
         }
-        let target = if files.len() > 1 {
-            out.join(
-                file.parent()
-                    .and_then(|d| d.file_name())
-                    .map(PathBuf::from)
-                    .unwrap_or_default(),
-            )
-        } else {
-            out.clone()
-        };
-        written.extend(save(
-            &figures,
-            &target,
-            &p.output,
-            "pick one with --hist",
-            quiet,
-        )?);
+        let mut out = output.path();
+        if files.len() > 1 {
+            out.push(folder_name(file));
+        }
+        target.save(figures, &out, &output, "pick one with --hist")?;
     }
-    Ok(written)
+    Ok(())
+}
+
+fn describe(histogram: &Histogram) {
+    say(format_args!(
+        "{:<20} {:>3} bins [{}, {}] {:>6} entries  mean {:.3}  std dev {:.3}",
+        histogram.name,
+        histogram.bins(),
+        histogram.xaxis.min,
+        histogram.xaxis.max,
+        histogram.entries,
+        histogram.mean(),
+        histogram.std_dev()
+    ));
 }

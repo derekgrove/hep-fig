@@ -11,7 +11,7 @@ use crate::plots::{
 use crate::render::Canvas;
 use crate::styles::Figure;
 
-use super::{save, say_line, split};
+use super::{say, CommandLine, Target};
 
 pub const PLOT_NAMES: &[&str] = &[
     "brazil",
@@ -123,63 +123,55 @@ pub fn draw_json(kind: &str, text: &str) -> Result<Canvas, String> {
     }
 }
 
-pub fn run(kind: &str, args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
-    let (input, o, rest) = split(args, &[])?;
-    let mut experiment: Option<String> = None;
-    let mut status: Option<String> = None;
-    for (k, v) in rest {
-        match k.as_str() {
-            "--experiment" | "--exp" => experiment = v,
-            "--status" => status = v,
-            other => {
-                return Err(format!(
-                    "unknown option {other} (see `hep-fig {kind} --help`)"
-                ))
-            }
+/// The text of the input, a JSON spec, with the experiment and the status of the command line put in.
+pub fn read_spec(line: &mut CommandLine) -> Result<(PathBuf, String), String> {
+    let (mut experiment, mut status) = (None, None);
+    while let Some(option) = line.next_option()? {
+        match option {
+            "--experiment" | "--exp" => experiment = Some(line.value()?),
+            "--status" => status = Some(line.value()?),
+            _ => return Err(line.unknown()),
         }
     }
-    let path = input.ok_or_else(|| format!("missing <spec.json> (see `hep-fig {kind} --help`)"))?;
-    let raw = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let text = theme::apply_json_overrides(&raw, experiment.as_deref(), status.as_deref())?;
-    let canvas = draw_json(kind, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let out = o.out.clone().unwrap_or_else(|| PathBuf::from("plots"));
-    let fig = Figure {
-        name: PathBuf::from(kind),
+    let input = line.input("<spec.json>")?;
+    let text = std::fs::read_to_string(&input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let text = theme::apply_json_overrides(&text, experiment.as_deref(), status.as_deref())?;
+    Ok((input, text))
+}
+
+pub fn run(kind: &str, args: &[String], target: &mut Target) -> Result<(), String> {
+    let help = format!("`hep-fig {kind} --help`");
+    let mut line = CommandLine::new(args, &help);
+    let (input, text) = read_spec(&mut line)?;
+    let output = line.output;
+    let canvas = draw_json(kind, &text).map_err(|e| format!("{}: {e}", input.display()))?;
+    let figure = Figure {
+        name: kind.into(),
         pages: vec![canvas],
     };
-    save(&[fig], &out, &o, "give a directory", quiet)
+    target.save(vec![figure], &output.path(), &output, "give a directory")
 }
 
 pub fn run_schema(args: &[String]) -> Result<(), String> {
     match args {
-        [] => {
-            for &name in plots::SCHEMA_NAMES {
-                say_line!("{name}");
-            }
-            Ok(())
-        }
+        [] => plots::SCHEMA_NAMES.iter().for_each(say),
         [flag] if flag == "--all" || flag == "all" => {
-            for (i, &name) in plots::SCHEMA_NAMES.iter().enumerate() {
-                if i > 0 {
-                    say_line!("");
-                }
-                say_line!("# {name}");
-                if let Some(s) = plots::schema(name) {
-                    say_line!("{s}");
+            for (i, name) in plots::SCHEMA_NAMES.iter().enumerate() {
+                let gap = if i > 0 { "\n" } else { "" };
+                say(format_args!("{gap}# {name}"));
+                if let Some(schema) = plots::schema(name) {
+                    say(schema);
                 }
             }
-            Ok(())
         }
         [name] => {
-            let s = plots::schema(name).ok_or_else(|| {
-                format!(
-                    "unknown figure '{name}'; available figures: {}",
-                    plots::SCHEMA_NAMES.join(", ")
-                )
+            let schema = plots::schema(name).ok_or_else(|| {
+                let known = plots::SCHEMA_NAMES.join(", ");
+                format!("unknown figure '{name}'; available figures: {known}")
             })?;
-            say_line!("{s}");
-            Ok(())
+            say(schema);
         }
-        _ => Err("usage: hep-fig schema [figure | --all]".into()),
+        _ => return Err("usage: hep-fig schema [figure | --all]".into()),
     }
+    Ok(())
 }

@@ -7,7 +7,7 @@ use crate::yields_report::contract::{read_parts, Run};
 use crate::yields_report::figure::{figure, Camera};
 use crate::yields_report::{page, stack};
 
-use super::say_line;
+use super::{say, Target};
 
 pub const HELP: &str = "\
 hep-fig yields-report [LABEL=]RUN [[LABEL=]RUN ...] [options]: the yields of finished runs as one offline HTML
@@ -192,20 +192,21 @@ fn make_figure(request: &Request) -> Result<Canvas, String> {
     figure(&runs[0], &request.options, request.camera)
 }
 
-/// The static figure in memory (`return_figure=True` in Python).
-#[allow(dead_code)]
-pub fn collect_canvases(args: &[String]) -> Result<Vec<Canvas>, String> {
-    Ok(vec![make_figure(&parse(args)?)?])
-}
-
 /// The page in memory (`return_html=True` in Python).
-#[allow(dead_code)]
+#[cfg(feature = "python")]
 pub fn html(args: &[String]) -> Result<String, String> {
     make_page(&parse(args)?)
 }
 
-pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
+pub fn run(args: &[String], target: &mut Target) -> Result<(), String> {
     let request = parse(args)?;
+    let (quiet, written) = match target {
+        Target::Memory(pages) => {
+            pages.push(make_figure(&request)?);
+            return Ok(());
+        }
+        Target::Files { quiet, written } => (*quiet, written),
+    };
     let out = request.out.clone().unwrap_or("yields_report.html".into());
     let name = out.display();
     let ending = out.extension().unwrap_or_default().to_ascii_lowercase();
@@ -213,8 +214,8 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
         Some("html") => {
             let page = make_page(&request)?;
             let folder = out.parent().unwrap_or(Path::new(""));
-            let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&out, page));
-            written.map_err(|e| format!("{name}: {e}"))?;
+            let saved = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&out, page));
+            saved.map_err(|e| format!("{name}: {e}"))?;
         }
         Some("pdf" | "png" | "svg") => {
             make_figure(&request)?.save(&out, request.dpi.unwrap_or(200.0))?
@@ -226,9 +227,10 @@ pub fn run(args: &[String], quiet: bool) -> Result<Vec<PathBuf>, String> {
         }
     }
     if !quiet {
-        say_line!("{name}");
+        say(&name);
     }
-    Ok(vec![out])
+    written.push(out);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -287,9 +289,12 @@ a b --out a.PDF              | a static figure shows one run, not 2
     fn mistakes_are_explained() {
         for line in MISTAKES.lines().skip(1) {
             let (text, message) = line.split_once("| ").unwrap();
-            assert_eq!(run(&args(text), true).unwrap_err(), message);
+            assert_eq!(
+                run(&args(text), &mut Target::files(true)).unwrap_err(),
+                message
+            );
         }
-        let error = run(&args("a --colour red"), true).unwrap_err();
+        let error = run(&args("a --colour red"), &mut Target::files(true)).unwrap_err();
         assert!(
             error.starts_with("unknown option --colour (known: --out, --title, "),
             "{error}"
