@@ -204,25 +204,15 @@ pub fn root(i: i32) -> Option<Color> {
     if (51..=99).contains(&i) {
         return Some(saturated(280.0 - 5.6 * (i - 50) as f64));
     }
-    let byte = |bytes: &[u8], k: usize| {
-        let b = &bytes[3 * k..3 * k + 3];
-        Color(
-            b[0] as f64 / 255.0,
-            b[1] as f64 / 255.0,
-            b[2] as f64 / 255.0,
-        )
-    };
-    for (base, bytes) in CIRCLES {
-        if (base - 10..=base + 4).contains(&i) {
-            return Some(byte(&bytes, (i - base + 10) as usize));
-        }
+    // the entry of a table of hues that holds index i: colours from `below` the base on, three bytes each
+    fn wheel<const N: usize>(table: &[(i32, [u8; N])], below: i32, i: i32) -> Option<Color> {
+        table.iter().find_map(|(base, bytes)| {
+            let k = usize::try_from(i.checked_sub(base - below)?).ok()?;
+            let rgb = bytes.get(3 * k..3 * k + 3)?;
+            Some(Color::bytes([rgb[0], rgb[1], rgb[2]]))
+        })
     }
-    for (base, bytes) in RECTANGLES {
-        if (base - 9..=base + 10).contains(&i) {
-            return Some(byte(&bytes, (i - base + 9) as usize));
-        }
-    }
-    None
+    wheel(&CIRCLES, 10, i).or_else(|| wheel(&RECTANGLES, 9, i))
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 //! A map is coloured in levels: its scale is cut into `ndivz` equal steps (equal in log10 on a log scale), and each
 //! step takes a colour spread evenly over the palette.
 
-use super::axis::{self, pixel, AxisOptions, Divisions, Side, TickDir, VerticalAxis};
+use super::axis::{self, pixel, Divisions, Side, TickDir, VerticalAxis};
 use super::canvas::{Canvas, Color, Stroke};
 use super::latex::{Latex, Pad};
 
@@ -20,7 +20,7 @@ pub const VIRIDIS_BLUE: [f64; 9] = [30.0, 96.0, 112.0, 114.0, 112.0, 101.0, 72.0
 
 /// A palette of `ncolors` colours through the anchors (`stops` in 0..1, components in 0..1). Anchor k sits at colour
 /// slot `floor(ncolors x stops[k])`; each slot takes the straight-line mix of the anchors on either side of it, so a
-/// stretch runs from its first anchor (included) towards the next (not included).
+/// stretch runs from its first anchor (included) towards the next (not included). Without anchors it is empty.
 pub fn gradient(
     stops: &[f64],
     red: &[f64],
@@ -32,7 +32,9 @@ pub fn gradient(
         .iter()
         .map(|s| (ncolors as f64 * s).floor() as usize)
         .collect();
-    let (start, end) = (slot[0], slot[slot.len() - 1]);
+    let (Some(&start), Some(&end)) = (slot.first(), slot.last()) else {
+        return Vec::new();
+    };
     (start..end)
         .map(|i| {
             // the anchor at or below slot i whose stretch holds it, and how far along that stretch i is
@@ -85,36 +87,56 @@ pub fn scale(hmin: f64, hmax: f64, log: bool) -> Option<(f64, f64)> {
     usable.then_some((lo, hi))
 }
 
-/// The bar's boxes: `ndivz` equal boxes from `bottom` up to `top` between `x1` and `x2`, each in its level's colour.
-pub fn paint_boxes(
+/// `n` boxes of equal height between `x1` and `x2`, from `bottom` up to `top`, or from the top down.
+fn stack_boxes(
     c: &mut Canvas,
     (x1, x2): (f64, f64),
     (bottom, top): (f64, f64),
-    colors: &[Color],
-    ndivz: i32,
+    n: usize,
+    down: bool,
+    colour: impl Fn(usize) -> Color,
 ) {
-    let step = (bottom - top) / ndivz as f64;
-    for l in 0..ndivz {
-        let colour = colors[level_index(l, ndivz, colors.len())];
-        let y0 = bottom - l as f64 * step;
-        c.root_box(x1, y0 - step, x2, y0, colour, 1.0);
+    let step = (bottom - top) / n as f64;
+    for i in 0..n {
+        let (y1, y2) = if down {
+            let y = top + i as f64 * step;
+            (y, y + step)
+        } else {
+            let y = bottom - i as f64 * step;
+            (y - step, y)
+        };
+        c.root_box(x1, y1, x2, y2, colour(i), 1.0);
     }
+}
+
+/// The bar's boxes: `ndivz` equal boxes from `bottom` up to `top` between `x1` and `x2`, each in its level's colour.
+pub fn paint_boxes(c: &mut Canvas, x: (f64, f64), y: (f64, f64), colors: &[Color], ndivz: i32) {
+    paint_levels(c, x, y, colors, ndivz, false);
 }
 
 /// Inverted colour bar boxes: `ndivz` equal boxes from `top` (`z_min`, level `0`) down to `bottom`
 /// (`z_max`, level `ndivz - 1`) between `x1` and `x2`.
 pub fn paint_boxes_reversed(
     c: &mut Canvas,
-    (x1, x2): (f64, f64),
-    (bottom, top): (f64, f64),
+    x: (f64, f64),
+    y: (f64, f64),
     colors: &[Color],
     ndivz: i32,
 ) {
-    let step = (bottom - top) / ndivz as f64;
-    for l in 0..ndivz {
-        let colour = colors[level_index(l, ndivz, colors.len())];
-        let y0 = top + l as f64 * step;
-        c.root_box(x1, y0, x2, y0 + step, colour, 1.0);
+    paint_levels(c, x, y, colors, ndivz, true);
+}
+
+fn paint_levels(
+    c: &mut Canvas,
+    x: (f64, f64),
+    y: (f64, f64),
+    colors: &[Color],
+    ndivz: i32,
+    down: bool,
+) {
+    if !colors.is_empty() {
+        let colour = |level: usize| colors[level_index(level as i32, ndivz, colors.len())];
+        stack_boxes(c, x, y, ndivz.max(0) as usize, down, colour);
     }
 }
 
@@ -147,13 +169,10 @@ impl PaletteOptions {
 /// Reverse a [`Divisions`] along `[0, 1]` so `at = 0` (`z_min`) moves to `1` (top) and `at = 1`
 /// (`z_max`) moves to `0` (bottom), preserving ascending `at` order for `labels.last()` top checks.
 fn reverse_divisions(mut d: Divisions) -> Divisions {
-    for t in &mut d.ticks {
-        t.at = (1.0 - t.at).clamp(0.0, 1.0);
-    }
+    let turn = |at: &mut f64| *at = (1.0 - *at).clamp(0.0, 1.0);
+    d.ticks.iter_mut().for_each(|t| turn(&mut t.at));
+    d.labels.iter_mut().for_each(|l| turn(&mut l.at));
     d.ticks.reverse();
-    for l in &mut d.labels {
-        l.at = (1.0 - l.at).clamp(0.0, 1.0);
-    }
     d.labels.reverse();
     d
 }
@@ -167,28 +186,19 @@ fn format_discrete_level(v: f64) -> String {
     if v == 0.0 || v.abs() < 1e-15 {
         return "0".into();
     }
-    let neg = v < 0.0;
     let raw = axis::format_g(v.abs(), 5);
-    let body = if let Some((mant, exp_s)) = raw.split_once('e') {
-        let exp: i32 = exp_s.parse().unwrap_or(0);
-        let exp_str = if exp < 0 {
-            format!("#minus{}", -exp)
-        } else {
-            exp.to_string()
-        };
-        if mant == "1" {
-            format!("10^{{{exp_str}}}")
-        } else {
-            format!("{mant}#times10^{{{exp_str}}}")
+    let body = match raw.split_once('e') {
+        None => raw,
+        Some((mantissa, exponent)) => {
+            let power = axis::ten_to(exponent.parse().unwrap_or(0));
+            match mantissa {
+                "1" => power,
+                _ => format!("{mantissa}#times{power}"),
+            }
         }
-    } else {
-        raw
     };
-    if neg {
-        format!("#minus{body}")
-    } else {
-        body
-    }
+    let sign = if v < 0.0 { "#minus" } else { "" };
+    format!("{sign}{body}")
 }
 
 /// Colour of discrete band `band` in `0..n_bands`, matching `crate::plots::cmap::color_index_for`.
@@ -250,90 +260,66 @@ impl PaletteAxis<'_> {
         if self.colors.is_empty() || self.ndivz < 1 {
             return;
         }
-        if opts.reversed {
-            paint_boxes_reversed(
-                c,
-                (self.x1, self.x2),
-                (self.bottom, self.top),
-                self.colors,
-                self.ndivz,
-            );
-        } else {
-            paint_boxes(
-                c,
-                (self.x1, self.x2),
-                (self.bottom, self.top),
-                self.colors,
-                self.ndivz,
-            );
-        }
-        let (w, h) = self.canvas;
-        let raw_divisions = if self.log {
+        let (x, y) = ((self.x1, self.x2), (self.bottom, self.top));
+        paint_levels(c, x, y, self.colors, self.ndivz, opts.reversed);
+        let h = self.canvas.1;
+        let mut divisions = if self.log {
             axis::log(lo, hi, 10, (self.bottom - self.top) / h)
         } else {
             axis::linear(lo, hi, 510)
         };
-        let divisions = if opts.reversed {
-            reverse_divisions(raw_divisions)
-        } else {
-            raw_divisions
-        };
-        let line = Stroke::solid(Color::BLACK, c.line_unit());
-        VerticalAxis {
-            x: self.x2,
-            bottom: self.bottom,
-            top: self.top,
-            canvas: self.canvas,
-            side: Side::Right,
-            divisions: &divisions,
-            log: self.log,
-            tick_size: self.tick_size,
-            label_size: self.label_size,
-            label_offset: self.label_offset,
-            font: self.font,
-            grid_to: None,
+        if opts.reversed {
+            divisions = reverse_divisions(divisions);
         }
-        .draw_with_options(
-            c,
-            pad,
-            &line,
-            &line,
-            AxisOptions::default().tick_dir(opts.tick_dir),
-        );
+        self.draw_axis(c, pad, &divisions, self.log, opts);
         if !self.log && divisions.exponent != 0 {
-            let exp_txt = axis::exponent_text(divisions.exponent);
-            let exp_size = self.label_size * 0.92;
+            let text = axis::exponent_text(divisions.exponent);
+            let size = self.label_size * 0.92;
             let top_tick_near_edge = divisions.labels.last().is_some_and(|l| l.at > 0.94);
             let clear = if top_tick_near_edge {
                 (0.55 * self.label_size * pad.height + 6.0).max(14.0)
             } else {
                 (0.010 * h).max(8.0)
             };
-            let exp_y = (self.top - clear).max(exp_size * pad.height + 2.0);
-            Latex::new(
-                &exp_txt,
-                pixel(self.x1),
-                pixel(exp_y),
-                exp_size,
-                self.font,
-                11,
-            )
-            .draw(c, pad);
+            let y = (self.top - clear).max(size * pad.height + 2.0);
+            Latex::new(&text, pixel(self.x1), pixel(y), size, self.font, 11).draw(c, pad);
         }
-        if !self.title.is_empty() {
-            let x = self.x2 + 1.6 * self.title_size * self.title_offset * w;
-            let y = 0.5 * (self.bottom + self.top);
-            Latex::new(
-                self.title,
-                pixel(x),
-                pixel(y),
-                self.title_size,
-                self.font,
-                22,
-            )
+        self.draw_title(c, pad);
+    }
+
+    fn draw_axis(
+        &self,
+        c: &mut Canvas,
+        pad: &Pad,
+        divisions: &Divisions,
+        log: bool,
+        opts: PaletteOptions,
+    ) {
+        let line = Stroke::solid(Color::BLACK, c.line_unit());
+        let axis = VerticalAxis {
+            x: self.x2,
+            bottom: self.bottom,
+            top: self.top,
+            canvas: self.canvas,
+            side: Side::Right,
+            divisions,
+            log,
+            tick_size: self.tick_size,
+            label_size: self.label_size,
+            label_offset: self.label_offset,
+            font: self.font,
+            grid_to: None,
+        };
+        axis.draw_with_tick_dir(c, pad, &line, &line, opts.tick_dir);
+    }
+
+    fn draw_title(&self, c: &mut Canvas, pad: &Pad) {
+        let x = self.x2 + 1.6 * self.title_size * self.title_offset * self.canvas.0;
+        let y = 0.5 * (self.bottom + self.top);
+        let (x, y) = (pixel(x), pixel(y));
+        Latex::new(self.title, x, y, self.title_size, self.font, 22)
             .angle(90.0)
             .draw(c, pad);
-        }
     }
 
     /// Draw a discrete colorbar for explicit non-uniform bin boundaries `levels` (`N >= 2` edges
@@ -355,94 +341,40 @@ impl PaletteAxis<'_> {
             return;
         }
         let n_bands = levels.len() - 1;
-        let step = (self.bottom - self.top) / n_bands as f64;
-        for l in 0..n_bands {
-            let colour = discrete_band_color(l, n_bands, self.colors);
-            if opts.reversed {
-                let y0 = self.top + l as f64 * step;
-                c.root_box(self.x1, y0, self.x2, y0 + step, colour, 1.0);
-            } else {
-                let y0 = self.bottom - l as f64 * step;
-                c.root_box(self.x1, y0 - step, self.x2, y0, colour, 1.0);
-            }
-        }
+        let (x, y) = ((self.x1, self.x2), (self.bottom, self.top));
+        stack_boxes(c, x, y, n_bands, opts.reversed, |band| {
+            discrete_band_color(band, n_bands, self.colors)
+        });
 
-        let ticks: Vec<axis::Tick> = (0..=n_bands)
-            .map(|i| axis::Tick {
-                at: i as f64 / n_bands as f64,
-                rank: 0,
-            })
-            .collect();
+        let at = |i: usize| i as f64 / n_bands as f64;
         let band_h = (self.bottom - self.top).abs() / n_bands as f64;
         let min_gap = (self.label_size * pad.height * 1.05).max(10.0);
         let stride = if band_h > 0.0 && band_h < min_gap {
             (min_gap / band_h).ceil() as usize
         } else {
             1
-        }
-        .max(1);
-        let mut labels = Vec::with_capacity(levels.len());
-        for (i, &val) in levels.iter().enumerate() {
-            let keep =
-                i == 0 || i == n_bands || (i % stride == 0 && (n_bands - i) >= stride.div_ceil(2));
-            if keep {
-                labels.push(axis::Label {
-                    at: i as f64 / n_bands as f64,
-                    text: format_discrete_level(val),
-                });
-            }
-        }
-        let raw_divisions = Divisions {
-            ticks,
-            labels,
-            exponent: 0,
-            low: levels[0],
-            high: levels[n_bands],
         };
-        let divisions = if opts.reversed {
-            reverse_divisions(raw_divisions)
-        } else {
-            raw_divisions
+        let labelled = |i: usize| {
+            i == 0
+                || i == n_bands
+                || (i.is_multiple_of(stride) && (n_bands - i) >= stride.div_ceil(2))
         };
-
-        let line = Stroke::solid(Color::BLACK, c.line_unit());
-        VerticalAxis {
-            x: self.x2,
-            bottom: self.bottom,
-            top: self.top,
-            canvas: self.canvas,
-            side: Side::Right,
-            divisions: &divisions,
-            log: false,
-            tick_size: self.tick_size,
-            label_size: self.label_size,
-            label_offset: self.label_offset,
-            font: self.font,
-            grid_to: None,
+        let label = |i: usize| axis::Label {
+            at: at(i),
+            text: format_discrete_level(levels[i]),
+        };
+        let mut divisions = Divisions {
+            ticks: (0..=n_bands)
+                .map(|i| axis::Tick { at: at(i), rank: 0 })
+                .collect(),
+            labels: (0..=n_bands).filter(|&i| labelled(i)).map(label).collect(),
+            ..Divisions::default()
+        };
+        if opts.reversed {
+            divisions = reverse_divisions(divisions);
         }
-        .draw_with_options(
-            c,
-            pad,
-            &line,
-            &line,
-            AxisOptions::default().tick_dir(opts.tick_dir),
-        );
-
-        let (w, _) = self.canvas;
-        if !self.title.is_empty() {
-            let x = self.x2 + 1.6 * self.title_size * self.title_offset * w;
-            let y = 0.5 * (self.bottom + self.top);
-            Latex::new(
-                self.title,
-                pixel(x),
-                pixel(y),
-                self.title_size,
-                self.font,
-                22,
-            )
-            .angle(90.0)
-            .draw(c, pad);
-        }
+        self.draw_axis(c, pad, &divisions, false, opts);
+        self.draw_title(c, pad);
     }
 }
 
