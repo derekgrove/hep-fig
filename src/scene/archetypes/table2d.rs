@@ -4,15 +4,16 @@
 //! Compiles directly into [`crate::scene::FigureSpec`] and renders exclusively via
 //! [`crate::scene::draw`] with zero duplicated drawing code.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::json::Fields as _;
 use crate::render::Canvas;
+use crate::scene::fields::{numbers_or_gaps, SceneFields as _};
 use crate::scene::{draw, FigureSpec};
 
 use super::{
-    copy_figure_meta, copy_if_present, parse_root_object, push_annotations, push_hlines,
-    push_vlines,
+    copy_if_present, field_or, figure_fields, list, object, panel, push_layers, push_lines,
+    single_figure, string_list, Object,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema table2d`.
@@ -79,258 +80,76 @@ pub const SCHEMA: &str = r##"{
   }
 }"##;
 
-/// Parsed `table2d` specification holding its compiled [`FigureSpec`].
-#[derive(Debug, Clone)]
-pub struct Table2dSpec {
-    pub figure: FigureSpec,
-}
+entry_points!(Table2dSpec, "table2d");
 
-impl Table2dSpec {
-    pub fn from_json(text: &str) -> Result<Self, String> {
-        Ok(Self {
-            figure: compile_json(text)?,
-        })
-    }
-
-    pub fn from_value(v: &Value) -> Result<Self, String> {
-        Ok(Self {
-            figure: compile_value(v)?,
-        })
-    }
-}
-
-/// Compile a `table2d` JSON string into a [`FigureSpec`].
-pub fn compile_json(text: &str) -> Result<FigureSpec, String> {
-    let v = parse_root_object(text, "table2d")?;
-    compile_value(&v)
-}
-
-/// Render a `table2d` JSON string via [`crate::scene::draw`].
-pub fn draw_json(text: &str) -> Result<Canvas, String> {
-    let spec = compile_json(text)?;
-    draw(&spec)
-}
-
-/// Compile a `table2d` [`serde_json::Value`] into a [`FigureSpec`].
-pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
-    let obj = v
-        .as_object()
-        .ok_or_else(|| "table2d spec must be a JSON object".to_string())?;
-
-    let parse_strings = |key: &str| -> Result<Vec<String>, String> {
-        let arr = obj
-            .array_at(key)
-            .ok_or_else(|| format!("table2d missing string array \"{key}\""))?;
-        arr.iter()
-            .enumerate()
-            .map(|(i, x)| {
-                x.as_str()
-                    .map(String::from)
-                    .ok_or_else(|| format!("table2d \"{key}\"[{i}] must be a string"))
-            })
-            .collect()
+fn compile(spec: &Object) -> Result<FigureSpec, String> {
+    let x_labels = labels(spec, "x_labels")?;
+    let y_labels = match spec.given("y_labels") {
+        Some(_) => labels(spec, "y_labels")?,
+        None => x_labels.clone(),
     };
+    let (nx, ny) = (x_labels.len(), y_labels.len());
 
-    let x_labels = parse_strings("x_labels")?;
-    if x_labels.is_empty() {
-        return Err("table2d \"x_labels\" cannot be empty".into());
-    }
-    let y_labels = if obj.get("y_labels").is_some_and(|x| !x.is_null()) {
-        parse_strings("y_labels")?
-    } else {
-        x_labels.clone()
-    };
-    if y_labels.is_empty() {
-        return Err("table2d \"y_labels\" cannot be empty".into());
-    }
-    let nx = x_labels.len();
-    let ny = y_labels.len();
-
-    let rows_v = obj
+    let rows = spec
         .array_at("values")
-        .ok_or_else(|| "table2d missing 2D array \"values\"".to_string())?;
-    if rows_v.len() != ny {
+        .ok_or("table2d missing 2D array \"values\"")?;
+    if rows.len() != ny {
         return Err(format!(
             "table2d \"values\" has {} rows, expected {ny} to match y_labels",
-            rows_v.len()
+            rows.len()
         ));
     }
-
     let mut has_negative = false;
-    let mut rows_top_down: Vec<Vec<Value>> = Vec::with_capacity(ny);
-    for (r, rv) in rows_v.iter().enumerate() {
-        let arr = rv
+    for (r, row) in rows.iter().enumerate() {
+        let row = row
             .as_array()
             .ok_or_else(|| format!("table2d values[{r}] must be an array"))?;
-        if arr.len() != nx {
+        if row.len() != nx {
             return Err(format!(
                 "table2d values[{r}] has {} columns, expected {nx} to match x_labels",
-                arr.len()
+                row.len()
             ));
         }
-        let mut row = Vec::with_capacity(nx);
-        for (c, cell) in arr.iter().enumerate() {
-            if cell.is_null() {
-                row.push(Value::Null);
-            } else if let Some(val) = cell.as_f64() {
-                if val < 0.0 {
-                    has_negative = true;
-                }
-                row.push(if val.is_finite() {
-                    json!(val)
-                } else {
-                    Value::Null
-                });
-            } else {
-                return Err(format!("table2d values[{r}][{c}] must be a number or null"));
-            }
-        }
-        rows_top_down.push(row);
+        let cells = numbers_or_gaps(row, |c| {
+            format!("table2d values[{r}][{c}] must be a number or null")
+        })?;
+        has_negative |= cells.iter().any(|&cell| cell < 0.0);
     }
 
-    // Map top-to-bottom matrix rows onto Scene bottom-to-top categorical Y axis (`iy = ny - 1` is top).
-    let scene_y_cats: Vec<String> = y_labels.iter().rev().cloned().collect();
-    let scene_values: Vec<Value> = rows_top_down.into_iter().rev().map(Value::Array).collect();
-
-    // Auto x-label rotation: -90 deg when dense, -45 deg medium, 0 deg compact.
-    let max_x_chars = x_labels
-        .iter()
-        .map(|s| s.chars().count())
-        .max()
-        .unwrap_or(0);
-    let x_angle = obj.f64_at("x_label_angle").unwrap_or_else(|| {
-        if nx >= 12 || (nx >= 8 && max_x_chars >= 10) {
-            -90.0
-        } else if nx >= 5 || max_x_chars >= 6 {
-            -45.0
-        } else {
-            0.0
-        }
-    });
-    let x_label_size = obj
-        .f64_at("x_label_size")
-        .unwrap_or_else(|| (0.032 * (8.0 / nx.max(8) as f64).sqrt()).clamp(0.015, 0.032));
-    let y_label_size = obj
-        .f64_at("y_label_size")
-        .unwrap_or_else(|| (0.032 * (10.0 / ny.max(10) as f64).sqrt()).clamp(0.015, 0.032));
-
-    let x_edges: Vec<f64> = (0..=nx).map(|i| i as f64).collect();
-    let y_edges: Vec<f64> = (0..=ny).map(|j| j as f64).collect();
-
-    let annotate = obj
-        .first_of(&["annotate", "show_values"])
-        .and_then(Value::as_bool)
-        .unwrap_or(nx.saturating_mul(ny) <= 400);
-    let fmt = obj.str_at("fmt").unwrap_or(".2f");
-
-    let mut hm = Map::new();
-    hm.insert("kind".into(), json!("heatmap"));
-    hm.insert("zorder".into(), json!(1.0));
-    hm.insert("x_edges".into(), json!(x_edges));
-    hm.insert("y_edges".into(), json!(y_edges));
-    hm.insert("values".into(), Value::Array(scene_values));
-    hm.insert("annotate".into(), json!(annotate));
-    hm.insert("fmt".into(), json!(fmt));
-    if let Some(ts) = obj.get("text_size").filter(|x| !x.is_null()) {
-        hm.insert("text_size".into(), ts.clone());
-    }
-    if let Some(mz) = obj.get("mask_zeros").filter(|x| !x.is_null()) {
-        hm.insert("mask_zeros".into(), mz.clone());
-    }
-    if let Some(rz) = obj.get("rasterize").filter(|x| !x.is_null()) {
-        hm.insert("rasterize".into(), rz.clone());
-    }
-
-    let mut layers: Vec<Value> = vec![Value::Object(hm)];
-
-    // Thick block dividers between SR groups or before summary `Total Bkg` / `Sum` rows/columns.
-    if let Some(arr) = obj.array_at("dividers_x") {
-        for (i, dv) in arr.iter().enumerate() {
-            let mut vl = Map::new();
-            vl.insert("kind".into(), json!("vline"));
-            vl.insert("zorder".into(), json!(8.5));
-            vl.insert("color".into(), json!("#111111"));
-            vl.insert("style".into(), json!("solid"));
-            vl.insert("width".into(), json!(2.2));
-            if let Some(x) = dv.as_f64() {
-                vl.insert("x".into(), json!(x));
-            } else if let Some(m) = dv.as_object() {
-                let x = m
-                    .first_of(&["x", "pos"])
-                    .and_then(Value::as_f64)
-                    .ok_or_else(|| {
-                        format!("table2d dividers_x[{i}] missing numeric \"x\"/\"pos\"")
-                    })?;
-                vl.insert("x".into(), json!(x));
-                copy_if_present(&mut vl, m, &["color", "style", "width", "label", "zorder"]);
-            } else {
-                return Err(format!(
-                    "table2d dividers_x[{i}] must be a number or object"
-                ));
-            }
-            layers.push(Value::Object(vl));
-        }
-    }
-
-    if let Some(arr) = obj.array_at("dividers_y") {
-        for (i, dv) in arr.iter().enumerate() {
-            let mut hl = Map::new();
-            hl.insert("kind".into(), json!("hline"));
-            hl.insert("zorder".into(), json!(8.5));
-            hl.insert("color".into(), json!("#111111"));
-            hl.insert("style".into(), json!("solid"));
-            hl.insert("width".into(), json!(2.2));
-            if let Some(row_from_top) = dv.as_f64() {
-                hl.insert("y".into(), json!(ny as f64 - row_from_top));
-            } else if let Some(m) = dv.as_object() {
-                let row_from_top = m
-                    .first_of(&["y", "pos"])
-                    .and_then(Value::as_f64)
-                    .ok_or_else(|| {
-                        format!("table2d dividers_y[{i}] missing numeric \"y\"/\"pos\"")
-                    })?;
-                hl.insert("y".into(), json!(ny as f64 - row_from_top));
-                copy_if_present(&mut hl, m, &["color", "style", "width", "label", "zorder"]);
-            } else {
-                return Err(format!(
-                    "table2d dividers_y[{i}] must be a number or object"
-                ));
-            }
-            layers.push(Value::Object(hl));
-        }
-    }
-
-    push_vlines(&mut layers, obj.get("vlines"), 7.5)?;
-    push_hlines(&mut layers, obj.get("hlines"), 7.5)?;
-    push_annotations(&mut layers, obj.get("annotations"), 14.0)?;
-
-    // Colorbar specification
-    let z_range = obj.range_at("z_range");
-    let range_has_neg = z_range.is_some_and(|(lo, hi)| lo < 0.0 && hi > 0.0);
-    let default_palette = if has_negative || range_has_neg {
-        "rdbu"
-    } else {
-        "viridis"
-    };
-    let show_colorbar = obj.bool_at("show_colorbar").unwrap_or(true);
-
-    let mut cb = Map::new();
-    cb.insert("show".into(), json!(show_colorbar));
-    cb.insert(
-        "palette".into(),
-        obj.get("palette")
-            .cloned()
-            .unwrap_or_else(|| json!(default_palette)),
-    );
-    if let Some(zt) = obj.str_at("z_title") {
-        cb.insert("title".into(), json!(zt));
-    }
-    if let Some((lo, hi)) = z_range {
-        cb.insert("z_range".into(), json!([lo, hi]));
-    }
+    // The table reads from the top down, the scene's categorical y axis from the bottom up.
+    let mut heatmap = object(json!({
+        "kind": "heatmap",
+        "zorder": 1.0,
+        "x_edges": (0..=nx).collect::<Vec<_>>(),
+        "y_edges": (0..=ny).collect::<Vec<_>>(),
+        "annotate": spec
+            .first_of(&["annotate", "show_values"])
+            .and_then(Value::as_bool)
+            .unwrap_or(nx.saturating_mul(ny) <= 400),
+    }));
+    let bottom_up: Vec<Value> = rows.iter().rev().cloned().collect();
+    heatmap.insert("values".into(), Value::Array(bottom_up));
     copy_if_present(
-        &mut cb,
-        obj,
+        &mut heatmap,
+        spec,
+        &["fmt", "text_size", "mask_zeros", "rasterize"],
+    );
+    let mut layers = vec![heatmap.into()];
+    push_dividers(&mut layers, spec, ny as f64)?;
+    push_lines(&mut layers, spec, 7.5)?;
+    push_layers(&mut layers, spec, "", "annotations", "annotation", 14.0)?;
+
+    let z_range = spec.range_at("z_range");
+    let diverges = has_negative || z_range.is_some_and(|(lo, hi)| lo < 0.0 && hi > 0.0);
+    let mut colorbar = object(json!({
+        "show": spec.bool_at("show_colorbar"),
+        "palette": field_or(spec, "palette", if diverges { "rdbu" } else { "viridis" }),
+        "title": spec.get("z_title"),
+        "z_range": z_range,
+    }));
+    copy_if_present(
+        &mut colorbar,
+        spec,
         &[
             "log_z",
             "n_levels",
@@ -341,56 +160,96 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         ],
     );
 
-    // Panel axes
-    let mut x_axis = Map::new();
-    x_axis.insert("categories".into(), json!(x_labels));
-    x_axis.insert("label_angle".into(), json!(x_angle));
-    x_axis.insert("label_size".into(), json!(x_label_size));
-    if let Some(xt) = obj.str_at("x_title") {
-        x_axis.insert("title".into(), json!(xt));
-    }
-    if let Some(br) = obj.get("brackets").filter(|x| !x.is_null()) {
-        x_axis.insert("brackets".into(), br.clone());
-    }
-
-    let mut y_axis = Map::new();
-    y_axis.insert("categories".into(), json!(scene_y_cats));
-    y_axis.insert("label_size".into(), json!(y_label_size));
-    if let Some(yt) = obj.str_at("y_title") {
-        y_axis.insert("title".into(), json!(yt));
-    }
-
-    let mut panel = Map::new();
-    panel.insert("id".into(), json!("table"));
-    if let Some(title) = obj.str_at("title").filter(|s| !s.is_empty()) {
-        panel.insert("title".into(), json!(title));
-    }
-    panel.insert("x_axis".into(), Value::Object(x_axis));
-    panel.insert("y_axis".into(), Value::Object(y_axis));
-    panel.insert(
-        "grid".into(),
-        obj.get("grid")
-            .filter(|x| !x.is_null())
-            .cloned()
-            .unwrap_or(Value::Bool(false)),
+    let longest = x_labels.iter().map(|s| s.chars().count()).max();
+    let longest = longest.unwrap_or(0);
+    let auto_angle = if nx >= 12 || (nx >= 8 && longest >= 10) {
+        -90.0
+    } else if nx >= 5 || longest >= 6 {
+        -45.0
+    } else {
+        0.0
+    };
+    // Labels shrink with the number of rows or columns beyond `full`.
+    let label_size = |key: &str, count: usize, full: usize| {
+        let auto = 0.032 * (full as f64 / count.max(full) as f64).sqrt();
+        spec.f64_at(key).unwrap_or(auto.clamp(0.015, 0.032))
+    };
+    let table = panel(
+        json!({
+            "id": "table",
+            "title": spec.get("title"),
+            "x_axis": {
+                "categories": x_labels,
+                "label_angle": spec.f64_at("x_label_angle").unwrap_or(auto_angle),
+                "label_size": label_size("x_label_size", nx, 8),
+                "title": spec.get("x_title"),
+                "brackets": spec.get("brackets"),
+            },
+            "y_axis": {
+                "categories": y_labels.iter().rev().collect::<Vec<_>>(),
+                "label_size": label_size("y_label_size", ny, 10),
+                "title": spec.get("y_title"),
+            },
+            "grid": spec.given("grid").cloned().unwrap_or(json!(false)),
+            "colorbar": colorbar,
+            "legend": {"pos": "none"},
+        }),
+        layers,
     );
-    panel.insert("colorbar".into(), Value::Object(cb));
-    panel.insert("legend".into(), json!({ "pos": "none" }));
-    panel.insert("layers".into(), Value::Array(layers));
 
-    let mut fig = Map::new();
-    copy_figure_meta(&mut fig, obj);
-    // Clean default dimensions scaled smoothly to matrix size when omitted
-    if !fig.contains_key("width") {
-        let auto_w = (580.0 + 34.0 * nx as f64).clamp(780.0, 1400.0);
-        fig.insert("width".into(), json!(auto_w));
-    }
-    if !fig.contains_key("height") {
-        let auto_h = (420.0 + 28.0 * ny as f64).clamp(620.0, 1150.0);
-        fig.insert("height".into(), json!(auto_h));
-    }
-    fig.insert("layout".into(), json!({ "kind": "single" }));
-    fig.insert("panels".into(), json!([Value::Object(panel)]));
+    let mut fields = figure_fields(spec);
+    let auto_width = (580.0 + 34.0 * nx as f64).clamp(780.0, 1400.0);
+    let auto_height = (420.0 + 28.0 * ny as f64).clamp(620.0, 1150.0);
+    fields.entry("width").or_insert_with(|| json!(auto_width));
+    fields.entry("height").or_insert_with(|| json!(auto_height));
+    single_figure(fields, vec![table])
+}
 
-    FigureSpec::from_value(&Value::Object(fig))
+/// The list of texts at `key`, which must not be empty.
+fn labels(spec: &Object, key: &str) -> Result<Vec<String>, String> {
+    let labels = spec
+        .array_at(key)
+        .ok_or_else(|| format!("table2d missing string array \"{key}\""))?;
+    if labels.is_empty() {
+        return Err(format!("table2d \"{key}\" cannot be empty"));
+    }
+    string_list(labels, |i| {
+        format!("table2d \"{key}\"[{i}] must be a string")
+    })
+}
+
+/// Thick lines between groups of columns and of rows, for example before a `Sum` column or a `Total Bkg` row.
+/// Columns count from the left and rows from the top.
+fn push_dividers(layers: &mut Vec<Value>, spec: &Object, ny: f64) -> Result<(), String> {
+    for (key, kind, axis) in [("dividers_x", "vline", "x"), ("dividers_y", "hline", "y")] {
+        for (i, item) in list(spec, key).iter().enumerate() {
+            let mut line = object(json!({
+                "kind": kind,
+                "zorder": 8.5,
+                "color": "#111111",
+                "style": "solid",
+                "width": 2.2,
+            }));
+            let position = if let Some(fields) = item.as_object() {
+                copy_if_present(
+                    &mut line,
+                    fields,
+                    &["color", "style", "width", "label", "zorder"],
+                );
+                fields
+                    .first_of(&[axis, "pos"])
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| {
+                        format!("table2d {key}[{i}] missing numeric \"{axis}\"/\"pos\"")
+                    })?
+            } else {
+                item.as_f64()
+                    .ok_or_else(|| format!("table2d {key}[{i}] must be a number or object"))?
+            };
+            let position = if axis == "y" { ny - position } else { position };
+            line.insert(axis.into(), json!(position));
+            layers.push(line.into());
+        }
+    }
+    Ok(())
 }

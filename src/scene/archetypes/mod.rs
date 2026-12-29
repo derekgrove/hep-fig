@@ -12,17 +12,62 @@
 //! - [`summary1d`]: 1D categorical horizontal (forest/impacts) and vertical (significance/pulls)
 //!   multi-series parameter summaries with optional signed bars and reference bands.
 
+/// What every archetype module offers around its `compile`, which turns the JSON object into a [`FigureSpec`].
+macro_rules! entry_points {
+    ($spec:ident, $name:literal) => {
+        #[doc = concat!("Parsed `", $name, "` specification holding its compiled [`FigureSpec`].")]
+        #[derive(Debug, Clone)]
+        pub struct $spec {
+            pub figure: FigureSpec,
+        }
+
+        impl $spec {
+            pub fn from_json(text: &str) -> Result<Self, String> {
+                compile_json(text).map(|figure| Self { figure })
+            }
+
+            pub fn from_value(v: &Value) -> Result<Self, String> {
+                compile_value(v).map(|figure| Self { figure })
+            }
+        }
+
+        #[doc = concat!("Compile a `", $name, "` JSON string into a [`FigureSpec`].")]
+        pub fn compile_json(text: &str) -> Result<FigureSpec, String> {
+            let v: Value = serde_json::from_str(text)
+                .map_err(|e| format!(concat!("invalid ", $name, " JSON: {}"), e))?;
+            compile_value(&v)
+        }
+
+        #[doc = concat!("Render a `", $name, "` JSON string via [`crate::scene::draw`].")]
+        pub fn draw_json(text: &str) -> Result<Canvas, String> {
+            draw(&compile_json(text)?)
+        }
+
+        #[doc = concat!("Compile a `", $name, "` [`serde_json::Value`] into a [`FigureSpec`].")]
+        pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
+            compile(
+                v.as_object()
+                    .ok_or(concat!($name, " spec must be a JSON object"))?,
+            )
+        }
+    };
+}
+
 pub mod curve1d;
 pub mod dist1d;
 pub mod plane2d;
 pub mod summary1d;
 pub mod table2d;
 
+use std::fmt::Arguments;
+
 use serde_json::{json, Map, Value};
 
 use crate::json::Fields as _;
 use crate::render::Canvas;
+use crate::scene::fields::{number_list, ErrorPair, SceneFields as _};
 use crate::scene::{draw, FigureSpec};
+use crate::shapes::garwood;
 use crate::stats::{beta_incomplete, gamma_p, normal_quantile};
 
 /// Names of the 5 core semantic archetypes.
@@ -58,36 +103,224 @@ pub fn draw_json(kind: &str, text: &str) -> Result<Canvas, String> {
     draw(&spec)
 }
 
-// ---------------------------------------------------------------------------
-// Shared JSON-to-FigureSpec IR helpers (zero drawing code)
-// ---------------------------------------------------------------------------
+type Object = Map<String, Value>;
 
-pub(crate) fn parse_root_object(text: &str, kind: &str) -> Result<Value, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("invalid {kind} JSON: {e}"))?;
-    if !v.is_object() {
-        return Err(format!("{kind} spec must be a JSON object"));
+/// The object of a `json!({..})` literal.
+fn object(literal: Value) -> Object {
+    match literal {
+        Value::Object(fields) => fields,
+        _ => Object::new(),
     }
-    Ok(v)
 }
 
-pub(crate) fn copy_if_present(
-    dst: &mut Map<String, Value>,
-    src: &Map<String, Value>,
-    keys: &[&str],
-) {
-    for &k in keys {
-        if let Some(val) = src.get(k) {
-            if !val.is_null() {
-                dst.insert(k.to_string(), val.clone());
-            }
+fn as_object<'a>(v: &'a Value, name: Arguments) -> Result<&'a Object, String> {
+    v.as_object()
+        .ok_or_else(|| format!("{name} must be a JSON object"))
+}
+
+/// The entries of the list at `key`; none if there is no list.
+fn list<'a>(src: &'a Object, key: &str) -> &'a [Value] {
+    src.array_at(key).map_or(&[], Vec::as_slice)
+}
+
+/// The field at `key` as it is, even `null`, or `default` if it is not there.
+fn field_or(src: &Object, key: &str, default: impl Into<Value>) -> Value {
+    src.get(key).cloned().unwrap_or_else(|| default.into())
+}
+
+fn string_list(
+    list: &[Value],
+    not_a_string: impl Fn(usize) -> String,
+) -> Result<Vec<String>, String> {
+    list.iter()
+        .enumerate()
+        .map(|(i, v)| v.as_str().map(String::from).ok_or_else(|| not_a_string(i)))
+        .collect()
+}
+
+fn copy_if_present(dst: &mut Object, src: &Object, keys: &[&str]) {
+    for &key in keys {
+        if let Some(value) = src.given(key) {
+            dst.insert(key.to_string(), value.clone());
         }
     }
 }
 
-/// Copy standard top-level figure chrome & theme fields into a Scene IR root object.
-pub(crate) fn copy_figure_meta(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
+/// The numbers at `values`, which `owner` must have.
+fn required_values(src: &Object, owner: &str) -> Result<Vec<f64>, String> {
+    let values = src
+        .get("values")
+        .ok_or_else(|| format!("{owner} missing \"values\""))?;
+    number_list(values, format_args!("{owner}.values"))
+}
+
+/// The errors of `n` values from the fields `keys`: symmetric, lower and upper.
+fn errors_of(
+    src: &Object,
+    owner: &str,
+    keys: [&str; 3],
+    n: usize,
+) -> Result<Option<ErrorPair>, String> {
+    let pair = src.error_pair(owner, keys)?;
+    if let Some((lo, hi)) = &pair {
+        for (key, side) in [(keys[1], lo), (keys[2], hi)] {
+            if side.len() != n {
+                return Err(format!("{owner}.{key} length ({}) != {n}", side.len()));
+            }
+        }
+    }
+    Ok(pair)
+}
+
+const ERRORS: [&str; 3] = ["errors", "errors_lo", "errors_hi"];
+
+/// Give `layer` the fields `{name}_lo` and `{name}_hi`.
+fn insert_pair(layer: &mut Object, name: &str, (lo, hi): &ErrorPair) {
+    layer.insert(format!("{name}_lo"), json!(lo));
+    layer.insert(format!("{name}_hi"), json!(hi));
+}
+
+/// The errors that counting gives `values`, by the name of an `error_mode`.
+fn counting_errors(mode: &str, values: &[f64]) -> Option<ErrorPair> {
+    match mode {
+        "garwood" | "poisson" => Some(values.iter().map(|&n| garwood(n)).unzip()),
+        "sqrt" | "symmetric" => {
+            let root = |&n: &f64| if n > 0.0 { n.sqrt() } else { 0.0 };
+            let errors: Vec<f64> = values.iter().map(root).collect();
+            Some((errors.clone(), errors))
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layers, axes and figures as scene JSON. The scene parser reads a field that is `null` as one that is not there, so
+// what a spec leaves out can stand in a `json!` literal as `None`.
+// ---------------------------------------------------------------------------
+
+/// `src` as a scene layer of this kind, at `zorder` unless it says otherwise.
+fn as_layer(src: &Object, kind: &str, zorder: f64) -> Object {
+    let mut layer = src.clone();
+    layer.insert("kind".into(), json!(kind));
+    layer.entry("zorder").or_insert_with(|| json!(zorder));
+    layer
+}
+
+/// The objects in the list at `key` as scene layers of this kind. `owner` goes before the key in error messages.
+fn push_layers(
+    layers: &mut Vec<Value>,
+    src: &Object,
+    owner: &str,
+    key: &str,
+    kind: &str,
+    zorder: f64,
+) -> Result<(), String> {
+    for (i, item) in list(src, key).iter().enumerate() {
+        let item = item
+            .as_object()
+            .ok_or_else(|| format!("{owner}{key}[{i}] must be an object"))?;
+        layers.push(as_layer(item, kind, zorder).into());
+    }
+    Ok(())
+}
+
+/// The `vlines` and `hlines` of `src`, each a number or an object, as scene layers.
+fn push_lines(layers: &mut Vec<Value>, src: &Object, zorder: f64) -> Result<(), String> {
+    let nothing = Object::new();
+    for (key, kind, axis, own_fields) in [
+        ("vlines", "vline", "x", ["label_y", "label_angle"]),
+        ("hlines", "hline", "y", ["label_x", "axis"]),
+    ] {
+        for (i, item) in list(src, key).iter().enumerate() {
+            let (position, fields) = match item {
+                Value::Object(fields) => {
+                    let position = fields.first_of(&[axis, "pos", "value"]);
+                    let missing = || format!("{key}[{i}] missing numeric \"{axis}\"");
+                    (
+                        position.and_then(Value::as_f64).ok_or_else(missing)?,
+                        fields,
+                    )
+                }
+                _ => {
+                    let invalid = || format!("{key}[{i}] must be a number or object");
+                    (item.as_f64().ok_or_else(invalid)?, &nothing)
+                }
+            };
+            let mut line = object(json!({
+                "kind": kind,
+                "zorder": zorder,
+                "style": fields.first_of(&["style", "line_style"]),
+                "width": fields.first_of(&["width", "line_width"]),
+            }));
+            line.insert(axis.into(), json!(position));
+            copy_if_present(&mut line, fields, &["color", "label", "zorder"]);
+            copy_if_present(&mut line, fields, &own_fields);
+            layers.push(line.into());
+        }
+    }
+    Ok(())
+}
+
+/// The reference lines, spans, arrows and annotations that a main panel can have.
+fn push_marks(layers: &mut Vec<Value>, src: &Object) -> Result<(), String> {
+    push_lines(layers, src, 7.0)?;
+    push_layers(layers, src, "", "vspans", "vspan", 2.0)?;
+    push_layers(layers, src, "", "hspans", "hspan", 2.0)?;
+    push_layers(layers, src, "", "arrows", "arrow", 12.0)?;
+    push_layers(layers, src, "", "annotations", "annotation", 14.0)
+}
+
+/// The `legend` of a panel: the field itself, or else one made of the flat `legend_*` fields.
+fn legend_value(src: &Object) -> Option<Value> {
+    if let Some(legend) = src.given("legend") {
+        return Some(legend.clone());
+    }
+    let keys = [
+        "pos", "ncol", "title", "frame", "alpha", "bg", "size", "entries",
+    ];
+    let legend: Object = keys
+        .iter()
+        .filter_map(|&key| Some((key.into(), src.get(&format!("legend_{key}"))?.clone())))
+        .collect();
+    (!legend.is_empty()).then_some(Value::Object(legend))
+}
+
+fn axis(title: Option<&str>, range: Option<(f64, f64)>, log: bool) -> Object {
+    object(json!({"title": title, "range": range, "log": log}))
+}
+
+/// The panel of `fields` with its layers.
+fn panel(fields: Value, layers: Vec<Value>) -> Value {
+    let mut panel = object(fields);
+    panel.insert("layers".into(), Value::Array(layers));
+    panel.into()
+}
+
+/// The grid of a lower pad: its own, or that of the figure, or lines across.
+fn pad_grid(pad: &Object, figure: &Object) -> Value {
+    match pad.get("grid").or_else(|| figure.get("grid")) {
+        None | Some(Value::Null) => json!({"x": false, "y": true}),
+        Some(grid) => grid.clone(),
+    }
+}
+
+/// The dashed line at 1 that ratios are read against.
+fn unity_line() -> Value {
+    json!({
+        "kind": "hline",
+        "y": 1.0,
+        "color": "#555555",
+        "style": "dashed",
+        "width": 1.2,
+        "zorder": 3.0
+    })
+}
+
+/// The titles, labels, theme and size that every archetype passes on to the scene.
+fn figure_fields(src: &Object) -> Object {
+    let mut figure = Object::new();
     copy_if_present(
-        dst,
+        &mut figure,
         src,
         &[
             "width",
@@ -108,315 +341,38 @@ pub(crate) fn copy_figure_meta(dst: &mut Map<String, Value>, src: &Map<String, V
             "title_align",
         ],
     );
+    figure
 }
 
-pub(crate) fn parse_f64_vec(v: &Value, field: &str) -> Result<Vec<f64>, String> {
-    let arr = v
-        .as_array()
-        .ok_or_else(|| format!("\"{field}\" must be an array of numbers"))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for (i, item) in arr.iter().enumerate() {
-        if item.is_null() {
-            out.push(f64::NAN);
-        } else if let Some(x) = item.as_f64() {
-            out.push(x);
-        } else {
-            return Err(format!("\"{field}\"[{i}] is not a number"));
-        }
-    }
-    Ok(out)
+/// The figure with the chrome of `src` and one panel, if need be with insets.
+fn single_figure(mut fields: Object, panels: Vec<Value>) -> Result<FigureSpec, String> {
+    fields.insert("layout".into(), json!({"kind": "single"}));
+    fields.insert("panels".into(), Value::Array(panels));
+    FigureSpec::from_value(&fields.into())
 }
 
-pub(crate) fn parse_opt_f64_vec(
-    v: Option<&Value>,
-    field: &str,
-) -> Result<Option<Vec<f64>>, String> {
-    match v {
-        None | Some(Value::Null) => Ok(None),
-        Some(val) => parse_f64_vec(val, field).map(Some),
+/// The figure of a main panel over lower pads, given with their heights.
+fn stacked_figure(src: &Object, pads: Vec<(Value, f64)>) -> Result<FigureSpec, String> {
+    let (panels, heights): (Vec<Value>, Vec<f64>) = pads.into_iter().unzip();
+    let mut fields = figure_fields(src);
+    if panels.len() == 1 {
+        return single_figure(fields, panels);
     }
-}
-
-pub(crate) fn f64_slice_to_json(vals: &[f64]) -> Value {
-    Value::Array(
-        vals.iter()
-            .map(|&x| if x.is_finite() { json!(x) } else { Value::Null })
-            .collect(),
-    )
-}
-
-/// Normalize a `vlines` array (numbers or objects) into `{"kind": "vline", ...}` Scene layers.
-pub(crate) fn push_vlines(
-    layers: &mut Vec<Value>,
-    v: Option<&Value>,
-    default_z: f64,
-) -> Result<(), String> {
-    let Some(arr) = v.and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for (i, item) in arr.iter().enumerate() {
-        let mut obj = Map::new();
-        obj.insert("kind".into(), json!("vline"));
-        obj.insert("zorder".into(), json!(default_z));
-        if let Some(x) = item.as_f64() {
-            obj.insert("x".into(), json!(x));
-        } else if let Some(src) = item.as_object() {
-            let x = src
-                .first_of(&["x", "pos", "value"])
-                .and_then(Value::as_f64)
-                .ok_or_else(|| format!("vlines[{i}] missing numeric \"x\""))?;
-            obj.insert("x".into(), json!(x));
-            copy_if_present(
-                &mut obj,
-                src,
-                &[
-                    "color",
-                    "style",
-                    "width",
-                    "label",
-                    "label_y",
-                    "label_angle",
-                    "zorder",
-                ],
-            );
-            if !src.contains_key("style") {
-                if let Some(ls) = src.get("line_style") {
-                    obj.insert("style".into(), ls.clone());
-                }
-            }
-            if !src.contains_key("width") {
-                if let Some(lw) = src.get("line_width") {
-                    obj.insert("width".into(), lw.clone());
-                }
-            }
-        } else {
-            return Err(format!("vlines[{i}] must be a number or object"));
-        }
-        layers.push(Value::Object(obj));
-    }
-    Ok(())
-}
-
-/// Normalize an `hlines` array (numbers or objects) into `{"kind": "hline", ...}` Scene layers.
-pub(crate) fn push_hlines(
-    layers: &mut Vec<Value>,
-    v: Option<&Value>,
-    default_z: f64,
-) -> Result<(), String> {
-    let Some(arr) = v.and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for (i, item) in arr.iter().enumerate() {
-        let mut obj = Map::new();
-        obj.insert("kind".into(), json!("hline"));
-        obj.insert("zorder".into(), json!(default_z));
-        if let Some(y) = item.as_f64() {
-            obj.insert("y".into(), json!(y));
-        } else if let Some(src) = item.as_object() {
-            let y = src
-                .first_of(&["y", "pos", "value"])
-                .and_then(Value::as_f64)
-                .ok_or_else(|| format!("hlines[{i}] missing numeric \"y\""))?;
-            obj.insert("y".into(), json!(y));
-            copy_if_present(
-                &mut obj,
-                src,
-                &[
-                    "color", "style", "width", "label", "label_x", "axis", "zorder",
-                ],
-            );
-            if !src.contains_key("style") {
-                if let Some(ls) = src.get("line_style") {
-                    obj.insert("style".into(), ls.clone());
-                }
-            }
-            if !src.contains_key("width") {
-                if let Some(lw) = src.get("line_width") {
-                    obj.insert("width".into(), lw.clone());
-                }
-            }
-        } else {
-            return Err(format!("hlines[{i}] must be a number or object"));
-        }
-        layers.push(Value::Object(obj));
-    }
-    Ok(())
-}
-
-/// Normalize a `vspans` array into `{"kind": "vspan", ...}` Scene layers.
-pub(crate) fn push_vspans(
-    layers: &mut Vec<Value>,
-    v: Option<&Value>,
-    default_z: f64,
-) -> Result<(), String> {
-    let Some(arr) = v.and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for (i, item) in arr.iter().enumerate() {
-        let Some(src) = item.as_object() else {
-            return Err(format!("vspans[{i}] must be an object"));
-        };
-        let mut obj = src.clone();
-        obj.insert("kind".into(), json!("vspan"));
-        obj.entry("zorder").or_insert_with(|| json!(default_z));
-        layers.push(Value::Object(obj));
-    }
-    Ok(())
-}
-
-/// Normalize an `hspans` array into `{"kind": "hspan", ...}` Scene layers.
-pub(crate) fn push_hspans(
-    layers: &mut Vec<Value>,
-    v: Option<&Value>,
-    default_z: f64,
-) -> Result<(), String> {
-    let Some(arr) = v.and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for (i, item) in arr.iter().enumerate() {
-        let Some(src) = item.as_object() else {
-            return Err(format!("hspans[{i}] must be an object"));
-        };
-        let mut obj = src.clone();
-        obj.insert("kind".into(), json!("hspan"));
-        obj.entry("zorder").or_insert_with(|| json!(default_z));
-        layers.push(Value::Object(obj));
-    }
-    Ok(())
-}
-
-/// Normalize an `arrows` array into `{"kind": "arrow", ...}` Scene layers.
-pub(crate) fn push_arrows(
-    layers: &mut Vec<Value>,
-    v: Option<&Value>,
-    default_z: f64,
-) -> Result<(), String> {
-    let Some(arr) = v.and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for (i, item) in arr.iter().enumerate() {
-        let Some(src) = item.as_object() else {
-            return Err(format!("arrows[{i}] must be an object"));
-        };
-        let mut obj = src.clone();
-        obj.insert("kind".into(), json!("arrow"));
-        obj.entry("zorder").or_insert_with(|| json!(default_z));
-        layers.push(Value::Object(obj));
-    }
-    Ok(())
-}
-
-/// Normalize an `annotations` array into `{"kind": "annotation", ...}` Scene layers.
-pub(crate) fn push_annotations(
-    layers: &mut Vec<Value>,
-    v: Option<&Value>,
-    default_z: f64,
-) -> Result<(), String> {
-    let Some(arr) = v.and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for (i, item) in arr.iter().enumerate() {
-        let Some(src) = item.as_object() else {
-            return Err(format!("annotations[{i}] must be an object"));
-        };
-        let mut obj = src.clone();
-        obj.insert("kind".into(), json!("annotation"));
-        obj.entry("zorder").or_insert_with(|| json!(default_z));
-        layers.push(Value::Object(obj));
-    }
-    Ok(())
-}
-
-/// Build a Scene `legend` value from either a structured `"legend"` field or flat `legend_*` fields.
-pub(crate) fn build_legend_value(src: &Map<String, Value>) -> Option<Value> {
-    if let Some(leg) = src.get("legend") {
-        if !leg.is_null() {
-            return Some(leg.clone());
-        }
-    }
-    let mut obj = Map::new();
-    if let Some(pos) = src.get("legend_pos") {
-        obj.insert("pos".into(), pos.clone());
-    }
-    if let Some(ncol) = src.get("legend_ncol") {
-        obj.insert("ncol".into(), ncol.clone());
-    }
-    if let Some(title) = src.get("legend_title") {
-        obj.insert("title".into(), title.clone());
-    }
-    if let Some(frame) = src.get("legend_frame") {
-        obj.insert("frame".into(), frame.clone());
-    }
-    if let Some(alpha) = src.get("legend_alpha") {
-        obj.insert("alpha".into(), alpha.clone());
-    }
-    if let Some(bg) = src.get("legend_bg") {
-        obj.insert("bg".into(), bg.clone());
-    }
-    if let Some(size) = src.get("legend_size") {
-        obj.insert("size".into(), size.clone());
-    }
-    if let Some(entries) = src.get("legend_entries") {
-        obj.insert("entries".into(), entries.clone());
-    }
-    if obj.is_empty() {
-        None
-    } else {
-        Some(Value::Object(obj))
-    }
-}
-
-pub(crate) type ErrorPair = (Vec<f64>, Vec<f64>);
-
-/// Resolve symmetric or asymmetric `(lo, hi)` error arrays from an object.
-pub(crate) fn resolve_sym_or_asym(
-    obj: &Value,
-    n: usize,
-    sym_key: &str,
-    lo_key: &str,
-    hi_key: &str,
-    ctx: &str,
-) -> Result<Option<ErrorPair>, String> {
-    let elo = parse_opt_f64_vec(obj.get(lo_key), &format!("{ctx}.{lo_key}"))?;
-    let ehi = parse_opt_f64_vec(obj.get(hi_key), &format!("{ctx}.{hi_key}"))?;
-    let sym = parse_opt_f64_vec(obj.get(sym_key), &format!("{ctx}.{sym_key}"))?;
-    let pair = match (elo, ehi, sym) {
-        (Some(l), Some(h), _) => Some((l, h)),
-        (Some(l), None, Some(s)) => Some((l, s)),
-        (None, Some(h), Some(s)) => Some((s, h)),
-        (Some(l), None, None) => Some((l.clone(), l)),
-        (None, Some(h), None) => Some((h.clone(), h)),
-        (None, None, Some(s)) => Some((s.clone(), s)),
-        (None, None, None) => None,
-    };
-    if let Some((ref l, ref h)) = pair {
-        if l.len() != n {
-            return Err(format!("{ctx}.{lo_key} length ({}) != {n}", l.len()));
-        }
-        if h.len() != n {
-            return Err(format!("{ctx}.{hi_key} length ({}) != {n}", h.len()));
-        }
-    }
-    Ok(pair)
+    fields.insert(
+        "layout".into(),
+        json!({"kind": "stack_v", "heights": heights, "shared_x": true, "gap": 10.0}),
+    );
+    fields.insert("panels".into(), Value::Array(panels));
+    FigureSpec::from_value(&fields.into())
 }
 
 // ---------------------------------------------------------------------------
 // Shared HEP statistical helpers for auto-computed pads
 // ---------------------------------------------------------------------------
 
-/// Asymptotic signed Cowan–Cranmer–Gross–Vitells (2011) significance with background uncertainty.
+/// Asymptotic signed Cowan–Cranmer–Gross–Vitells (2011) significance of `obs` against `b ± sigma_b` with `b > 0`.
 fn ccgv_asymptotic_significance(obs: f64, b: f64, sigma_b: f64) -> f64 {
-    if !(obs.is_finite() && b.is_finite() && b > 0.0 && obs >= 0.0) {
-        return 0.0;
-    }
-    let sign = if obs > b {
-        1.0
-    } else if obs < b {
-        -1.0
-    } else {
-        return 0.0;
-    };
-    let s2 = (sigma_b.max(0.0)).powi(2);
+    let s2 = sigma_b.powi(2);
     let q = if s2 <= 1e-18 * b * b {
         let term = if obs > 0.0 {
             obs * (obs / b).ln() - (obs - b)
@@ -435,69 +391,56 @@ fn ccgv_asymptotic_significance(obs: f64, b: f64, sigma_b: f64) -> f64 {
         let term2 = if arg > 0.0 { (b2 / s2) * arg.ln() } else { 0.0 };
         2.0 * (term1 - term2).max(0.0)
     };
-    sign * q.sqrt()
+    if obs > b {
+        q.sqrt()
+    } else {
+        -q.sqrt()
+    }
 }
 
 /// Exact signed Cousins–Highland / Poisson-Gamma significance (`obs` observed counts vs expected
 /// background `b ± sigma_b`), following Choudalakis & Casadei (Eur. Phys. J. Plus 127 (2012) 25)
 /// and ATLAS/CMS `RooStats::NumberCountingUtils`, with smooth CCGV asymptotic fallback in extreme
 /// tails where the regularized beta/gamma p-value underflows IEEE-754 double precision.
-pub(crate) fn cousins_highland_significance(obs: f64, b: f64, sigma_b: f64) -> f64 {
+fn cousins_highland_significance(obs: f64, b: f64, sigma_b: f64) -> f64 {
     if !(obs.is_finite() && b.is_finite() && b > 0.0 && obs >= 0.0) {
         return 0.0;
     }
     if (obs - b).abs() <= 1e-12 * b.max(1.0) {
         return 0.0;
     }
-    let sb = if sigma_b.is_finite() && sigma_b > 0.0 {
+    let excess = obs > b;
+    let sigma_b = if sigma_b.is_finite() && sigma_b > 1e-9 * b {
         sigma_b
     } else {
         0.0
     };
-    if sb <= 1e-9 * b {
+    let p = if sigma_b == 0.0 {
         // Exact Poisson tail via regularized lower incomplete gamma P(a, x)
-        if obs > b {
-            let p = gamma_p(obs, b);
-            if p > 0.0 && p < 0.5 {
-                -normal_quantile(p)
-            } else if p <= 0.0 {
-                ccgv_asymptotic_significance(obs, b, 0.0)
-            } else {
-                0.0
-            }
+        if excess {
+            gamma_p(obs, b)
         } else {
-            let p = 1.0 - gamma_p(obs + 1.0, b);
-            if p > 0.0 && p < 0.5 {
-                normal_quantile(p)
-            } else if p <= 0.0 {
-                ccgv_asymptotic_significance(obs, b, 0.0)
-            } else {
-                0.0
-            }
+            1.0 - gamma_p(obs + 1.0, b)
         }
     } else {
         // Poisson-Gamma (Cousins-Highland) binomial tail: tau = b / sigma_b^2, m = b^2 / sigma_b^2
-        let tau = b / (sb * sb);
+        let tau = b / (sigma_b * sigma_b);
         let m = b * tau;
-        if obs > b {
-            let p = beta_incomplete(1.0 / (1.0 + tau), obs, m + 1.0);
-            if p > 0.0 && p < 0.5 {
-                -normal_quantile(p)
-            } else if p <= 0.0 {
-                ccgv_asymptotic_significance(obs, b, sb)
-            } else {
-                0.0
-            }
+        let x = 1.0 / (1.0 + tau);
+        if excess {
+            beta_incomplete(x, obs, m + 1.0)
         } else {
-            let p = 1.0 - beta_incomplete(1.0 / (1.0 + tau), obs + 1.0, m + 1.0);
-            if p > 0.0 && p < 0.5 {
-                normal_quantile(p)
-            } else if p <= 0.0 {
-                ccgv_asymptotic_significance(obs, b, sb)
-            } else {
-                0.0
-            }
+            1.0 - beta_incomplete(x, obs + 1.0, m + 1.0)
         }
+    };
+    if p <= 0.0 {
+        ccgv_asymptotic_significance(obs, b, sigma_b)
+    } else if p >= 0.5 || p.is_nan() {
+        0.0
+    } else if excess {
+        -normal_quantile(p)
+    } else {
+        normal_quantile(p)
     }
 }
 

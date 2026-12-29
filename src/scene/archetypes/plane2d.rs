@@ -4,15 +4,16 @@
 //! Compiles directly into [`crate::scene::FigureSpec`] and renders exclusively via
 //! [`crate::scene::draw`] with zero duplicated drawing code.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::json::Fields as _;
 use crate::render::Canvas;
+use crate::scene::fields::{number_list, number_pair, SceneFields as _};
 use crate::scene::{draw, FigureSpec};
 
 use super::{
-    build_legend_value, copy_figure_meta, copy_if_present, parse_f64_vec, parse_root_object,
-    push_annotations, push_arrows, push_hlines, push_hspans, push_vlines, push_vspans,
+    as_layer, as_object, axis, copy_if_present, field_or, figure_fields, legend_value, list,
+    object, panel, push_layers, push_lines, single_figure, Object,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema plane2d`.
@@ -118,963 +119,592 @@ pub const SCHEMA: &str = r##"{
   }
 }"##;
 
-/// Parsed `plane2d` specification holding its compiled [`FigureSpec`].
-#[derive(Debug, Clone)]
-pub struct Plane2dSpec {
-    pub figure: FigureSpec,
-}
+entry_points!(Plane2dSpec, "plane2d");
 
-impl Plane2dSpec {
-    pub fn from_json(text: &str) -> Result<Self, String> {
-        Ok(Self {
-            figure: compile_json(text)?,
-        })
-    }
-
-    pub fn from_value(v: &Value) -> Result<Self, String> {
-        Ok(Self {
-            figure: compile_value(v)?,
-        })
-    }
-}
-
-/// Compile a `plane2d` JSON string into a [`FigureSpec`].
-pub fn compile_json(text: &str) -> Result<FigureSpec, String> {
-    let v = parse_root_object(text, "plane2d")?;
-    compile_value(&v)
-}
-
-/// Render a `plane2d` JSON string via [`crate::scene::draw`].
-pub fn draw_json(text: &str) -> Result<Canvas, String> {
-    let spec = compile_json(text)?;
-    draw(&spec)
-}
-
-/// Compile a `plane2d` [`serde_json::Value`] into a [`FigureSpec`].
-pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
-    let obj = v
-        .as_object()
-        .ok_or_else(|| "plane2d spec must be a JSON object".to_string())?;
-
-    let x_range = obj.range_at("x_range");
-    let y_range = obj.range_at("y_range");
-    let log_x = obj.bool_at("log_x").unwrap_or(false);
-    let log_y = obj.bool_at("log_y").unwrap_or(false);
-
-    // Estimate bounds `(xmin, xmax, ymin, ymax)` so `forbidden_wedge` works even when ranges are auto-inferred.
-    let bounds = estimate_plane_bounds(obj, x_range, y_range);
-    let mut main_layers = compile_plane_layers(obj, bounds, log_x, log_y)?;
-
-    // Ensure panel isn't completely empty
-    if main_layers.is_empty() && obj.get("heatmap").is_none() {
+fn compile(spec: &Object) -> Result<FigureSpec, String> {
+    let plane = Plane::new(spec, None);
+    let layers = plane.layers()?;
+    if layers.is_empty() && !spec.contains_key("heatmap") {
         return Err(
             "plane2d requires at least one of \"heatmap\", \"contours\", \"iso_contours\", \"bands\", or \"regions\""
                 .into(),
         );
     }
+    let inset = spec
+        .given("inset")
+        .map(|inset| inset_panel(&plane, inset, &layers))
+        .transpose()?;
 
-    // Check whether sidebar claims panel 0's legend so we don't draw a duplicate inside-panel legend.
-    let sidebar_claims_panel0 = obj
-        .get("sidebar")
-        .and_then(|s| s.get("blocks"))
-        .and_then(Value::as_array)
-        .is_some_and(|blks| {
-            blks.iter().any(|b| {
-                b.str_at("kind")
-                    .is_some_and(|k| k.eq_ignore_ascii_case("legend"))
-                    && b.get("panel").and_then(Value::as_u64).unwrap_or(0) == 0
-            })
-        });
-
-    let mut main_panel = Map::new();
-    main_panel.insert("id".into(), json!("main"));
-    if let Some(title) = obj.str_at("title").filter(|s| !s.is_empty()) {
-        main_panel.insert("title".into(), json!(title));
-    }
-
-    let mut x_axis = Map::new();
-    if let Some(xt) = obj.str_at("x_title") {
-        x_axis.insert("title".into(), json!(xt));
-    }
-    if let Some((lo, hi)) = x_range {
-        x_axis.insert("range".into(), json!([lo, hi]));
-    }
-    if log_x {
-        x_axis.insert("log".into(), json!(true));
-    }
-    main_panel.insert("x_axis".into(), Value::Object(x_axis));
-
-    let mut y_axis = Map::new();
-    if let Some(yt) = obj.str_at("y_title") {
-        y_axis.insert("title".into(), json!(yt));
-    }
-    if let Some((lo, hi)) = y_range {
-        y_axis.insert("range".into(), json!([lo, hi]));
-    }
-    if log_y {
-        y_axis.insert("log".into(), json!(true));
-    }
-    main_panel.insert("y_axis".into(), Value::Object(y_axis));
-
-    copy_if_present(
-        &mut main_panel,
-        obj,
-        &["x2_axis", "y2_axis", "grid", "colorbar"],
+    // A legend in the sidebar takes the place of the one inside the panel.
+    let sidebar_blocks = spec.get("sidebar").and_then(|s| s.array_at("blocks"));
+    let has_sidebar_legend = sidebar_blocks.into_iter().flatten().any(|block| {
+        block
+            .str_at("kind")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("legend"))
+            && block.count_at("panel").unwrap_or(0) == 0
+    });
+    let legend = legend_value(spec).or_else(|| has_sidebar_legend.then(|| json!({"pos": "none"})));
+    let main = panel(
+        json!({
+            "id": "main",
+            "title": spec.get("title"),
+            "x_axis": plane.x_axis(),
+            "y_axis": plane.y_axis(),
+            "x2_axis": spec.get("x2_axis"),
+            "y2_axis": spec.get("y2_axis"),
+            "grid": spec.get("grid"),
+            "colorbar": spec.get("colorbar"),
+            "legend": legend,
+        }),
+        layers,
     );
+    let mut figure = figure_fields(spec);
+    copy_if_present(&mut figure, spec, &["sidebar"]);
+    single_figure(figure, [main].into_iter().chain(inset).collect())
+}
 
-    if let Some(leg) = build_legend_value(obj) {
-        main_panel.insert("legend".into(), leg);
-    } else if sidebar_claims_panel0 {
-        main_panel.insert("legend".into(), json!({ "pos": "none" }));
-    }
-
-    // Optional zoomed inset panel
-    let mut panels: Vec<Value> = Vec::new();
-    let inset_panel_opt = if let Some(ins_val) = obj.get("inset").filter(|x| !x.is_null()) {
-        let ins_obj = ins_val
-            .as_object()
-            .ok_or_else(|| "plane2d \"inset\" must be a JSON object".to_string())?;
-        let rect = ins_obj
-            .get("rect")
-            .cloned()
-            .unwrap_or_else(|| json!([0.56, 0.08, 0.40, 0.34]));
-        let ins_xr = ins_obj.range_at("x_range").or(x_range);
-        let ins_yr = ins_obj.range_at("y_range").or(y_range);
-        let ins_log_x = ins_obj.bool_at("log_x").unwrap_or(log_x);
-        let ins_log_y = ins_obj.bool_at("log_y").unwrap_or(log_y);
-        let ins_bounds = estimate_plane_bounds(ins_obj, ins_xr, ins_yr);
-
-        let has_own_content = ins_obj.contains_key("layers")
-            || ins_obj.contains_key("heatmap")
-            || ins_obj.contains_key("contours")
-            || ins_obj.contains_key("iso_contours")
-            || ins_obj.contains_key("bands")
-            || ins_obj.contains_key("regions");
-
-        let ins_layers = if let Some(explicit_layers) = ins_obj.array_at("layers") {
-            explicit_layers.clone()
-        } else if has_own_content {
-            compile_plane_layers(ins_obj, ins_bounds, ins_log_x, ins_log_y)?
-        } else {
-            // Automatically mirror parent data layers into the zoomed inset (stripping legend labels & text).
-            main_layers
-                .iter()
-                .filter(|l| !matches!(l.str_at("kind"), Some("annotation" | "arrow")))
-                .map(|l| {
-                    let mut c = l.clone();
-                    if let Some(m) = c.as_object_mut() {
-                        m.remove("label");
-                        m.remove("legend_label");
-                        m.remove("text");
-                    }
-                    c
-                })
-                .collect()
-        };
-
-        let mut ins_p = Map::new();
-        ins_p.insert("id".into(), json!("inset"));
-        ins_p.insert("inset".into(), json!({ "parent": 0, "rect": rect }));
-        if let Some(t) = ins_obj.str_at("title").filter(|s| !s.is_empty()) {
-            ins_p.insert("title".into(), json!(t));
-        }
-        let mut ix = Map::new();
-        if let Some(xt) = ins_obj.str_at("x_title") {
-            ix.insert("title".into(), json!(xt));
-        }
-        if let Some((lo, hi)) = ins_xr {
-            ix.insert("range".into(), json!([lo, hi]));
-        }
-        if ins_log_x {
-            ix.insert("log".into(), json!(true));
-        }
-        ins_p.insert("x_axis".into(), Value::Object(ix));
-
-        let mut iy = Map::new();
-        if let Some(yt) = ins_obj.str_at("y_title") {
-            iy.insert("title".into(), json!(yt));
-        }
-        if let Some((lo, hi)) = ins_yr {
-            iy.insert("range".into(), json!([lo, hi]));
-        }
-        if ins_log_y {
-            iy.insert("log".into(), json!(true));
-        }
-        ins_p.insert("y_axis".into(), Value::Object(iy));
-
-        if let Some(g) = ins_obj.get("grid").filter(|x| !x.is_null()) {
-            ins_p.insert("grid".into(), g.clone());
-        } else {
-            ins_p.insert("grid".into(), json!({ "x": true, "y": true }));
-        }
-        if let Some(cb) = ins_obj.get("colorbar").filter(|x| !x.is_null()) {
-            ins_p.insert("colorbar".into(), cb.clone());
-        } else if let Some(parent_cb) = obj.get("colorbar").filter(|x| !x.is_null()) {
-            // Preserve identical colour mapping in mirrored heatmap insets without drawing a second colorbar.
-            if let Some(mut cm) = parent_cb.as_object().cloned() {
-                cm.insert("show".into(), json!(false));
-                ins_p.insert("colorbar".into(), Value::Object(cm));
-            }
-        }
-        ins_p.insert(
-            "legend".into(),
-            ins_obj
-                .get("legend")
-                .filter(|x| !x.is_null())
-                .cloned()
-                .unwrap_or_else(|| json!({ "pos": "none" })),
-        );
-        ins_p.insert("layers".into(), Value::Array(ins_layers));
-        Some(Value::Object(ins_p))
+/// The zoomed panel inside the main one. Without layers of its own it repeats those of the main panel.
+fn inset_panel(main: &Plane, inset: &Value, main_layers: &[Value]) -> Result<Value, String> {
+    let spec = as_object(inset, format_args!("plane2d \"inset\""))?;
+    let plane = Plane::new(spec, Some(main));
+    let own_content = [
+        "layers",
+        "heatmap",
+        "contours",
+        "iso_contours",
+        "bands",
+        "regions",
+    ];
+    let layers = if let Some(layers) = spec.array_at("layers") {
+        layers.clone()
+    } else if own_content.iter().any(|key| spec.contains_key(*key)) {
+        plane.layers()?
     } else {
-        None
+        let mut layers = main_layers.to_vec();
+        layers.retain(|layer| !matches!(layer.str_at("kind"), Some("annotation" | "arrow")));
+        for layer in layers.iter_mut().filter_map(Value::as_object_mut) {
+            for text in ["label", "legend_label", "text"] {
+                layer.remove(text);
+            }
+        }
+        layers
     };
-
-    main_panel.insert(
-        "layers".into(),
-        Value::Array(std::mem::take(&mut main_layers)),
-    );
-    panels.push(Value::Object(main_panel));
-    if let Some(ins) = inset_panel_opt {
-        panels.push(ins);
-    }
-
-    let mut fig = Map::new();
-    copy_figure_meta(&mut fig, obj);
-    fig.insert("layout".into(), json!({ "kind": "single" }));
-    if let Some(sb) = obj.get("sidebar").filter(|x| !x.is_null()) {
-        fig.insert("sidebar".into(), sb.clone());
-    }
-    fig.insert("panels".into(), Value::Array(panels));
-
-    FigureSpec::from_value(&Value::Object(fig))
-}
-
-fn compile_plane_layers(
-    obj: &Map<String, Value>,
-    bounds: (f64, f64, f64, f64),
-    log_x: bool,
-    log_y: bool,
-) -> Result<Vec<Value>, String> {
-    let mut layers: Vec<Value> = Vec::new();
-
-    // 1. Optional heatmap (regular grid OR Delaunay scatter)
-    if let Some(hv) = obj.get("heatmap").filter(|x| !x.is_null()) {
-        let h_obj = hv
-            .as_object()
-            .ok_or_else(|| "plane2d \"heatmap\" must be a JSON object".to_string())?;
-        let mut hm = h_obj.clone();
-        hm.insert("kind".into(), json!("heatmap"));
-        hm.entry("zorder").or_insert_with(|| json!(1.0));
-        layers.push(Value::Object(hm));
-    }
-
-    // 2. Regions (`vspan`, `hspan`, `forbidden_wedge`) — array or object, plus top-level shortcuts
-    if let Some(rv) = obj.get("regions").filter(|x| !x.is_null()) {
-        if let Some(arr) = rv.as_array() {
-            for (ri, item) in arr.iter().enumerate() {
-                compile_region_entry(item, ri, &mut layers, bounds, log_x, log_y)?;
-            }
-        } else if let Some(rmap) = rv.as_object() {
-            if let Some(vs) = rmap.get("vspan").filter(|x| !x.is_null()) {
-                compile_vspan_obj(vs, "regions.vspan", &mut layers)?;
-            }
-            push_vspans(&mut layers, rmap.get("vspans"), 2.2)?;
-            if let Some(hs) = rmap.get("hspan").filter(|x| !x.is_null()) {
-                compile_hspan_obj(hs, "regions.hspan", &mut layers)?;
-            }
-            push_hspans(&mut layers, rmap.get("hspans"), 2.2)?;
-            if let Some(fw) = rmap.get("forbidden_wedge").filter(|x| !x.is_null()) {
-                compile_forbidden_wedge(
-                    fw,
-                    "regions.forbidden_wedge",
-                    &mut layers,
-                    bounds,
-                    log_x,
-                    log_y,
-                )?;
-            }
-            if let Some(arr) = rmap.array_at("forbidden_wedges") {
-                for (wi, wv) in arr.iter().enumerate() {
-                    compile_forbidden_wedge(
-                        wv,
-                        &format!("regions.forbidden_wedges[{wi}]"),
-                        &mut layers,
-                        bounds,
-                        log_x,
-                        log_y,
-                    )?;
-                }
-            }
-        } else {
-            return Err("plane2d \"regions\" must be an array or object".into());
-        }
-    }
-    push_vspans(&mut layers, obj.get("vspans"), 2.2)?;
-    push_hspans(&mut layers, obj.get("hspans"), 2.2)?;
-    if let Some(fw) = obj.get("forbidden_wedge").filter(|x| !x.is_null()) {
-        compile_forbidden_wedge(fw, "forbidden_wedge", &mut layers, bounds, log_x, log_y)?;
-    }
-
-    // 3. Bands (filled/hatched ribbons or multi-ring even-odd polygons)
-    if let Some(arr) = obj.array_at("bands") {
-        for (bi, bv) in arr.iter().enumerate() {
-            let b_obj = bv
-                .as_object()
-                .ok_or_else(|| format!("plane2d bands[{bi}] must be a JSON object"))?;
-            let mut layer = b_obj.clone();
-            layer.insert("kind".into(), json!("band"));
-            layer.entry("zorder").or_insert_with(|| json!(3.0));
-            layers.push(Value::Object(layer));
-        }
-    }
-
-    // 4. Iso-contours (`iso_contours` -> `LayerKind::Contours`)
-    if let Some(arr) = obj.array_at("iso_contours") {
-        for (ci, cv) in arr.iter().enumerate() {
-            let c_obj = cv
-                .as_object()
-                .ok_or_else(|| format!("plane2d iso_contours[{ci}] must be a JSON object"))?;
-            let mut layer = c_obj.clone();
-            layer.insert("kind".into(), json!("contours"));
-            layer.entry("zorder").or_insert_with(|| json!(6.0));
-            if !layer.contains_key("values") {
-                layer.entry("from_heatmap").or_insert_with(|| json!(true));
-            }
-            layers.push(Value::Object(layer));
-        }
-    }
-
-    // 5. Explicit contour curves OR paired `{label, obs, exp, ...}` multi-experiment entries
-    if let Some(arr) = obj.array_at("contours") {
-        for (ci, cv) in arr.iter().enumerate() {
-            let c_obj = cv
-                .as_object()
-                .ok_or_else(|| format!("plane2d contours[{ci}] must be a JSON object"))?;
-            let has_obs = c_obj.get("obs").is_some_and(|x| !x.is_null());
-            let has_exp = c_obj.get("exp").is_some_and(|x| !x.is_null());
-            let base_z = c_obj.f64_at("zorder").unwrap_or(8.0);
-            let width = c_obj.f64_at("width").unwrap_or(2.2);
-
-            if has_obs || has_exp {
-                // Paired observed / expected contour curves
-                if let Some(exp_v) = c_obj.get("exp").filter(|x| !x.is_null()) {
-                    let mut exp_layer = Map::new();
-                    exp_layer.insert("kind".into(), json!("curve"));
-                    attach_curve_geometry(&mut exp_layer, exp_v, &format!("contours[{ci}].exp"))?;
-                    exp_layer.insert("zorder".into(), json!(base_z - 0.1));
-                    exp_layer.insert(
-                        "style".into(),
-                        c_obj
-                            .get("exp_style")
-                            .cloned()
-                            .unwrap_or_else(|| json!("dashed")),
-                    );
-                    exp_layer.insert(
-                        "width".into(),
-                        c_obj
-                            .get("exp_width")
-                            .cloned()
-                            .unwrap_or_else(|| json!((width * 0.85).max(1.2))),
-                    );
-                    copy_if_present(&mut exp_layer, c_obj, &["color", "alpha", "round"]);
-                    if !has_obs {
-                        copy_if_present(
-                            &mut exp_layer,
-                            c_obj,
-                            &[
-                                "label",
-                                "glow_alpha",
-                                "glow_width",
-                                "legend_band_lines",
-                                "legend_fill",
-                            ],
-                        );
-                    } else if let Some(el) = c_obj.get("exp_label").filter(|x| !x.is_null()) {
-                        exp_layer.insert("label".into(), el.clone());
-                    }
-                    layers.push(Value::Object(exp_layer));
-                }
-
-                if let Some(obs_v) = c_obj.get("obs").filter(|x| !x.is_null()) {
-                    let mut obs_layer = Map::new();
-                    obs_layer.insert("kind".into(), json!("curve"));
-                    attach_curve_geometry(&mut obs_layer, obs_v, &format!("contours[{ci}].obs"))?;
-                    obs_layer.insert("zorder".into(), json!(base_z));
-                    obs_layer.insert(
-                        "style".into(),
-                        c_obj
-                            .get("style")
-                            .cloned()
-                            .unwrap_or_else(|| json!("solid")),
-                    );
-                    obs_layer.insert("width".into(), json!(width));
-                    copy_if_present(
-                        &mut obs_layer,
-                        c_obj,
-                        &[
-                            "label",
-                            "color",
-                            "alpha",
-                            "round",
-                            "glow_alpha",
-                            "glow_width",
-                            "marker",
-                            "marker_size",
-                            "marker_edge",
-                            "clip_markers",
-                            "legend_band_lines",
-                            "legend_fill",
-                        ],
-                    );
-                    if let Some(ol) = c_obj.get("obs_label").filter(|x| !x.is_null()) {
-                        obs_layer.insert("label".into(), ol.clone());
-                    }
-                    layers.push(Value::Object(obs_layer));
-                }
-            } else {
-                // Standalone curve contour (`x`/`y` or `segments`)
-                let mut layer = c_obj.clone();
-                layer.insert("kind".into(), json!("curve"));
-                layer.entry("zorder").or_insert_with(|| json!(base_z));
-                layers.push(Value::Object(layer));
-            }
-        }
-    }
-
-    // 6. Reference lines, arrows, annotations
-    push_vlines(&mut layers, obj.get("vlines"), 7.0)?;
-    push_hlines(&mut layers, obj.get("hlines"), 7.0)?;
-    push_arrows(&mut layers, obj.get("arrows"), 12.0)?;
-    push_annotations(&mut layers, obj.get("annotations"), 14.0)?;
-
-    Ok(layers)
-}
-
-fn attach_curve_geometry(
-    dst: &mut Map<String, Value>,
-    geom: &Value,
-    ctx: &str,
-) -> Result<(), String> {
-    if let Some(gobj) = geom.as_object() {
-        if let Some(segs) = gobj.get("segments") {
-            dst.insert("segments".into(), segs.clone());
-            return Ok(());
-        }
-        if let (Some(x), Some(y)) = (gobj.get("x"), gobj.get("y")) {
-            dst.insert("x".into(), x.clone());
-            dst.insert("y".into(), y.clone());
-            return Ok(());
-        }
-        return Err(format!(
-            "{ctx}: object must contain \"x\"/\"y\" or \"segments\""
-        ));
-    }
-    if let Some(arr) = geom.as_array() {
-        if arr.is_empty() {
-            dst.insert("segments".into(), json!([]));
-            return Ok(());
-        }
-        let first_is_point = arr[0]
-            .as_array()
-            .and_then(|p| p.first())
-            .is_some_and(Value::is_number);
-        if first_is_point {
-            dst.insert(
-                "segments".into(),
-                Value::Array(vec![Value::Array(arr.clone())]),
-            );
-        } else {
-            dst.insert("segments".into(), Value::Array(arr.clone()));
-        }
-        return Ok(());
-    }
-    Err(format!(
-        "{ctx}: expected [[x, y], ...], [[[x, y], ...]], or {{\"x\", \"y\"}}"
+    // The colours mean the same as in the main panel, which has the colour bar.
+    let main_colorbar = || {
+        let mut colorbar = main.spec.get("colorbar")?.as_object()?.clone();
+        colorbar.insert("show".into(), json!(false));
+        Some(Value::Object(colorbar))
+    };
+    Ok(panel(
+        json!({
+            "id": "inset",
+            "inset": {"parent": 0, "rect": field_or(spec, "rect", json!([0.56, 0.08, 0.40, 0.34]))},
+            "title": spec.get("title"),
+            "x_axis": plane.x_axis(),
+            "y_axis": plane.y_axis(),
+            "grid": spec.given("grid").unwrap_or(&json!({"x": true, "y": true})),
+            "colorbar": spec.given("colorbar").cloned().or_else(main_colorbar),
+            "legend": spec.given("legend").unwrap_or(&json!({"pos": "none"})),
+        }),
+        layers,
     ))
 }
 
-fn compile_region_entry(
-    item: &Value,
-    idx: usize,
-    layers: &mut Vec<Value>,
-    bounds: (f64, f64, f64, f64),
-    log_x: bool,
-    log_y: bool,
-) -> Result<(), String> {
-    let r_obj = item
-        .as_object()
-        .ok_or_else(|| format!("regions[{idx}] must be a JSON object"))?;
-    // Support wrapper keys `{"vspan": {...}}`, `{"hspan": {...}}`, `{"forbidden_wedge": {...}}`
-    if let Some(vs) = r_obj.get("vspan").filter(|x| !x.is_null()) {
-        return compile_vspan_obj(vs, &format!("regions[{idx}].vspan"), layers);
-    }
-    if let Some(hs) = r_obj.get("hspan").filter(|x| !x.is_null()) {
-        return compile_hspan_obj(hs, &format!("regions[{idx}].hspan"), layers);
-    }
-    if let Some(fw) = r_obj.get("forbidden_wedge").filter(|x| !x.is_null()) {
-        return compile_forbidden_wedge(
-            fw,
-            &format!("regions[{idx}].forbidden_wedge"),
-            layers,
-            bounds,
-            log_x,
-            log_y,
-        );
-    }
-    let kind = r_obj
-        .first_of(&["kind", "type"])
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase());
-    match kind.as_deref() {
-        Some("vspan") => compile_vspan_obj(item, &format!("regions[{idx}]"), layers),
-        Some("hspan") => compile_hspan_obj(item, &format!("regions[{idx}]"), layers),
-        Some("forbidden_wedge" | "wedge" | "forbidden") => compile_forbidden_wedge(
-            item,
-            &format!("regions[{idx}]"),
-            layers,
-            bounds,
-            log_x,
-            log_y,
-        ),
-        None if r_obj.contains_key("x0") && r_obj.contains_key("x1") => {
-            compile_vspan_obj(item, &format!("regions[{idx}]"), layers)
-        }
-        None if r_obj.contains_key("y0") && r_obj.contains_key("y1") => {
-            compile_hspan_obj(item, &format!("regions[{idx}]"), layers)
-        }
-        None if r_obj.contains_key("slope") || r_obj.contains_key("intercept") => {
-            compile_forbidden_wedge(
-                item,
-                &format!("regions[{idx}]"),
-                layers,
-                bounds,
-                log_x,
-                log_y,
-            )
-        }
-        other => Err(format!(
-            "regions[{idx}]: unknown region kind {:?} (use vspan, hspan, or forbidden_wedge)",
-            other
-        )),
-    }
-}
-
-fn compile_vspan_obj(v: &Value, ctx: &str, layers: &mut Vec<Value>) -> Result<(), String> {
-    let src = v
-        .as_object()
-        .ok_or_else(|| format!("{ctx} must be an object"))?;
-    let mut obj = src.clone();
-    obj.insert("kind".into(), json!("vspan"));
-    obj.entry("zorder").or_insert_with(|| json!(2.5));
-    layers.push(Value::Object(obj));
-    Ok(())
-}
-
-fn compile_hspan_obj(v: &Value, ctx: &str, layers: &mut Vec<Value>) -> Result<(), String> {
-    let src = v
-        .as_object()
-        .ok_or_else(|| format!("{ctx} must be an object"))?;
-    let mut obj = src.clone();
-    obj.insert("kind".into(), json!("hspan"));
-    obj.entry("zorder").or_insert_with(|| json!(2.5));
-    layers.push(Value::Object(obj));
-    Ok(())
-}
-
-type PointList = Vec<(f64, f64)>;
-
-/// Clip rectangle `[xmin, xmax] x [ymin, ymax]` against the linear half-plane
-/// `y >= slope * x + intercept` (when `above == true`) or `y <= slope * x + intercept` (`above == false`)
-/// using exact Sutherland–Hodgman polygon clipping.
-fn clip_rect_half_plane(
-    xmin: f64,
-    xmax: f64,
-    ymin: f64,
-    ymax: f64,
-    slope: f64,
-    intercept: f64,
-    above: bool,
-) -> (PointList, PointList) {
-    let rect = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)];
-    let eval = |p: (f64, f64)| -> f64 {
-        let d = p.1 - (slope * p.0 + intercept);
-        if above {
-            d
-        } else {
-            -d
-        }
-    };
-    let mut out = Vec::new();
-    let mut boundary_pts = Vec::new();
-    let n = rect.len();
-    for i in 0..n {
-        let a = rect[i];
-        let b = rect[(i + 1) % n];
-        let fa = eval(a);
-        let fb = eval(b);
-        let a_in = fa >= -1e-12;
-        let b_in = fb >= -1e-12;
-        if fa.abs() <= 1e-12 {
-            boundary_pts.push(a);
-        }
-        if a_in && b_in {
-            out.push(b);
-        } else if a_in && !b_in {
-            let t = fa / (fa - fb);
-            let inter = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
-            out.push(inter);
-            boundary_pts.push(inter);
-        } else if !a_in && b_in {
-            let t = fa / (fa - fb);
-            let inter = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
-            out.push(inter);
-            boundary_pts.push(inter);
-            out.push(b);
-        }
-    }
-    // Deduplicate near-identical boundary points
-    let mut uniq_bnd: Vec<(f64, f64)> = Vec::new();
-    for p in boundary_pts {
-        if !uniq_bnd.iter().any(|q| (p.0 - q.0).hypot(p.1 - q.1) < 1e-9) {
-            uniq_bnd.push(p);
-        }
-    }
-    (out, uniq_bnd)
-}
-
-fn compile_forbidden_wedge(
-    v: &Value,
-    ctx: &str,
-    layers: &mut Vec<Value>,
-    bounds: (f64, f64, f64, f64),
-    log_x: bool,
-    log_y: bool,
-) -> Result<(), String> {
-    let src = v
-        .as_object()
-        .ok_or_else(|| format!("{ctx} must be an object"))?;
-    let slope = src.f64_at("slope").unwrap_or(1.0);
-    let intercept = src.f64_at("intercept").unwrap_or(0.0);
-    let side = src.word_at("side").unwrap_or_else(|| "above".into());
-    let above = !matches!(side.as_str(), "below" | "lower" | "bottom" | "right");
-    let (xmin, xmax, ymin, ymax) = bounds;
-
-    let (poly, bnd) = clip_rect_half_plane(xmin, xmax, ymin, ymax, slope, intercept, above);
-    if poly.len() < 3 {
-        return Ok(());
-    }
-
-    let poly_json: Vec<Value> = poly.iter().map(|&(x, y)| json!([x, y])).collect();
-    let mut band = Map::new();
-    band.insert("kind".into(), json!("band"));
-    band.insert(
-        "zorder".into(),
-        src.get("zorder").cloned().unwrap_or_else(|| json!(1.5)),
-    );
-    band.insert(
-        "polygons".into(),
-        Value::Array(vec![Value::Array(poly_json)]),
-    );
-    band.insert(
-        "color".into(),
-        src.get("color")
-            .cloned()
-            .unwrap_or_else(|| json!("#EAECEE")),
-    );
-    band.insert(
-        "alpha".into(),
-        src.get("alpha").cloned().unwrap_or_else(|| json!(0.55)),
-    );
-    band.insert(
-        "hatch".into(),
-        src.get("hatch").cloned().unwrap_or_else(|| json!("/")),
-    );
-    band.insert(
-        "hatch_color".into(),
-        src.get("hatch_color")
-            .cloned()
-            .unwrap_or_else(|| json!("#B5BCC4")),
-    );
-    band.insert(
-        "edge_color".into(),
-        src.get("edge_color")
-            .cloned()
-            .unwrap_or_else(|| json!("#666666")),
-    );
-    band.insert(
-        "edge_style".into(),
-        src.get("edge_style")
-            .cloned()
-            .unwrap_or_else(|| json!("dashed")),
-    );
-    band.insert(
-        "edge_width".into(),
-        src.get("edge_width").cloned().unwrap_or_else(|| json!(1.3)),
-    );
-    if let Some(leg_lbl) = src.str_at("legend_label").filter(|s| !s.is_empty()) {
-        band.insert("label".into(), json!(leg_lbl));
-    }
-    layers.push(Value::Object(band));
-
-    // Place slanted text label cleanly along the diagonal boundary line when `text` or `label` is set.
-    let diag_text = src
-        .first_of(&["text", "label"])
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    if let Some(txt) = diag_text {
-        let (ax, ay) = if let (Some(tx), Some(ty)) = (src.f64_at("text_x"), src.f64_at("text_y")) {
-            (tx, ty)
-        } else if bnd.len() >= 2 {
-            let (p0, p1) = if bnd[0].0 <= bnd[1].0 {
-                (bnd[0], bnd[1])
-            } else {
-                (bnd[1], bnd[0])
-            };
-            let mx = if log_x && p0.0 > 0.0 && p1.0 > 0.0 {
-                (p0.0 * p1.0).sqrt()
-            } else {
-                0.5 * (p0.0 + p1.0)
-            };
-            let my_line = slope * mx + intercept;
-            if log_y && ymin > 0.0 && ymax > ymin && my_line > 0.0 {
-                let factor = (ymax / ymin).powf(0.032);
-                let my = if above {
-                    my_line * factor
-                } else {
-                    my_line / factor
-                };
-                (mx, my)
-            } else if !log_x && (xmax - xmin).abs() > 1e-9 && (ymax - ymin).abs() > 1e-9 {
-                // Offset perpendicularly into the wedge in normalized plot space so steep diagonals
-                // keep uniform visual clearance from the dashed boundary line.
-                let span_x = (xmax - xmin).abs();
-                let span_y = (ymax - ymin).abs();
-                let du = (p1.0 - p0.0) / span_x;
-                let dv = (p1.1 - p0.1) / span_y;
-                let len = du.hypot(dv).max(1e-9);
-                let sign = if above { 1.0 } else { -1.0 };
-                let perp = 0.024;
-                let nx = (mx - sign * perp * (dv / len) * span_x)
-                    .clamp(xmin + 0.02 * span_x, xmax - 0.02 * span_x);
-                let ny = (my_line + sign * perp * (du / len) * span_y)
-                    .clamp(ymin + 0.02 * span_y, ymax - 0.02 * span_y);
-                (nx, ny)
-            } else {
-                let dy = 0.028 * (ymax - ymin).abs();
-                let my = if above { my_line + dy } else { my_line - dy };
-                (mx, my)
-            }
-        } else {
-            (0.5 * (xmin + xmax), 0.5 * (ymin + ymax))
-        };
-        let mut ann = Map::new();
-        ann.insert("kind".into(), json!("annotation"));
-        ann.insert("zorder".into(), json!(2.0));
-        ann.insert("text".into(), json!(txt));
-        ann.insert("x".into(), json!(ax));
-        ann.insert("y".into(), json!(ay));
-        ann.insert("coords".into(), json!("data"));
-        ann.insert("slope".into(), json!(slope));
-        ann.insert(
-            "color".into(),
-            src.get("text_color")
-                .cloned()
-                .unwrap_or_else(|| json!("#333333")),
-        );
-        ann.insert(
-            "size".into(),
-            src.get("text_size")
-                .cloned()
-                .unwrap_or_else(|| json!(0.027)),
-        );
-        ann.insert(
-            "align".into(),
-            json!(if above { "bottom-center" } else { "top-center" }),
-        );
-        ann.insert(
-            "bg".into(),
-            src.get("bg").cloned().unwrap_or_else(|| json!("#FFFFFF")),
-        );
-        ann.insert(
-            "bg_alpha".into(),
-            src.get("bg_alpha").cloned().unwrap_or_else(|| json!(0.80)),
-        );
-        ann.insert("clip".into(), json!(true));
-        layers.push(Value::Object(ann));
-    }
-
-    Ok(())
-}
-
-/// Infer approximate `(xmin, xmax, ymin, ymax)` from explicit ranges or plane data for half-plane clipping.
-fn estimate_plane_bounds(
-    obj: &Map<String, Value>,
+/// A panel's part of the plane.
+struct Plane<'a> {
+    spec: &'a Object,
     x_range: Option<(f64, f64)>,
     y_range: Option<(f64, f64)>,
-) -> (f64, f64, f64, f64) {
-    if let (Some(xr), Some(yr)) = (x_range, y_range) {
-        return (xr.0, xr.1, yr.0, yr.1);
-    }
-    struct Bounds {
-        xmin: f64,
-        xmax: f64,
-        ymin: f64,
-        ymax: f64,
-    }
-    impl Bounds {
-        fn push_x(&mut self, v: f64) {
-            if v.is_finite() {
-                self.xmin = self.xmin.min(v);
-                self.xmax = self.xmax.max(v);
+    log_x: bool,
+    log_y: bool,
+    /// The ranges in x and y, estimated from the data where the spec does not give them.
+    bounds: [(f64, f64); 2],
+}
+
+impl<'a> Plane<'a> {
+    /// `parent` has the ranges and scales that `spec` leaves out.
+    fn new(spec: &'a Object, parent: Option<&Plane>) -> Self {
+        let x_range = spec.range_at("x_range").or_else(|| parent?.x_range);
+        let y_range = spec.range_at("y_range").or_else(|| parent?.y_range);
+        let log = |key: &str, parents: Option<bool>| spec.bool_at(key).or(parents).unwrap_or(false);
+        let bounds = match (x_range, y_range) {
+            (Some(x), Some(y)) => [x, y],
+            _ => {
+                let extents = Extents::of(spec);
+                [
+                    x_range.unwrap_or_else(|| extents.x.range()),
+                    y_range.unwrap_or_else(|| extents.y.range()),
+                ]
             }
-        }
-        fn push_y(&mut self, v: f64) {
-            if v.is_finite() {
-                self.ymin = self.ymin.min(v);
-                self.ymax = self.ymax.max(v);
-            }
-        }
-        fn scan_pts(&mut self, v: &Value) {
-            if let Some(a) = v.as_array() {
-                for el in a {
-                    if let Some(pair) = el.as_array() {
-                        if pair.len() >= 2 && pair[0].is_number() && pair[1].is_number() {
-                            self.push_x(pair[0].as_f64().unwrap());
-                            self.push_y(pair[1].as_f64().unwrap());
-                        } else {
-                            for sub in pair {
-                                if let Some(p) = sub.as_array() {
-                                    if let (Some(x), Some(y)) = (
-                                        p.first().and_then(Value::as_f64),
-                                        p.get(1).and_then(Value::as_f64),
-                                    ) {
-                                        self.push_x(x);
-                                        self.push_y(y);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if let Some(m) = v.as_object() {
-                if let Some(xs) = m.get("x").and_then(|x| parse_f64_vec(x, "x").ok()) {
-                    for x in xs {
-                        self.push_x(x);
-                    }
-                }
-                if let Some(ys) = m.get("y").and_then(|y| parse_f64_vec(y, "y").ok()) {
-                    for y in ys {
-                        self.push_y(y);
-                    }
-                }
-                if let Some(segs) = m.array_at("segments") {
-                    for s in segs {
-                        if let Some(pts) = s.as_array() {
-                            for p in pts {
-                                if let Some(pair) = p.as_array() {
-                                    if let (Some(x), Some(y)) = (
-                                        pair.first().and_then(Value::as_f64),
-                                        pair.get(1).and_then(Value::as_f64),
-                                    ) {
-                                        self.push_x(x);
-                                        self.push_y(y);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        };
+        Plane {
+            spec,
+            x_range,
+            y_range,
+            log_x: log("log_x", parent.map(|p| p.log_x)),
+            log_y: log("log_y", parent.map(|p| p.log_y)),
+            bounds,
         }
     }
 
-    let mut b = Bounds {
-        xmin: f64::INFINITY,
-        xmax: f64::NEG_INFINITY,
-        ymin: f64::INFINITY,
-        ymax: f64::NEG_INFINITY,
+    fn x_axis(&self) -> Object {
+        axis(self.spec.str_at("x_title"), self.x_range, self.log_x)
+    }
+
+    fn y_axis(&self) -> Object {
+        axis(self.spec.str_at("y_title"), self.y_range, self.log_y)
+    }
+
+    fn layers(&self) -> Result<Vec<Value>, String> {
+        let spec = self.spec;
+        let mut layers: Vec<Value> = Vec::new();
+        if let Some(heatmap) = spec.given("heatmap") {
+            let heatmap = as_object(heatmap, format_args!("plane2d \"heatmap\""))?;
+            layers.push(as_layer(heatmap, "heatmap", 1.0).into());
+        }
+        self.push_regions(&mut layers)?;
+        for (i, item) in list(spec, "bands").iter().enumerate() {
+            let band = as_object(item, format_args!("plane2d bands[{i}]"))?;
+            layers.push(as_layer(band, "band", 3.0).into());
+        }
+        for (i, item) in list(spec, "iso_contours").iter().enumerate() {
+            let contours = as_object(item, format_args!("plane2d iso_contours[{i}]"))?;
+            let mut layer = as_layer(contours, "contours", 6.0);
+            if !layer.contains_key("values") {
+                layer.entry("from_heatmap").or_insert_with(|| json!(true));
+            }
+            layers.push(layer.into());
+        }
+        for (i, item) in list(spec, "contours").iter().enumerate() {
+            push_contour(&mut layers, item, i)?;
+        }
+        push_lines(&mut layers, spec, 7.0)?;
+        push_layers(&mut layers, spec, "", "arrows", "arrow", 12.0)?;
+        push_layers(&mut layers, spec, "", "annotations", "annotation", 14.0)?;
+        Ok(layers)
+    }
+
+    /// Push `regions`, a list or an object with a field for every kind, and the regions beside it.
+    fn push_regions(&self, layers: &mut Vec<Value>) -> Result<(), String> {
+        let spec = self.spec;
+        match spec.given("regions") {
+            None => {}
+            Some(Value::Array(regions)) => {
+                for (i, region) in regions.iter().enumerate() {
+                    self.push_listed_region(layers, region, i)?;
+                }
+            }
+            Some(Value::Object(regions)) => {
+                for (kind, several) in [("vspan", "vspans"), ("hspan", "hspans")] {
+                    if let Some(span) = regions.given(kind) {
+                        self.push_region(layers, kind, span, &format!("regions.{kind}"))?;
+                    }
+                    push_layers(layers, regions, "", several, kind, 2.2)?;
+                }
+                if let Some(wedge) = regions.given(WEDGE) {
+                    self.push_region(layers, WEDGE, wedge, "regions.forbidden_wedge")?;
+                }
+                for (i, wedge) in list(regions, "forbidden_wedges").iter().enumerate() {
+                    let name = format!("regions.forbidden_wedges[{i}]");
+                    self.push_region(layers, WEDGE, wedge, &name)?;
+                }
+            }
+            Some(_) => return Err("plane2d \"regions\" must be an array or object".into()),
+        }
+        push_layers(layers, spec, "", "vspans", "vspan", 2.2)?;
+        push_layers(layers, spec, "", "hspans", "hspan", 2.2)?;
+        if let Some(wedge) = spec.given(WEDGE) {
+            self.push_region(layers, WEDGE, wedge, WEDGE)?;
+        }
+        Ok(())
+    }
+
+    /// Push an entry of the list `regions`: `{"vspan": {..}}`, or the fields themselves with a `kind`, which can be
+    /// left out where the other fields tell it.
+    fn push_listed_region(
+        &self,
+        layers: &mut Vec<Value>,
+        item: &Value,
+        index: usize,
+    ) -> Result<(), String> {
+        let name = format!("regions[{index}]");
+        let region = as_object(item, format_args!("{name}"))?;
+        for kind in ["vspan", "hspan", WEDGE] {
+            if let Some(wrapped) = region.given(kind) {
+                return self.push_region(layers, kind, wrapped, &format!("{name}.{kind}"));
+            }
+        }
+        let has = |key: &str| region.contains_key(key);
+        let kind = region.first_of(&["kind", "type"]).and_then(Value::as_str);
+        let kind = kind.map(|kind| kind.trim().to_ascii_lowercase());
+        let kind = match kind.as_deref() {
+            Some("vspan") => "vspan",
+            Some("hspan") => "hspan",
+            Some("forbidden_wedge" | "wedge" | "forbidden") => WEDGE,
+            None if has("x0") && has("x1") => "vspan",
+            None if has("y0") && has("y1") => "hspan",
+            None if has("slope") || has("intercept") => WEDGE,
+            other => {
+                return Err(format!(
+                    "{name}: unknown region kind {other:?} (use vspan, hspan, or forbidden_wedge)"
+                ))
+            }
+        };
+        self.push_region(layers, kind, item, &name)
+    }
+
+    /// Push a `vspan`, an `hspan` or a forbidden wedge.
+    fn push_region(
+        &self,
+        layers: &mut Vec<Value>,
+        kind: &str,
+        region: &Value,
+        name: &str,
+    ) -> Result<(), String> {
+        let region = region
+            .as_object()
+            .ok_or_else(|| format!("{name} must be an object"))?;
+        if kind == WEDGE {
+            self.push_wedge(layers, region);
+        } else {
+            layers.push(as_layer(region, kind, 2.5).into());
+        }
+        Ok(())
+    }
+
+    /// Push the part of the plane on one side of the line y = `slope` x + `intercept`, and its text along that line.
+    fn push_wedge(&self, layers: &mut Vec<Value>, src: &Object) {
+        let slope = src.f64_at("slope").unwrap_or(1.0);
+        let intercept = src.f64_at("intercept").unwrap_or(0.0);
+        let is_above = !matches!(
+            src.word_at("side").as_deref(),
+            Some("below" | "lower" | "bottom" | "right")
+        );
+        let (polygon, line) = clip_to_half_plane(self.bounds, slope, intercept, is_above);
+        if polygon.len() < 3 {
+            return;
+        }
+        layers.push(json!({
+            "kind": "band",
+            "zorder": field_or(src, "zorder", 1.5),
+            "polygons": [polygon],
+            "color": field_or(src, "color", "#EAECEE"),
+            "alpha": field_or(src, "alpha", 0.55),
+            "hatch": field_or(src, "hatch", "/"),
+            "hatch_color": field_or(src, "hatch_color", "#B5BCC4"),
+            "edge_color": field_or(src, "edge_color", "#666666"),
+            "edge_style": field_or(src, "edge_style", "dashed"),
+            "edge_width": field_or(src, "edge_width", 1.3),
+            "label": src.text_at("legend_label"),
+        }));
+        let text = src.first_of(&["text", "label"]).and_then(Value::as_str);
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            let (x, y) = match (src.f64_at("text_x"), src.f64_at("text_y")) {
+                (Some(x), Some(y)) => (x, y),
+                _ => self.wedge_text_position(&line, |x| slope * x + intercept, is_above),
+            };
+            layers.push(json!({
+                "kind": "annotation",
+                "zorder": 2.0,
+                "text": text,
+                "x": x,
+                "y": y,
+                "coords": "data",
+                "slope": slope,
+                "color": field_or(src, "text_color", "#333333"),
+                "size": field_or(src, "text_size", 0.027),
+                "align": if is_above { "bottom-center" } else { "top-center" },
+                "bg": field_or(src, "bg", "#FFFFFF"),
+                "bg_alpha": field_or(src, "bg_alpha", 0.80),
+                "clip": true,
+            }));
+        }
+    }
+
+    /// A point just inside the wedge at the middle of its edge. `ends` are where the edge meets the bounds.
+    fn wedge_text_position(
+        &self,
+        ends: &[(f64, f64)],
+        edge: impl Fn(f64) -> f64,
+        is_above: bool,
+    ) -> (f64, f64) {
+        let [(x_min, x_max), (y_min, y_max)] = self.bounds;
+        let &[mut a, mut b, ..] = ends else {
+            return (0.5 * (x_min + x_max), 0.5 * (y_min + y_max));
+        };
+        if a.0 > b.0 {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let x = if self.log_x && a.0 > 0.0 && b.0 > 0.0 {
+            (a.0 * b.0).sqrt()
+        } else {
+            0.5 * (a.0 + b.0)
+        };
+        let y = edge(x);
+        let side = if is_above { 1.0 } else { -1.0 };
+        let (width, height) = ((x_max - x_min).abs(), (y_max - y_min).abs());
+        if self.log_y && y_min > 0.0 && y_max > y_min && y > 0.0 {
+            let factor = (y_max / y_min).powf(0.032);
+            (x, if is_above { y * factor } else { y / factor })
+        } else if !self.log_x && width > 1e-9 && height > 1e-9 {
+            // Away from the edge at a right angle as it is drawn, so that a steep edge keeps the same distance.
+            let (du, dv) = ((b.0 - a.0) / width, (b.1 - a.1) / height);
+            let length = du.hypot(dv).max(1e-9);
+            let distance = side * 0.024;
+            (
+                (x - distance * (dv / length) * width)
+                    .clamp(x_min + 0.02 * width, x_max - 0.02 * width),
+                (y + distance * (du / length) * height)
+                    .clamp(y_min + 0.02 * height, y_max - 0.02 * height),
+            )
+        } else {
+            (x, y + side * (0.028 * height))
+        }
+    }
+}
+
+const WEDGE: &str = "forbidden_wedge";
+
+/// Push the expected and the observed curve of a contour, or the contour itself if it is a single curve.
+fn push_contour(layers: &mut Vec<Value>, item: &Value, index: usize) -> Result<(), String> {
+    let src = as_object(item, format_args!("plane2d contours[{index}]"))?;
+    let zorder = src.f64_at("zorder").unwrap_or(8.0);
+    let width = src.f64_at("width").unwrap_or(2.2);
+    let (observed, expected) = (src.given("obs"), src.given("exp"));
+    if observed.is_none() && expected.is_none() {
+        layers.push(as_layer(src, "curve", zorder).into());
+        return Ok(());
+    }
+    if let Some(points) = expected {
+        let mut curve = curve_along(points, &format!("contours[{index}].exp"))?;
+        curve.extend(object(json!({
+            "kind": "curve",
+            "zorder": zorder - 0.1,
+            "style": field_or(src, "exp_style", "dashed"),
+            "width": field_or(src, "exp_width", (width * 0.85).max(1.2)),
+            "label": observed.and(src.get("exp_label")),
+        })));
+        copy_if_present(&mut curve, src, &["color", "alpha", "round"]);
+        if observed.is_none() {
+            let of_the_pair = &[
+                "label",
+                "glow_alpha",
+                "glow_width",
+                "legend_band_lines",
+                "legend_fill",
+            ];
+            copy_if_present(&mut curve, src, of_the_pair);
+        }
+        layers.push(curve.into());
+    }
+    if let Some(points) = observed {
+        let mut curve = curve_along(points, &format!("contours[{index}].obs"))?;
+        curve.extend(object(json!({
+            "kind": "curve",
+            "zorder": zorder,
+            "style": field_or(src, "style", "solid"),
+            "width": width,
+            "label": src.given("obs_label").or_else(|| src.get("label")),
+        })));
+        copy_if_present(
+            &mut curve,
+            src,
+            &[
+                "color",
+                "alpha",
+                "round",
+                "glow_alpha",
+                "glow_width",
+                "marker",
+                "marker_size",
+                "marker_edge",
+                "clip_markers",
+                "legend_band_lines",
+                "legend_fill",
+            ],
+        );
+        layers.push(curve.into());
+    }
+    Ok(())
+}
+
+/// The fields that make a curve run along `points`: a list of points, a list of such lists, or an object with either
+/// `x` and `y` or `segments`.
+fn curve_along(points: &Value, name: &str) -> Result<Object, String> {
+    let fields = match points {
+        Value::Array(list) => {
+            let is_point = |item: &Value| item.get(0).is_some_and(Value::is_number);
+            if list.first().is_some_and(is_point) {
+                json!({"segments": [list]})
+            } else {
+                json!({"segments": list})
+            }
+        }
+        Value::Object(src) => match (src.get("segments"), src.get("x"), src.get("y")) {
+            (Some(segments), ..) => json!({"segments": segments}),
+            (_, Some(x), Some(y)) => json!({"x": x, "y": y}),
+            _ => {
+                return Err(format!(
+                    "{name}: object must contain \"x\"/\"y\" or \"segments\""
+                ))
+            }
+        },
+        _ => {
+            return Err(format!(
+                "{name}: expected [[x, y], ...], [[[x, y], ...]], or {{\"x\", \"y\"}}"
+            ))
+        }
     };
+    Ok(object(fields))
+}
 
-    if let Some(hm) = obj.get("heatmap").and_then(Value::as_object) {
-        if let Some(xe) = hm
-            .get("x_edges")
-            .and_then(|v| parse_f64_vec(v, "x_edges").ok())
-        {
-            for v in xe {
-                b.push_x(v);
-            }
+type Points = Vec<(f64, f64)>;
+
+/// The part of a rectangle above (or below) the line y = `slope` x + `intercept`, and the points where the line meets
+/// the sides of the rectangle.
+fn clip_to_half_plane(
+    [(x_min, x_max), (y_min, y_max)]: [(f64, f64); 2],
+    slope: f64,
+    intercept: f64,
+    is_above: bool,
+) -> (Points, Points) {
+    let corners = [
+        (x_min, y_min),
+        (x_max, y_min),
+        (x_max, y_max),
+        (x_min, y_max),
+    ];
+    let height_inside = |(x, y): (f64, f64)| {
+        let height = y - (slope * x + intercept);
+        if is_above {
+            height
+        } else {
+            -height
         }
-        if let Some(ye) = hm
-            .get("y_edges")
-            .and_then(|v| parse_f64_vec(v, "y_edges").ok())
-        {
-            for v in ye {
-                b.push_y(v);
-            }
+    };
+    let mut polygon = Points::new();
+    let mut on_line = Points::new();
+    let mut meet = |p: (f64, f64)| {
+        let is_near = |q: &(f64, f64)| (p.0 - q.0).hypot(p.1 - q.1) < 1e-9;
+        if !on_line.iter().any(is_near) {
+            on_line.push(p);
         }
-        if let Some(sc) = hm.array_at("scatter") {
-            for item in sc {
-                if let Some(a) = item.as_array() {
-                    if let Some(x) = a.first().and_then(Value::as_f64) {
-                        b.push_x(x);
-                    }
-                    if let Some(y) = a.get(1).and_then(Value::as_f64) {
-                        b.push_y(y);
-                    }
-                }
-            }
+    };
+    for (i, &a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % 4];
+        let (a_height, b_height) = (height_inside(a), height_inside(b));
+        let (a_inside, b_inside) = (a_height >= -1e-12, b_height >= -1e-12);
+        if a_height.abs() <= 1e-12 {
+            meet(a);
+        }
+        if a_inside != b_inside {
+            let t = a_height / (a_height - b_height);
+            let crossing = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+            polygon.push(crossing);
+            meet(crossing);
+        }
+        if b_inside {
+            polygon.push(b);
+        }
+    }
+    (polygon, on_line)
+}
+
+/// The least and the greatest of some numbers.
+struct Extent(f64, f64);
+
+impl Extent {
+    fn add(&mut self, x: f64) {
+        *self = Extent(self.0.min(x), self.1.max(x));
+    }
+
+    /// Add a list of numbers, unless it has anything else in it.
+    fn add_list(&mut self, v: Option<&Value>) {
+        let numbers = v.and_then(|v| number_list(v, format_args!("")).ok());
+        for x in numbers.into_iter().flatten() {
+            self.add(x);
         }
     }
 
-    if let Some(arr) = obj.array_at("contours") {
-        for c in arr {
-            b.scan_pts(c);
-            if let Some(o) = c.get("obs") {
-                b.scan_pts(o);
-            }
-            if let Some(e) = c.get("exp") {
-                b.scan_pts(e);
-            }
-        }
-    }
-    if let Some(arr) = obj.array_at("bands") {
-        for band in arr {
-            if let Some(m) = band.as_object() {
-                for k in ["x", "x_lo", "x_hi"] {
-                    if let Some(vs) = m.get(k).and_then(|v| parse_f64_vec(v, k).ok()) {
-                        for v in vs {
-                            b.push_x(v);
-                        }
-                    }
-                }
-                for k in ["y", "y_lo", "y_hi"] {
-                    if let Some(vs) = m.get(k).and_then(|v| parse_f64_vec(v, k).ok()) {
-                        for v in vs {
-                            b.push_y(v);
-                        }
-                    }
-                }
-                if let Some(polys) = m.get("polygons") {
-                    b.scan_pts(polys);
-                }
-            }
-        }
-    }
-
-    let (x0, x1) = x_range.unwrap_or_else(|| {
-        if b.xmin.is_finite() && b.xmax.is_finite() && b.xmax > b.xmin {
-            (b.xmin, b.xmax)
+    fn range(&self) -> (f64, f64) {
+        if self.1 > self.0 {
+            (self.0, self.1)
         } else {
             (0.0, 1.0)
         }
-    });
-    let (y0, y1) = y_range.unwrap_or_else(|| {
-        if b.ymin.is_finite() && b.ymax.is_finite() && b.ymax > b.ymin {
-            (b.ymin, b.ymax)
-        } else {
-            (0.0, 1.0)
+    }
+}
+
+/// How far the data of a plane reach.
+struct Extents {
+    x: Extent,
+    y: Extent,
+}
+
+impl Extents {
+    fn of(spec: &Object) -> Self {
+        let nothing = || Extent(f64::INFINITY, f64::NEG_INFINITY);
+        let mut extents = Extents {
+            x: nothing(),
+            y: nothing(),
+        };
+        if let Some(heatmap) = spec.get("heatmap") {
+            extents.x.add_list(heatmap.field("x_edges"));
+            extents.y.add_list(heatmap.field("y_edges"));
+            for point in heatmap.array_at("scatter").into_iter().flatten() {
+                let coordinate = |i: usize| point.get(i).and_then(Value::as_f64);
+                coordinate(0).inspect(|&x| extents.x.add(x));
+                coordinate(1).inspect(|&y| extents.y.add(y));
+            }
         }
-    });
-    (x0, x1, y0, y1)
+        for contour in list(spec, "contours") {
+            extents.add_curves(contour);
+            for curve in ["obs", "exp"] {
+                contour
+                    .field(curve)
+                    .inspect(|points| extents.add_curves(points));
+            }
+        }
+        for band in list(spec, "bands") {
+            for key in ["x", "x_lo", "x_hi"] {
+                extents.x.add_list(band.field(key));
+            }
+            for key in ["y", "y_lo", "y_hi"] {
+                extents.y.add_list(band.field(key));
+            }
+            band.field("polygons")
+                .inspect(|rings| extents.add_curves(rings));
+        }
+        extents
+    }
+
+    /// Whether `v` was a point.
+    fn add_point(&mut self, v: &Value) -> bool {
+        let Some((x, y)) = number_pair(Some(v)) else {
+            return false;
+        };
+        self.x.add(x);
+        self.y.add(y);
+        true
+    }
+
+    fn add_points(&mut self, v: &Value) {
+        for point in v.as_array().into_iter().flatten() {
+            self.add_point(point);
+        }
+    }
+
+    /// Add the points of [`curve_along`].
+    fn add_curves(&mut self, v: &Value) {
+        for item in v.as_array().into_iter().flatten() {
+            if !self.add_point(item) {
+                self.add_points(item);
+            }
+        }
+        self.x.add_list(v.field("x"));
+        self.y.add_list(v.field("y"));
+        for segment in v.array_at("segments").into_iter().flatten() {
+            self.add_points(segment);
+        }
+    }
 }

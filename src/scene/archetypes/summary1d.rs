@@ -5,15 +5,17 @@
 //! [`crate::scene::draw`] with zero duplicated drawing code. Supports arbitrary numbers of
 //! series (no 4-series cap) and unbounded numeric ranges (no `[0, 5]` cap).
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::json::Fields as _;
 use crate::render::Canvas;
+use crate::scene::fields::{number_pair, ErrorPair, SceneFields as _};
 use crate::scene::{draw, FigureSpec};
 
 use super::{
-    build_legend_value, copy_figure_meta, copy_if_present, f64_slice_to_json, parse_f64_vec,
-    parse_root_object, push_annotations, push_hlines, push_vlines, resolve_sym_or_asym,
+    as_object, axis, copy_if_present, errors_of, field_or, figure_fields, insert_pair,
+    legend_value, list, object, panel, push_layers, push_lines, required_values, single_figure,
+    string_list, Object, ERRORS,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema summary1d`.
@@ -88,37 +90,7 @@ pub const SCHEMA: &str = r##"{
   }
 }"##;
 
-/// Parsed `summary1d` specification holding its compiled [`FigureSpec`].
-#[derive(Debug, Clone)]
-pub struct Summary1dSpec {
-    pub figure: FigureSpec,
-}
-
-impl Summary1dSpec {
-    pub fn from_json(text: &str) -> Result<Self, String> {
-        Ok(Self {
-            figure: compile_json(text)?,
-        })
-    }
-
-    pub fn from_value(v: &Value) -> Result<Self, String> {
-        Ok(Self {
-            figure: compile_value(v)?,
-        })
-    }
-}
-
-/// Compile a `summary1d` JSON string into a [`FigureSpec`].
-pub fn compile_json(text: &str) -> Result<FigureSpec, String> {
-    let v = parse_root_object(text, "summary1d")?;
-    compile_value(&v)
-}
-
-/// Render a `summary1d` JSON string via [`crate::scene::draw`].
-pub fn draw_json(text: &str) -> Result<Canvas, String> {
-    let spec = compile_json(text)?;
-    draw(&spec)
-}
+entry_points!(Summary1dSpec, "summary1d");
 
 const SUMMARY_MARKERS: [&str; 8] = [
     "circle",
@@ -131,465 +103,316 @@ const SUMMARY_MARKERS: [&str; 8] = [
     "star",
 ];
 
-/// Compile a `summary1d` [`serde_json::Value`] into a [`FigureSpec`].
-pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
-    let obj = v
-        .as_object()
-        .ok_or_else(|| "summary1d spec must be a JSON object".to_string())?;
-
-    let orient = obj
-        .word_at("orientation")
-        .unwrap_or_else(|| "horizontal".into());
-    let horizontal = !matches!(orient.as_str(), "vertical" | "vert" | "v");
-
-    let labels: Vec<String> = obj
+fn compile(spec: &Object) -> Result<FigureSpec, String> {
+    let horizontal = !matches!(
+        spec.word_at("orientation").as_deref(),
+        Some("vertical" | "vert" | "v")
+    );
+    let labels = spec
         .first_of(&["labels", "categories"])
         .and_then(Value::as_array)
-        .ok_or_else(|| "summary1d missing string array \"labels\"".to_string())?
-        .iter()
-        .enumerate()
-        .map(|(i, x)| {
-            x.as_str()
-                .map(String::from)
-                .ok_or_else(|| format!("summary1d labels[{i}] must be a string"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        .ok_or("summary1d missing string array \"labels\"")?;
+    let labels = string_list(labels, |i| {
+        format!("summary1d labels[{i}] must be a string")
+    })?;
     if labels.is_empty() {
         return Err("summary1d \"labels\" cannot be empty".into());
     }
     let n = labels.len();
 
     let mut layers: Vec<Value> = Vec::new();
-
-    // 1. Optional reference band (`VSpan` when horizontal, `HSpan` when vertical)
-    if let Some(rb) = obj.get("ref_band").filter(|x| !x.is_null()) {
-        compile_ref_band(rb, horizontal, &mut layers)?;
+    if let Some(band) = spec.given("ref_band") {
+        layers.push(reference_band(band, horizontal)?);
     }
-
-    // 2. Optional reference line (`VLine` when horizontal, `HLine` when vertical)
-    if let Some(rl) = obj.get("ref_line").filter(|x| !x.is_null()) {
-        compile_ref_line(rl, horizontal, &mut layers)?;
+    if let Some(line) = spec.given("ref_line") {
+        layers.push(reference_line(line, horizontal)?);
     }
-
-    // 3. Optional signed horizontal / vertical bars (`bars` object OR array of bar objects)
-    if let Some(bv) = obj.get("bars").filter(|x| !x.is_null()) {
-        let bar_items: Vec<&Value> = if let Some(arr) = bv.as_array() {
-            arr.iter().collect()
-        } else if bv.is_object() {
-            vec![bv]
-        } else {
-            return Err("summary1d \"bars\" must be an object or array of objects".into());
-        };
-        for (bi, item) in bar_items.iter().enumerate() {
-            let b_obj = item
-                .as_object()
-                .ok_or_else(|| format!("summary1d bars[{bi}] must be a JSON object"))?;
-            let mut vals = parse_f64_vec(
-                b_obj
-                    .get("values")
-                    .ok_or_else(|| format!("bars[{bi}] missing \"values\""))?,
-                &format!("bars[{bi}].values"),
-            )?;
-            if vals.len() != n {
-                return Err(format!(
-                    "bars[{bi}].values length ({}) != labels length ({n})",
-                    vals.len()
-                ));
-            }
-            // In horizontal mode, categories are reversed so labels[0] sits at the TOP row!
-            if horizontal {
-                vals.reverse();
-            }
-            let mut bar_layer = Map::new();
-            bar_layer.insert("kind".into(), json!("bars"));
-            bar_layer.insert(
-                "zorder".into(),
-                b_obj.get("zorder").cloned().unwrap_or_else(|| json!(4.5)),
-            );
-            bar_layer.insert("horizontal".into(), json!(horizontal));
-            bar_layer.insert("values".into(), f64_slice_to_json(&vals));
-            bar_layer.insert(
-                "baseline".into(),
-                b_obj.get("baseline").cloned().unwrap_or_else(|| json!(0.0)),
-            );
-            bar_layer.insert(
-                "width_frac".into(),
-                b_obj
-                    .get("width_frac")
-                    .cloned()
-                    .unwrap_or_else(|| json!(0.55)),
-            );
-            bar_layer.insert(
-                "alpha".into(),
-                b_obj.get("alpha").cloned().unwrap_or_else(|| json!(0.78)),
-            );
-            copy_if_present(
-                &mut bar_layer,
-                b_obj,
-                &[
-                    "label",
-                    "color",
-                    "pos_color",
-                    "neg_color",
-                    "hatch",
-                    "edge_color",
-                ],
-            );
-            layers.push(Value::Object(bar_layer));
-        }
+    let bars = match spec.given("bars") {
+        None => &[],
+        Some(Value::Array(bars)) => bars.as_slice(),
+        Some(one @ Value::Object(_)) => std::slice::from_ref(one),
+        Some(_) => return Err("summary1d \"bars\" must be an object or array of objects".into()),
+    };
+    for (i, item) in bars.iter().enumerate() {
+        let item = as_object(item, format_args!("summary1d bars[{i}]"))?;
+        layers.push(bar_layer(item, &format!("bars[{i}]"), n, horizontal)?);
     }
-
-    // 4. Multi-series points / error rows (NO series cap, automatic non-overlapping dodge!)
-    if let Some(series_arr) = obj.array_at("series") {
-        let m = series_arr.len();
-        let dodge_step = if m > 1 {
-            (0.52 / (m - 1) as f64).min(0.20)
-        } else {
-            0.0
-        };
-
-        for (si, sv) in series_arr.iter().enumerate() {
-            let s_obj = sv
-                .as_object()
-                .ok_or_else(|| format!("summary1d series[{si}] must be a JSON object"))?;
-            let vals = parse_f64_vec(
-                s_obj
-                    .get("values")
-                    .ok_or_else(|| format!("series[{si}] missing \"values\""))?,
-                &format!("series[{si}].values"),
-            )?;
-            if vals.len() != n {
-                return Err(format!(
-                    "series[{si}].values length ({}) != labels length ({n})",
-                    vals.len()
-                ));
-            }
-            let ctx = format!("series[{si}]");
-            let stat_pair = resolve_sym_or_asym(sv, n, "stat", "stat_lo", "stat_hi", &ctx)?;
-            let syst_pair = resolve_sym_or_asym(sv, n, "syst", "syst_lo", "syst_hi", &ctx)?;
-            let err_pair = resolve_sym_or_asym(sv, n, "errors", "errors_lo", "errors_hi", &ctx)?;
-            let mut tot_pair = resolve_sym_or_asym(sv, n, "tot", "tot_lo", "tot_hi", &ctx)?;
-
-            // Derive total error in quadrature when stat + syst are provided without explicit tot.
-            if tot_pair.is_none() {
-                if let (Some((ref sl, ref sh)), Some((ref yl, ref yh))) = (&stat_pair, &syst_pair) {
-                    let tl: Vec<f64> = sl.iter().zip(yl).map(|(a, b)| a.hypot(*b)).collect();
-                    let th: Vec<f64> = sh.iter().zip(yh).map(|(a, b)| a.hypot(*b)).collect();
-                    tot_pair = Some((tl, th));
-                } else if err_pair.is_some() {
-                    tot_pair = err_pair.clone();
-                } else if stat_pair.is_none() {
-                    tot_pair = syst_pair.clone();
-                }
-            }
-
-            let color = s_obj
-                .get("color")
-                .cloned()
-                .unwrap_or_else(|| json!(format!("C{si}")));
-            let marker = s_obj
-                .get("marker")
-                .cloned()
-                .unwrap_or_else(|| json!(SUMMARY_MARKERS[si % SUMMARY_MARKERS.len()]));
-            let marker_size = s_obj
-                .get("marker_size")
-                .cloned()
-                .unwrap_or_else(|| json!(1.15));
-
-            if horizontal {
-                // Reverse row index so labels[0] sits at top row `n - 0.5`; apply clean vertical dodge.
-                let dodge = ((m.saturating_sub(1)) as f64 * 0.5 - si as f64) * dodge_step;
-                let y_positions: Vec<f64> =
-                    (0..n).map(|k| (n - 1 - k) as f64 + 0.5 + dodge).collect();
-
-                let mut er = Map::new();
-                er.insert("kind".into(), json!("error_rows"));
-                er.insert(
-                    "zorder".into(),
-                    s_obj
-                        .get("zorder")
-                        .cloned()
-                        .unwrap_or_else(|| json!(9.0 + 0.01 * si as f64)),
-                );
-                er.insert("y_positions".into(), f64_slice_to_json(&y_positions));
-                er.insert("values".into(), f64_slice_to_json(&vals));
-                if let Some((ref sl, ref sh)) = stat_pair {
-                    er.insert("stat_lo".into(), f64_slice_to_json(sl));
-                    er.insert("stat_hi".into(), f64_slice_to_json(sh));
-                }
-                if let Some((ref tl, ref th)) = tot_pair {
-                    er.insert("tot_lo".into(), f64_slice_to_json(tl));
-                    er.insert("tot_hi".into(), f64_slice_to_json(th));
-                }
-                er.insert("color".into(), color);
-                er.insert("marker".into(), marker);
-                er.insert("marker_size".into(), marker_size);
-                copy_if_present(&mut er, s_obj, &["label"]);
-                layers.push(Value::Object(er));
-            } else {
-                // Vertical mode: categories left-to-right at `k + 0.5 + dodge`.
-                let dodge = (si as f64 - (m.saturating_sub(1)) as f64 * 0.5) * dodge_step;
-                let x_positions: Vec<f64> = (0..n).map(|k| k as f64 + 0.5 + dodge).collect();
-
-                if s_obj.bool_at("connect").unwrap_or(false) {
-                    layers.push(json!({
-                        "kind": "curve",
-                        "zorder": 8.0,
-                        "x": f64_slice_to_json(&x_positions),
-                        "y": f64_slice_to_json(&vals),
-                        "color": color,
-                        "style": s_obj.get("style").cloned().unwrap_or_else(|| json!("solid")),
-                        "width": s_obj.get("width").cloned().unwrap_or_else(|| json!(1.8))
-                    }));
-                }
-
-                let mut dl = Map::new();
-                dl.insert("kind".into(), json!("data"));
-                dl.insert(
-                    "zorder".into(),
-                    s_obj
-                        .get("zorder")
-                        .cloned()
-                        .unwrap_or_else(|| json!(10.0 + 0.01 * si as f64)),
-                );
-                dl.insert("x".into(), f64_slice_to_json(&x_positions));
-                dl.insert("values".into(), f64_slice_to_json(&vals));
-
-                let main_err = tot_pair
-                    .as_ref()
-                    .or(stat_pair.as_ref())
-                    .or(err_pair.as_ref());
-                if let Some((elo, ehi)) = main_err {
-                    dl.insert("errors_lo".into(), f64_slice_to_json(elo));
-                    dl.insert("errors_hi".into(), f64_slice_to_json(ehi));
-                    dl.insert("error_mode".into(), json!("explicit"));
-                } else {
-                    dl.insert("error_mode".into(), json!("none"));
-                }
-
-                // Show systematic boxes if `syst` was supplied, or derived from `tot` vs `stat`.
-                if let Some((ref yl, ref yh)) = syst_pair {
-                    dl.insert("syst_lo".into(), f64_slice_to_json(yl));
-                    dl.insert("syst_hi".into(), f64_slice_to_json(yh));
-                } else if let (Some((ref sl, ref sh)), Some((ref tl, ref th))) =
-                    (&stat_pair, &tot_pair)
-                {
-                    let yl: Vec<f64> = tl
-                        .iter()
-                        .zip(sl)
-                        .map(|(t, s)| (t * t - s * s).max(0.0).sqrt())
-                        .collect();
-                    let yh: Vec<f64> = th
-                        .iter()
-                        .zip(sh)
-                        .map(|(t, s)| (t * t - s * s).max(0.0).sqrt())
-                        .collect();
-                    if yl.iter().chain(&yh).any(|&v| v > 1e-12) {
-                        dl.insert("syst_lo".into(), f64_slice_to_json(&yl));
-                        dl.insert("syst_hi".into(), f64_slice_to_json(&yh));
-                    }
-                }
-
-                dl.insert("color".into(), color);
-                dl.insert("marker".into(), marker);
-                dl.insert("marker_size".into(), marker_size);
-                dl.insert("offscale_arrows".into(), json!(true));
-                copy_if_present(&mut dl, s_obj, &["label", "marker_edge", "clip_markers"]);
-                layers.push(Value::Object(dl));
-            }
-        }
+    let series = list(spec, "series");
+    for (i, item) in series.iter().enumerate() {
+        let item = as_object(item, format_args!("summary1d series[{i}]"))?;
+        push_series(&mut layers, item, i, series.len(), n, horizontal)?;
     }
-
     if layers.is_empty() {
         return Err("summary1d requires at least one of \"series\" or \"bars\"".into());
     }
+    push_lines(&mut layers, spec, 7.0)?;
+    push_layers(&mut layers, spec, "", "annotations", "annotation", 14.0)?;
 
-    // 5. Reference lines & annotations
-    push_vlines(&mut layers, obj.get("vlines"), 7.0)?;
-    push_hlines(&mut layers, obj.get("hlines"), 7.0)?;
-    push_annotations(&mut layers, obj.get("annotations"), 14.0)?;
-
-    // 6. Configure categorical + numeric axes according to orientation
-    let val_range = obj.range_at("range");
-    let val_log = obj.bool_at("log").unwrap_or(false);
-
-    let mut x_axis = Map::new();
-    let mut y_axis = Map::new();
-    if horizontal {
-        let rev_labels: Vec<String> = labels.iter().rev().cloned().collect();
-        y_axis.insert("categories".into(), json!(rev_labels));
-        if let Some(lsz) = obj.get("label_size").filter(|x| !x.is_null()) {
-            y_axis.insert("label_size".into(), lsz.clone());
-        } else if n > 14 {
-            y_axis.insert(
-                "label_size".into(),
-                json!((0.032 * (12.0 / n as f64).sqrt()).clamp(0.015, 0.032)),
-            );
-        }
-        if let Some(yt) = obj.str_at("y_title") {
-            y_axis.insert("title".into(), json!(yt));
-        }
-        if let Some(xt) = obj.str_at("x_title") {
-            x_axis.insert("title".into(), json!(xt));
-        }
-        if let Some((lo, hi)) = obj.range_at("x_range").or(val_range) {
-            x_axis.insert("range".into(), json!([lo, hi]));
-        }
-        if val_log || obj.bool_at("log_x").unwrap_or(false) {
-            x_axis.insert("log".into(), json!(true));
-        }
+    let (range_key, log_key) = if horizontal {
+        ("x_range", "log_x")
     } else {
-        x_axis.insert("categories".into(), json!(labels));
-        if let Some(ang) = obj
-            .first_of(&["label_angle", "x_label_angle"])
-            .filter(|x| !x.is_null())
-        {
-            x_axis.insert("label_angle".into(), ang.clone());
-        }
-        if let Some(lsz) = obj
-            .first_of(&["label_size", "x_label_size"])
-            .filter(|x| !x.is_null())
-        {
-            x_axis.insert("label_size".into(), lsz.clone());
-        }
-        if let Some(br) = obj.get("brackets").filter(|x| !x.is_null()) {
-            x_axis.insert("brackets".into(), br.clone());
-        }
-        if let Some(xt) = obj.str_at("x_title") {
-            x_axis.insert("title".into(), json!(xt));
-        }
-        if let Some(yt) = obj.str_at("y_title") {
-            y_axis.insert("title".into(), json!(yt));
-        }
-        if let Some((lo, hi)) = obj.range_at("y_range").or(val_range) {
-            y_axis.insert("range".into(), json!([lo, hi]));
-        }
-        if val_log || obj.bool_at("log_y").unwrap_or(false) {
-            y_axis.insert("log".into(), json!(true));
-        }
-    }
-
-    let mut panel = Map::new();
-    panel.insert("id".into(), json!("summary"));
-    if let Some(title) = obj.str_at("title").filter(|s| !s.is_empty()) {
-        panel.insert("title".into(), json!(title));
-    }
-    panel.insert("x_axis".into(), Value::Object(x_axis));
-    panel.insert("y_axis".into(), Value::Object(y_axis));
-    if let Some(g) = obj.get("grid").filter(|x| !x.is_null()) {
-        panel.insert("grid".into(), g.clone());
+        ("y_range", "log_y")
+    };
+    let value_range = spec.range_at(range_key).or(spec.range_at("range"));
+    let value_log = [log_key, "log"]
+        .iter()
+        .any(|key| spec.bool_at(key).unwrap_or(false));
+    let (x_title, y_title) = (spec.str_at("x_title"), spec.str_at("y_title"));
+    let (x_axis, y_axis) = if horizontal {
+        let mut y_axis = axis(y_title, None, false);
+        y_axis.insert(
+            "categories".into(),
+            labels.iter().rev().map(String::as_str).collect(),
+        );
+        // Labels shrink with the rows of a long list.
+        let auto_size = (n > 14).then(|| (0.032 * (12.0 / n as f64).sqrt()).clamp(0.015, 0.032));
+        let size = spec.given("label_size").cloned();
+        y_axis.insert("label_size".into(), size.unwrap_or(json!(auto_size)));
+        (axis(x_title, value_range, value_log), y_axis)
     } else {
-        panel.insert("grid".into(), json!({ "x": horizontal, "y": !horizontal }));
-    }
-    if let Some(leg) = build_legend_value(obj) {
-        panel.insert("legend".into(), leg);
-    }
-    panel.insert("layers".into(), Value::Array(layers));
+        let mut x_axis = axis(x_title, None, false);
+        x_axis.extend(object(json!({
+            "categories": labels,
+            "label_angle": spec.first_of(&["label_angle", "x_label_angle"]),
+            "label_size": spec.first_of(&["label_size", "x_label_size"]),
+            "brackets": spec.get("brackets"),
+        })));
+        (x_axis, axis(y_title, value_range, value_log))
+    };
+    let summary = panel(
+        json!({
+            "id": "summary",
+            "title": spec.get("title"),
+            "x_axis": x_axis,
+            "y_axis": y_axis,
+            "grid": match spec.given("grid") {
+                Some(grid) => grid.clone(),
+                None => json!({"x": horizontal, "y": !horizontal}),
+            },
+            "legend": legend_value(spec),
+        }),
+        layers,
+    );
 
-    let mut fig = Map::new();
-    copy_figure_meta(&mut fig, obj);
-    // Auto-scale height gently for tall horizontal parameter lists when height is omitted
-    if horizontal && !fig.contains_key("height") && n > 10 {
-        let auto_h = (220.0 + 34.0 * n as f64).clamp(600.0, 1400.0);
-        fig.insert("height".into(), json!(auto_h));
+    let mut fields = figure_fields(spec);
+    if horizontal && n > 10 {
+        let auto_height = (220.0 + 34.0 * n as f64).clamp(600.0, 1400.0);
+        fields.entry("height").or_insert_with(|| json!(auto_height));
     }
-    fig.insert("layout".into(), json!({ "kind": "single" }));
-    fig.insert("panels".into(), json!([Value::Object(panel)]));
-
-    FigureSpec::from_value(&Value::Object(fig))
+    single_figure(fields, vec![summary])
 }
 
-fn compile_ref_line(rl: &Value, horizontal: bool, layers: &mut Vec<Value>) -> Result<(), String> {
-    let mut layer = Map::new();
-    layer.insert(
-        "kind".into(),
-        json!(if horizontal { "vline" } else { "hline" }),
+fn check_count(values: &[f64], owner: &str, n: usize) -> Result<(), String> {
+    if values.len() == n {
+        return Ok(());
+    }
+    Err(format!(
+        "{owner}.values length ({}) != labels length ({n})",
+        values.len()
+    ))
+}
+
+/// Signed bars, one per label. In a horizontal summary the first label is the top row.
+fn bar_layer(src: &Object, owner: &str, n: usize, horizontal: bool) -> Result<Value, String> {
+    let mut values = required_values(src, owner)?;
+    check_count(&values, owner, n)?;
+    if horizontal {
+        values.reverse();
+    }
+    let mut layer = object(json!({
+        "kind": "bars",
+        "zorder": field_or(src, "zorder", 4.5),
+        "horizontal": horizontal,
+        "values": values,
+        "baseline": field_or(src, "baseline", 0.0),
+        "width_frac": field_or(src, "width_frac", 0.55),
+        "alpha": field_or(src, "alpha", 0.78),
+    }));
+    copy_if_present(
+        &mut layer,
+        src,
+        &[
+            "label",
+            "color",
+            "pos_color",
+            "neg_color",
+            "hatch",
+            "edge_color",
+        ],
     );
-    layer.insert("zorder".into(), json!(3.5));
-    layer.insert("color".into(), json!("#3D9350"));
-    layer.insert("style".into(), json!("dashed"));
-    layer.insert("width".into(), json!(1.6));
-    let coord_key = if horizontal { "x" } else { "y" };
-    if let Some(val) = rl.as_f64() {
-        layer.insert(coord_key.into(), json!(val));
-    } else if let Some(m) = rl.as_object() {
-        let val = m
-            .get("value")
-            .or_else(|| m.get(coord_key))
-            .or_else(|| m.get("pos"))
-            .and_then(Value::as_f64)
-            .ok_or_else(|| "summary1d ref_line missing numeric \"value\"".to_string())?;
-        layer.insert(coord_key.into(), json!(val));
+    Ok(layer.into())
+}
+
+/// The points of series `index` out of `count`, moved off the middle of the rows or columns so that series do not
+/// cover each other.
+fn push_series(
+    layers: &mut Vec<Value>,
+    src: &Object,
+    index: usize,
+    count: usize,
+    n: usize,
+    horizontal: bool,
+) -> Result<(), String> {
+    let owner = format!("series[{index}]");
+    let values = required_values(src, &owner)?;
+    check_count(&values, &owner, n)?;
+    let errors = |keys| errors_of(src, &owner, keys, n);
+    let stat = errors(["stat", "stat_lo", "stat_hi"])?;
+    let syst = errors(["syst", "syst_lo", "syst_hi"])?;
+    let plain = errors(ERRORS)?;
+    let total = errors(["tot", "tot_lo", "tot_hi"])?.or_else(|| match (&stat, &syst) {
+        (Some(stat), Some(syst)) => Some(combined(stat, syst, f64::hypot)),
+        _ => plain
+            .clone()
+            .or_else(|| syst.clone().filter(|_| stat.is_none())),
+    });
+
+    let step = if count > 1 {
+        (0.52 / (count - 1) as f64).min(0.20)
+    } else {
+        0.0
+    };
+    let middle = (count - 1) as f64 * 0.5;
+    let mut layer = object(json!({
+        "values": values,
+        "color": field_or(src, "color", format!("C{index}")),
+        "marker": field_or(src, "marker", SUMMARY_MARKERS[index % SUMMARY_MARKERS.len()]),
+        "marker_size": field_or(src, "marker_size", 1.15),
+    }));
+    copy_if_present(&mut layer, src, &["label"]);
+    let own_zorder = 0.01 * index as f64;
+    if horizontal {
+        let offset = (middle - index as f64) * step;
+        let rows: Vec<f64> = (0..n).map(|k| (n - 1 - k) as f64 + 0.5 + offset).collect();
+        layer.extend(object(json!({
+            "kind": "error_rows",
+            "zorder": field_or(src, "zorder", 9.0 + own_zorder),
+            "y_positions": rows,
+        })));
+        for (name, pair) in [("stat", &stat), ("tot", &total)] {
+            if let Some(pair) = pair {
+                insert_pair(&mut layer, name, pair);
+            }
+        }
+    } else {
+        let offset = (index as f64 - middle) * step;
+        let columns: Vec<f64> = (0..n).map(|k| k as f64 + 0.5 + offset).collect();
+        if src.bool_at("connect").unwrap_or(false) {
+            layers.push(json!({
+                "kind": "curve",
+                "zorder": 8.0,
+                "x": columns,
+                "y": values,
+                "color": layer["color"],
+                "style": field_or(src, "style", "solid"),
+                "width": field_or(src, "width", 1.8),
+            }));
+        }
+        // Boxes show the systematic error, or what the statistical one leaves of the total.
+        let boxes = syst.or_else(|| {
+            let rest = |total: f64, stat: f64| (total * total - stat * stat).max(0.0).sqrt();
+            let boxes = combined(total.as_ref()?, stat.as_ref()?, rest);
+            let any = boxes.0.iter().chain(&boxes.1).any(|&e| e > 1e-12);
+            any.then_some(boxes)
+        });
+        let bars = total.or(stat);
+        layer.extend(object(json!({
+            "kind": "data",
+            "zorder": field_or(src, "zorder", 10.0 + own_zorder),
+            "x": columns,
+            "error_mode": if bars.is_some() { "explicit" } else { "none" },
+        })));
+        for (name, pair) in [("errors", &bars), ("syst", &boxes)] {
+            if let Some(pair) = pair {
+                insert_pair(&mut layer, name, pair);
+            }
+        }
+        copy_if_present(&mut layer, src, &["marker_edge", "clip_markers"]);
+    }
+    layers.push(layer.into());
+    Ok(())
+}
+
+/// `f` of two errors, value by value and side by side.
+fn combined(a: &ErrorPair, b: &ErrorPair, f: impl Fn(f64, f64) -> f64) -> ErrorPair {
+    let side = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(&a, &b)| f(a, b)).collect();
+    (side(&a.0, &b.0), side(&a.1, &b.1))
+}
+
+/// A line at a value: upright in a horizontal summary, level in a vertical one.
+fn reference_line(v: &Value, horizontal: bool) -> Result<Value, String> {
+    let (kind, axis) = if horizontal {
+        ("vline", "x")
+    } else {
+        ("hline", "y")
+    };
+    let mut line = object(json!({
+        "kind": kind,
+        "zorder": 3.5,
+        "color": "#3D9350",
+        "style": "dashed",
+        "width": 1.6,
+    }));
+    let position = if let Some(fields) = v.as_object() {
         copy_if_present(
-            &mut layer,
-            m,
+            &mut line,
+            fields,
             &["color", "style", "width", "label", "zorder"],
         );
+        fields
+            .first_of(&["value", axis, "pos"])
+            .and_then(Value::as_f64)
+            .ok_or("summary1d ref_line missing numeric \"value\"")?
     } else {
-        return Err("summary1d \"ref_line\" must be a number or object".into());
-    }
-    layers.push(Value::Object(layer));
-    Ok(())
+        v.as_f64()
+            .ok_or("summary1d \"ref_line\" must be a number or object")?
+    };
+    line.insert(axis.into(), json!(position));
+    Ok(line.into())
 }
 
-fn compile_ref_band(rb: &Value, horizontal: bool, layers: &mut Vec<Value>) -> Result<(), String> {
-    let mut layer = Map::new();
-    layer.insert(
-        "kind".into(),
-        json!(if horizontal { "vspan" } else { "hspan" }),
-    );
-    layer.insert("zorder".into(), json!(2.0));
-    layer.insert("color".into(), json!("#3D9350"));
-    layer.insert("alpha".into(), json!(0.18));
-    let (k0, k1) = if horizontal {
-        ("x0", "x1")
+/// A band of values, given by its ends or by its middle and half its width.
+fn reference_band(v: &Value, horizontal: bool) -> Result<Value, String> {
+    let (kind, from, to) = if horizontal {
+        ("vspan", "x0", "x1")
     } else {
-        ("y0", "y1")
+        ("hspan", "y0", "y1")
     };
-
-    if let Some(arr) = rb.as_array() {
-        let (Some(lo), Some(hi)) = (
-            arr.first().and_then(Value::as_f64),
-            arr.get(1).and_then(Value::as_f64),
-        ) else {
-            return Err("summary1d ref_band array must be [lo, hi]".into());
-        };
-        layer.insert(k0.into(), json!(lo));
-        layer.insert(k1.into(), json!(hi));
-    } else if let Some(m) = rb.as_object() {
-        let (lo, hi) = if let (Some(a), Some(b)) = (
-            m.get("lo").or_else(|| m.get(k0)).and_then(Value::as_f64),
-            m.get("hi").or_else(|| m.get(k1)).and_then(Value::as_f64),
-        ) {
-            (a, b)
-        } else if let (Some(val), Some(err)) = (
-            m.f64_at("value"),
-            m.first_of(&["err", "error"]).and_then(Value::as_f64),
-        ) {
-            (val - err.abs(), val + err.abs())
-        } else {
-            return Err(
-                "summary1d ref_band requires either \"lo\"/\"hi\" or \"value\"/\"err\"".into(),
+    let mut band = object(json!({
+        "kind": kind,
+        "zorder": 2.0,
+        "color": "#3D9350",
+        "alpha": 0.18,
+    }));
+    let number = |keys: &[&str]| v.first_of(keys).and_then(Value::as_f64);
+    let (lo, hi) = match v {
+        Value::Array(_) => {
+            number_pair(Some(v)).ok_or("summary1d ref_band array must be [lo, hi]")?
+        }
+        Value::Object(fields) => {
+            copy_if_present(
+                &mut band,
+                fields,
+                &[
+                    "color",
+                    "alpha",
+                    "hatch",
+                    "edge_color",
+                    "edge_style",
+                    "label",
+                    "zorder",
+                ],
             );
-        };
-        layer.insert(k0.into(), json!(lo));
-        layer.insert(k1.into(), json!(hi));
-        copy_if_present(
-            &mut layer,
-            m,
-            &[
-                "color",
-                "alpha",
-                "hatch",
-                "edge_color",
-                "edge_style",
-                "label",
-                "zorder",
-            ],
-        );
-    } else {
-        return Err("summary1d \"ref_band\" must be [lo, hi] or an object".into());
-    }
-    layers.push(Value::Object(layer));
-    Ok(())
+            let ends = number(&["lo", from]).zip(number(&["hi", to]));
+            let around = number(&["value"])
+                .zip(number(&["err", "error"]))
+                .map(|(value, err)| (value - err.abs(), value + err.abs()));
+            ends.or(around)
+                .ok_or("summary1d ref_band requires either \"lo\"/\"hi\" or \"value\"/\"err\"")?
+        }
+        _ => return Err("summary1d \"ref_band\" must be [lo, hi] or an object".into()),
+    };
+    band.insert(from.into(), json!(lo));
+    band.insert(to.into(), json!(hi));
+    Ok(band.into())
 }
