@@ -30,6 +30,9 @@ use super::spec::{
 
 /// Render a complete [`FigureSpec`] into a publication-ready vector [`Canvas`].
 pub fn draw(spec: &FigureSpec) -> Result<Canvas, String> {
+    if spec.panels.iter().all(|p| p.inset.is_some()) {
+        return Err("figure spec requires at least one non-inset main panel".into());
+    }
     let layout = solve_layout(spec);
     let mut c = Canvas::new(layout.width, layout.height, layout.pt_per_px);
     c.rect(
