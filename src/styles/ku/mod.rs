@@ -475,7 +475,7 @@ impl Style for Ku {
         impacts: &crate::impacts::Impacts,
         options: &ImpactsOptions,
     ) -> Result<Vec<Figure>, String> {
-        impacts::draw(self, impacts, options)
+        impacts::draw(impacts, options)
     }
 
     fn limits_with(

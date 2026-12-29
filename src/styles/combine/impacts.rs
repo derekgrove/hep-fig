@@ -6,16 +6,17 @@
 //! zero, 10% wider than the page's largest impact). The parameter order, pulls and rounding are in
 //! [`crate::impacts`].
 
-use std::path::PathBuf;
+use std::collections::HashSet;
 
 use crate::impacts::{self, Row};
 use crate::plots::{Experiment, Theme};
-use crate::render::axis::{self, pixel, HorizontalAxis};
+use crate::render::axis::{linear, HorizontalAxis};
 use crate::render::colors::{self, K_AZURE, K_BLUE, K_GREEN, K_ORANGE};
 use crate::render::graph::{self, Look, Point};
 use crate::render::legend::{Entry, Legend};
 use crate::render::pad::{Frame, PadRect};
-use crate::render::{Canvas, Color, Latex, Pad, Stroke};
+use crate::render::{Canvas, Color};
+use crate::styles::painter::{label, text_width, Painter};
 use crate::styles::{Figure, ImpactsOptions, Preset};
 
 /// The canvas in pixels and the size of a pixel in points (the page is 20 cm wide).
@@ -67,30 +68,29 @@ fn with_errors(v: f64, lo: f64, hi: f64) -> String {
 /// Everything the pages share.
 struct Setup<'a> {
     o: &'a ImpactsOptions,
-    poi: String,
+    experiment: Experiment,
+    poi: &'a str,
     poi_fit: [f64; 3],
     hi_colour: Color,
     lo_colour: Color,
-    pad: PadRect,
-    text: Pad,
-    font: u16,
-    line: Stroke,
-    grid: Stroke,
 }
 
 impl Setup<'_> {
     fn display<'n>(&'n self, name: &'n str) -> &'n str {
-        self.o
-            .translate
-            .iter()
+        let mut names = self.o.translate.iter();
+        names
             .find(|(from, _)| from == name)
             .map_or(name, |(_, to)| to.as_str())
     }
-}
 
-/// A text anchored at the whole pixel at (x, y).
-fn label(s: &str, x: f64, y: f64, size: f64, font: u16, align: u8) -> Latex<'_> {
-    Latex::new(s, pixel(x), pixel(y), size, font, align)
+    /// A row's +1σ and -1σ impacts as the right frame shows them (relative to the POI's errors with `--relative`).
+    fn impacts(&self, r: &Row) -> (f64, f64) {
+        if self.o.relative {
+            (r.impact_rel_hi, r.impact_rel_lo)
+        } else {
+            (r.impact_hi, r.impact_lo)
+        }
+    }
 }
 
 /// The impacts figure of one impacts file: one figure, one page per `per_page` parameters.
@@ -98,164 +98,135 @@ pub(super) fn draw(file: &impacts::Impacts, o: &ImpactsOptions) -> Result<Vec<Fi
     if file.params.is_empty() {
         return Err("the impacts file has no parameters".into());
     }
-    let poi = o.poi.clone().unwrap_or_else(|| file.pois[0].0.clone());
-    let rows = impacts::rows(file, &poi, o.sort)?;
-    let poi_fit = file
-        .pois
-        .iter()
-        .find(|(n, _)| *n == poi)
-        .map(|(_, f)| *f)
-        .unwrap_or_default();
+    let first = file.pois.first().map(|(name, _)| name);
+    let poi = o.poi.as_ref().or(first);
+    let poi = poi.ok_or("the impacts file has no POI")?;
+    let rows = impacts::rows(file, poi, o.sort)?;
+    let fit = file.pois.iter().find(|(name, _)| name == poi);
+    let poi_fit = fit.map(|(_, fit)| *fit).unwrap_or_default();
     if o.relative && (poi_fit[2] - poi_fit[1] == 0.0 || poi_fit[1] - poi_fit[0] == 0.0) {
         return Err("relative impacts requested, but the uncertainty on the POI is zero".into());
     }
     let (hi_colour, lo_colour) = impact_colours(file.method.as_deref());
-    let pad = PadRect::canvas(WIDTH, HEIGHT);
-    let unit = 0.75 / PT_PER_PX;
-    let exp = o.experiment.unwrap_or(Experiment::Cms);
-    let theme = Theme::for_experiment(exp, None, None, None, None);
-    let font = if o.preset == Preset::Generic || o.experiment == Some(Experiment::Lhcb) {
-        theme.font
-    } else {
-        42
-    };
     let setup = Setup {
         o,
+        experiment: o.experiment.unwrap_or_default(),
         poi,
         poi_fit,
         hi_colour,
         lo_colour,
-        pad,
-        text: pad.text(),
-        font,
-        line: Stroke::solid(Color::BLACK, unit),
-        grid: Stroke {
-            color: Color::BLACK,
-            width: unit,
-            dash: Some(vec![1.0 / PT_PER_PX, 2.0 / PT_PER_PX]),
-        },
     };
-    let mut kinds_seen: Vec<&str> = Vec::new();
-    let mut pages = Vec::new();
-    for (p, page_rows) in rows.chunks(o.per_page.max(1)).enumerate() {
-        for r in page_rows {
-            if !kinds_seen.contains(&r.param.kind.as_str()) {
-                kinds_seen.push(&r.param.kind);
-            }
-        }
-        pages.push(page(
-            &setup,
-            page_rows,
-            p * o.per_page.max(1),
-            kinds_seen.len() > 1,
-        ));
-    }
+    let per_page = o.per_page.max(1);
+    let mut kinds_seen = HashSet::new();
+    let pages = rows.chunks(per_page).enumerate().map(|(i, rows)| {
+        kinds_seen.extend(rows.iter().map(|r| r.param.kind.as_str()));
+        page(&setup, rows, i * per_page, kinds_seen.len() > 1)
+    });
     Ok(vec![Figure {
-        name: PathBuf::from("impacts"),
-        pages,
+        name: "impacts".into(),
+        pages: pages.collect(),
     }])
+}
+
+/// The colour of the band of row `k`, counted from the bottom.
+fn band(k: usize) -> Color {
+    if k.is_multiple_of(2) {
+        colour(18)
+    } else {
+        Color::WHITE
+    }
 }
 
 /// One page: the rows `rows`, numbered from `first` + 1.
 fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
-    let mut c = Canvas::new(WIDTH, HEIGHT, PT_PER_PX);
-    c.set_page(567.0, 466.0);
-    let n = rows.len();
-    let rows_y = n as f64;
-    let pulls = s.pad.frame(
-        MARGIN_LEFT,
-        1.0 - SPLIT,
-        MARGIN_BOTTOM,
-        MARGIN_TOP,
-        -PULL_RANGE,
-        PULL_RANGE,
-        0.0,
-        rows_y,
-    );
-    let reach = rows
-        .iter()
-        .map(|r| impacts_of(s, r))
-        .fold(0.0f64, |m, (hi, lo)| m.max(hi.abs()).max(lo.abs()));
-    let reach = if reach > 0.0 { 1.1 * reach } else { 1e-6 };
-    let right = s.pad.frame(
-        SPLIT,
-        MARGIN_RIGHT,
-        MARGIN_BOTTOM,
-        MARGIN_TOP,
-        -reach,
-        reach,
-        0.0,
-        rows_y,
-    );
-
-    // rows are numbered from the top; slot k (0 at the bottom) is y in [k, k + 1]
-    let slot = |i: usize| (n - 1 - i) as f64;
-    let band = |k: f64| {
-        if (k as usize).is_multiple_of(2) {
-            colour(18)
-        } else {
-            Color::WHITE
-        }
+    let pad = PadRect::canvas(WIDTH, HEIGHT);
+    let frame = |left: f64, right: f64, reach: f64| {
+        let n = rows.len() as f64;
+        pad.frame(
+            left,
+            right,
+            MARGIN_BOTTOM,
+            MARGIN_TOP,
+            -reach,
+            reach,
+            0.0,
+            n,
+        )
     };
-    for (i, _) in rows.iter().enumerate() {
-        let k = slot(i);
-        let (top, bottom) = (pulls.py(k + 1.0), pulls.py(k));
-        c.root_box(0.0, top, WIDTH, bottom, band(k), 1.0);
-        let number = (first + i + 1).to_string();
-        label(&number, 0.005 * WIDTH, 0.5 * (top + bottom), 0.02, 62, 12).draw(&mut c, &s.text);
-    }
+    let largest = |m: f64, (hi, lo): (f64, f64)| m.max(hi.abs()).max(lo.abs());
+    let reach = rows.iter().map(|r| s.impacts(r)).fold(0.0, largest);
+    let reach = if reach > 0.0 { 1.1 * reach } else { 1e-6 };
+    let pulls = frame(MARGIN_LEFT, 1.0 - SPLIT, PULL_RANGE);
+    let right = frame(SPLIT, MARGIN_RIGHT, reach);
 
-    // ---- the pulls frame
-    frame_axes(&mut c, s, &pulls, 506, true);
+    let mut canvas = Canvas::new(WIDTH, HEIGHT, PT_PER_PX);
+    canvas.set_page(567.0, 466.0);
+    let theme = Theme {
+        frame_width: 1.0,
+        ..Theme::for_experiment(s.experiment, None, None, None, None)
+    };
+    let mut p = Painter::new(canvas, pad, pulls, &theme);
+    for k in (0..rows.len()).rev() {
+        let (top, bottom) = (pulls.py(k as f64 + 1.0), pulls.py(k as f64));
+        p.canvas.root_box(0.0, top, WIDTH, bottom, band(k), 1.0);
+        let number = (first + rows.len() - k).to_string();
+        let y = 0.5 * (top + bottom);
+        label(&number, 0.005 * WIDTH, y, 0.02, 62, 12).draw(&mut p.canvas, &p.text);
+    }
+    draw_pulls(s, &mut p, rows);
+    p.frame = right;
+    draw_impacts(s, &mut p, rows);
+    draw_header(s, &mut p, &pulls, &right);
+    draw_legends(s, &mut p, type_legend);
+    p.canvas
+}
+
+/// The rows from the top with their slots: slot k (0 at the bottom) is y in [k, k + 1].
+fn slots(rows: &[Row]) -> impl Iterator<Item = (usize, &Row)> {
+    (0..rows.len()).rev().zip(rows)
+}
+
+/// The names of the parameters and the frame with their fits and pulls.
+fn draw_pulls(s: &Setup, p: &mut Painter, rows: &[Row]) {
+    let f = p.frame;
+    draw_axes(p, 506, true);
     let title = "#scale[0.7]{(#hat{#theta}-#theta_{I})/#sigma_{I} \
                  #color[4]{(#hat{#theta}-#theta_{I})/#sqrt{#sigma_{I}^{2} - #sigma^{2}}}}";
-    axis_title(&mut c, s, &pulls, title);
-    let name_x = pulls.x0 - 3.0 * 0.007 * (pulls.x1 - pulls.x0);
+    draw_title(p, title);
+    let name_x = f.x0 - 3.0 * 0.007 * (f.x1 - f.x0);
     let mut fits = Vec::new();
-    let mut pull_points = Vec::new();
-    for (i, r) in rows.iter().enumerate() {
-        let k = slot(i);
-        let name = format!(
-            "#color[{}]{{{}}}",
-            kind_colour(&r.param.kind),
-            s.display(&r.param.name)
-        );
-        let y = pulls.py(k + 0.5);
-        label(&name, name_x, y, 0.014, s.font, 32).draw(&mut c, &s.text);
-        if r.param.constrained() {
-            fits.push(Point {
-                x: r.scaled,
-                y: k + 0.7,
-                exl: r.scaled_lo,
-                exh: r.scaled_hi,
-                eyl: 0.0,
-                eyh: 0.0,
-            });
-            if r.pull_ok {
-                pull_points.push(Point {
-                    x: r.pull,
-                    y: k + 0.3,
-                    ..Point::default()
-                });
-            }
-        } else {
+    let mut pulls = Vec::new();
+    for (k, r) in slots(rows) {
+        let bottom = k as f64;
+        let y = f.py(bottom + 0.5);
+        let (kind, name) = (kind_colour(&r.param.kind), s.display(&r.param.name));
+        p.write(&format!("#color[{kind}]{{{name}}}"), name_x, y, 0.014, 32);
+        if !r.param.constrained() {
             // the fitted value in place of the pull
-            let (x0, x1) = (pulls.px(-PULL_RANGE + 0.001), pulls.px(PULL_RANGE - 0.001));
-            c.root_box(
-                x0,
-                pulls.py(k + 0.995),
-                x1,
-                pulls.py(k + 0.005),
-                band(k),
-                1.0,
-            );
+            let (x0, x1) = (f.px(-PULL_RANGE + 0.001), f.px(PULL_RANGE - 0.001));
+            let (y0, y1) = (f.py(bottom + 0.995), f.py(bottom + 0.005));
+            p.canvas.root_box(x0, y0, x1, y1, band(k), 1.0);
             let [lo, v, hi] = r.param.fit;
-            let value = with_errors(v, lo, hi);
-            label(&value, pulls.px(0.0), y, 0.02, s.font, 22).draw(&mut c, &s.text);
+            p.write(&with_errors(v, lo, hi), f.px(0.0), y, 0.02, 22);
+            continue;
+        }
+        fits.push(Point {
+            x: r.scaled,
+            y: bottom + 0.7,
+            exl: r.scaled_lo,
+            exh: r.scaled_hi,
+            ..Point::default()
+        });
+        if r.pull_ok {
+            pulls.push(Point {
+                x: r.pull,
+                y: bottom + 0.3,
+                ..Point::default()
+            });
         }
     }
     // the cover boxes reach onto the frame's left edge
-    c.line(pulls.x0, pulls.bottom, pulls.x0, pulls.top, &s.line);
+    p.left_line();
     let fit_look = Look {
         marker_style: 20,
         marker_size: 0.7,
@@ -264,85 +235,73 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
         line_width: 2.0,
         end_error_size: 2.0,
     };
-    graph::asymm_errors(&mut c, &pulls, &fits, &fit_look);
-    let blue = colour(4);
+    graph::asymm_errors(&mut p.canvas, &f, &fits, &fit_look);
     let pull_look = Look {
         marker_style: 5,
         marker_size: 0.8,
-        marker_color: blue,
-        line_color: blue,
+        marker_color: colour(4),
         ..fit_look
     };
-    graph::markers(&mut c, &pulls, &pull_points, &pull_look);
+    graph::markers(&mut p.canvas, &f, &pulls, &pull_look);
+}
 
-    // ---- the impacts frame: boxes over the grid, then the ticks and grid lines again on top
-    frame_axes(&mut c, s, &right, 505, true);
-    let poi = s.display(&s.poi);
+/// The frame with the impacts: boxes over the grid, then the ticks and grid lines again on top.
+fn draw_impacts(s: &Setup, p: &mut Painter, rows: &[Row]) {
+    let f = p.frame;
+    draw_axes(p, 505, true);
+    let poi = s.display(s.poi);
     let mut title = format!("#Delta#hat{{{poi}}}");
     if s.o.relative {
         title += &format!("/#sigma_{{{poi}}}");
     }
-    axis_title(&mut c, s, &right, &title);
-    let boxes = |side: fn((f64, f64)) -> f64| -> Vec<Point> {
-        let mut out = Vec::new();
-        for (i, r) in rows.iter().enumerate() {
-            let width = side(impacts_of(s, r));
-            out.push(Point {
-                x: 0.0,
-                y: slot(i) + 0.5,
-                exl: 0.0,
-                exh: width,
-                eyl: 0.5,
-                eyh: 0.5,
-            });
-        }
-        out
+    draw_title(p, &title);
+    let mut boxes = |side: fn((f64, f64)) -> f64, color: Color| {
+        let boxes = slots(rows).map(|(k, r)| Point {
+            x: 0.0,
+            y: k as f64 + 0.5,
+            exl: 0.0,
+            exh: side(s.impacts(r)),
+            eyl: 0.5,
+            eyh: 0.5,
+        });
+        let boxes: Vec<Point> = boxes.collect();
+        graph::error_boxes(&mut p.canvas, &f, &boxes, color, BOX_ALPHA);
     };
-    graph::error_boxes(&mut c, &right, &boxes(|(hi, _)| hi), s.hi_colour, BOX_ALPHA);
-    graph::error_boxes(&mut c, &right, &boxes(|(_, lo)| lo), s.lo_colour, BOX_ALPHA);
-    frame_axes(&mut c, s, &right, 505, false);
+    boxes(|(hi, _)| hi, s.hi_colour);
+    boxes(|(_, lo)| lo, s.lo_colour);
+    draw_axes(p, 505, false);
+}
 
-    // ---- header and legends
-    let top_margin = MARGIN_TOP * HEIGHT;
-    let cms_y = pulls.top - 0.2 * top_margin;
-    let exp = s.o.experiment.unwrap_or(crate::plots::Experiment::Cms);
-    let (exp_word, exp_font, status_font) = match exp {
-        crate::plots::Experiment::Cms => ("CMS", 62, 52),
-        crate::plots::Experiment::Atlas => ("ATLAS", 72, 42),
-        crate::plots::Experiment::Lhcb => ("LHCb", 132, 132),
-        crate::plots::Experiment::Alice => ("ALICE", 62, 42),
-        crate::plots::Experiment::Dune => ("DUNE", 62, 42),
-        crate::plots::Experiment::None => ("", 62, 42),
+/// Above the frames: the experiment with the figure's status, and the fitted POI.
+fn draw_header(s: &Setup, p: &mut Painter, pulls: &Frame, right: &Frame) {
+    let margin = MARGIN_TOP * HEIGHT;
+    let y = pulls.top - 0.2 * margin;
+    let (name, name_font, status_font) = match s.experiment {
+        Experiment::Cms => ("CMS", 62, 52),
+        Experiment::Atlas => ("ATLAS", 72, 42),
+        Experiment::Lhcb => ("LHCb", 132, 132),
+        Experiment::Alice => ("ALICE", 62, 42),
+        Experiment::Dune => ("DUNE", 62, 42),
+        Experiment::None => ("", 62, 42),
     };
-    if !exp_word.is_empty() {
-        label(exp_word, pulls.x0, cms_y, 0.048, exp_font, 11).draw(&mut c, &s.text);
-    }
-    let label_x = if exp_word.is_empty() {
-        pulls.x0
-    } else if s.o.preset == Preset::Generic || !matches!(exp, Experiment::Cms) {
-        let w = label(exp_word, 0.0, 0.0, 0.048, exp_font, 11)
-            .size(&s.text)
-            .width;
-        pulls.x0 + w + 8.0
+    label(name, pulls.x0, y, 0.048, name_font, 11).draw(&mut p.canvas, &p.text);
+    let after_name = if name.is_empty() {
+        0.0
+    } else if s.o.preset == Preset::Generic || s.experiment != Experiment::Cms {
+        text_width(name, 0.048, name_font, &p.text) + 8.0
     } else {
-        pulls.x0 + 0.28 * (pulls.x1 - pulls.x0)
+        0.28 * (pulls.x1 - pulls.x0)
     };
-    if !s.o.cms_label.is_empty() {
-        label(&s.o.cms_label, label_x, cms_y, 0.0365, status_font, 11).draw(&mut c, &s.text);
-    }
+    let x = pulls.x0 + after_name;
+    label(&s.o.cms_label, x, y, 0.0365, status_font, 11).draw(&mut p.canvas, &p.text);
     if !s.o.blind {
         let [lo, v, hi] = s.poi_fit;
-        let text = format!("#hat{{{poi}}} = {}", with_errors(v, lo, hi));
-        label(
-            &text,
-            right.x1,
-            pulls.top - 0.27 * top_margin,
-            0.036,
-            s.font,
-            31,
-        )
-        .draw(&mut c, &s.text);
+        let fitted = format!("#hat{{{}}} = {}", s.display(s.poi), with_errors(v, lo, hi));
+        p.write(&fitted, right.x1, pulls.top - 0.27 * margin, 0.036, 31);
     }
+}
+
+fn draw_legends(s: &Setup, p: &mut Painter, types: bool) {
     let boxed = |label: &str, fill: Color, alpha: f64| Entry {
         option: "F".into(),
         fill: Some((fill, alpha)),
@@ -362,70 +321,51 @@ fn page(s: &Setup, rows: &[Row], first: usize, type_legend: bool) -> Canvas {
         boxed("+1#sigma Impact", s.hi_colour, BOX_ALPHA),
         Entry {
             option: "P".into(),
-            marker: Some((5, 0.8, blue)),
+            marker: Some((5, 0.8, colour(4))),
             ..Entry::text("Pull")
         },
         boxed("-1#sigma Impact", s.lo_colour, BOX_ALPHA),
     ];
-    legend.draw(&mut c, &s.pad);
-    if type_legend {
-        let mut types = Legend::new(0.01, 0.94, 0.333, 0.99);
-        types.columns = 2;
-        types.entries = ["Gaussian", "Poisson", "AsymmetricGaussian", "Unconstrained"]
-            .iter()
-            .map(|k| boxed(k, colour(kind_colour(k)), 1.0))
-            .collect();
-        types.draw(&mut c, &s.pad);
-    }
-    c
-}
-
-/// A row's +1σ and -1σ impacts as the right frame shows them (relative to the POI's errors with `--relative`).
-fn impacts_of(s: &Setup, r: &Row) -> (f64, f64) {
-    if s.o.relative {
-        (r.impact_rel_hi, r.impact_rel_lo)
-    } else {
-        (r.impact_hi, r.impact_lo)
+    legend.draw(&mut p.canvas, &p.pad);
+    if types {
+        let mut legend = Legend::new(0.01, 0.94, 0.333, 0.99);
+        legend.columns = 2;
+        legend.entries = ["Gaussian", "Poisson", "AsymmetricGaussian", "Unconstrained"]
+            .map(|kind| boxed(kind, colour(kind_colour(kind)), 1.0))
+            .into();
+        legend.draw(&mut p.canvas, &p.pad);
     }
 }
 
-/// A frame's outline and axes: the bottom axis with its grid lines (and, with `labels`, its numbers), the top axis
-/// with its ticks pointing down, and the left edge.
-fn frame_axes(c: &mut Canvas, s: &Setup, f: &Frame, ndiv: i32, labels: bool) {
+/// The outline and axes of the painter's frame: the bottom axis with its grid lines, the top axis with its ticks
+/// pointing down, and the left edge; without `labels`, the axes alone and no numbers.
+fn draw_axes(p: &mut Painter, ndiv: i32, labels: bool) {
     if labels {
-        c.rect(
-            f.x0,
-            f.top,
-            f.x1 - f.x0,
-            f.bottom - f.top,
-            None,
-            Some(&s.line),
-        );
+        p.outline(None);
     }
-    let divisions = axis::linear(f.xmin, f.xmax, ndiv);
-    let axis = |y: f64, down: bool, labels: bool, grid_to: Option<f64>| HorizontalAxis {
-        y,
-        left: f.x0,
-        right: f.x1,
-        pad_w: WIDTH,
-        pad_h: HEIGHT,
-        divisions: &divisions,
+    let f = p.frame;
+    let divisions = linear(f.xmin, f.xmax, ndiv);
+    let bottom = HorizontalAxis {
         tick_size: 0.02,
-        down,
         labels,
-        label_size: 0.03,
-        label_offset: 0.005,
-        font: s.font,
-        grid_to,
+        grid_to: Some(f.top),
+        ..p.bottom_axis(&divisions, 0.03)
     };
-    axis(f.bottom, false, labels, Some(f.top)).draw(c, &s.text, &s.line, &s.grid);
-    axis(f.top, true, false, None).draw(c, &s.text, &s.line, &s.grid);
-    c.line(f.x0, f.bottom, f.x0, f.top, &s.line);
+    let top = HorizontalAxis {
+        y: f.top,
+        down: true,
+        labels: false,
+        grid_to: None,
+        ..bottom
+    };
+    p.draw_bottom_axis(&bottom);
+    p.draw_bottom_axis(&top);
+    p.left_line();
 }
 
-/// A frame's x title: right-aligned to its right edge, centred about 31 pixels below it.
-fn axis_title(c: &mut Canvas, s: &Setup, f: &Frame, title: &str) {
-    label(title, f.x1, f.bottom + 31.0, 0.04, s.font, 32).draw(c, &s.text);
+/// The frame's x title: right-aligned to its right edge, centred about 31 pixels below it.
+fn draw_title(p: &mut Painter, title: &str) {
+    p.write(title, p.frame.x1, p.frame.bottom + 31.0, 0.04, 32);
 }
 
 #[cfg(test)]

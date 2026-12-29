@@ -2,7 +2,8 @@
 //! axis titles and the names of bins.
 
 use crate::plots::{Experiment, Theme, TitleAlign};
-use crate::render::axis::{self, pixel, Divisions, Side, VerticalAxis};
+use crate::render::axis::{self, pixel, Divisions, HorizontalAxis, Side, VerticalAxis};
+use crate::render::hist;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
@@ -14,6 +15,11 @@ pub(super) const PAGE_WIDTH: f64 = 566.929_133_858_267_7;
 pub(super) const HIST_LINE: Color = Color(0.0, 0.0, 0.6);
 /// ROOT draws the names of bins at this share of the axis's label size.
 pub(super) const BIN_LABEL: f64 = 0.66666;
+
+/// ROOT keeps sizes, margins and offsets in single precision.
+pub(super) fn f32v(v: f64) -> f64 {
+    v as f32 as f64
+}
 
 /// How the names of bins are written under their axis: the angle in degrees and the alignment.
 pub(super) type Turn = (f64, u8);
@@ -84,6 +90,7 @@ pub(super) struct Painter {
     /// The lines of the frame and the axes, and the dotted grid lines.
     pub line: Stroke,
     pub grid: Stroke,
+    pub has_grid: bool,
 }
 
 impl Painter {
@@ -91,6 +98,7 @@ impl Painter {
         Painter {
             line: Stroke::solid(Color::BLACK, theme.frame_width * canvas.line_unit()),
             grid: dotted(&canvas),
+            has_grid: theme.grid,
             canvas,
             pad,
             text: pad.text(),
@@ -122,11 +130,34 @@ impl Painter {
         (self.pad, self.text, self.frame) = (pad, pad.text(), frame);
     }
 
+    /// The pad as ROOT clears it: a white box.
+    pub fn blank_pad(&mut self) {
+        let (x0, y0) = (self.pad.x, self.pad.y);
+        let (x1, y1) = (x0 + self.pad.w, y0 + self.pad.h);
+        self.canvas.root_box(x0, y0, x1, y1, Color::WHITE, 1.0);
+    }
+
+    /// ROOT's TFrame: a white box, then its outline.
+    pub fn frame_box(&mut self) {
+        let f = &self.frame;
+        self.canvas
+            .root_box(f.x0, f.top, f.x1, f.bottom, Color::WHITE, 1.0);
+        self.outline(None);
+    }
+
     /// The outline of the frame, filled with `fill`.
     pub fn outline(&mut self, fill: Option<Color>) {
         let f = &self.frame;
         let (w, h) = (f.x1 - f.x0, f.bottom - f.top);
         self.canvas.rect(f.x0, f.top, w, h, fill, Some(&self.line));
+    }
+
+    /// The axis lines and, in a theme with a grid, dotted lines at the labelled ticks, as ROOT paints them under a
+    /// histogram.
+    pub fn draw_grid(&mut self, x: &Divisions, y: &Divisions) {
+        if self.has_grid {
+            hist::grid_only(&mut self.canvas, &self.frame, x, y, &self.line, &self.grid);
+        }
     }
 
     /// The frame's bottom edge.
@@ -191,6 +222,25 @@ impl Painter {
         }
     }
 
+    /// The x axis along the frame's bottom edge, with the usual ticks and label distance.
+    pub fn bottom_axis<'d>(&self, divisions: &'d Divisions, label_size: f64) -> HorizontalAxis<'d> {
+        HorizontalAxis {
+            y: self.frame.bottom,
+            left: self.frame.x0,
+            right: self.frame.x1,
+            pad_w: self.pad.w,
+            pad_h: self.pad.h,
+            divisions,
+            tick_size: 0.03,
+            down: false,
+            labels: label_size > 0.0,
+            label_size,
+            label_offset: 0.005,
+            font: self.font,
+            grid_to: None,
+        }
+    }
+
     /// The y axis along the frame's left edge, with the usual ticks and label distance.
     pub fn left_axis<'d>(&self, divisions: &'d Divisions, label_size: f64) -> VerticalAxis<'d> {
         VerticalAxis {
@@ -209,8 +259,20 @@ impl Painter {
         }
     }
 
+    pub fn draw_bottom_axis(&mut self, axis: &HorizontalAxis) {
+        axis.draw(&mut self.canvas, &self.text, &self.line, &self.grid);
+    }
+
     pub fn draw_left_axis(&mut self, axis: &VerticalAxis) {
         axis.draw(&mut self.canvas, &self.text, &self.line, &self.grid);
+    }
+
+    /// The x axis title; `offset` is ROOT's title offset.
+    pub fn x_title(&mut self, title: &str, size: f64, offset: f64) {
+        let f = &self.frame;
+        let (x, align) = title_anchor(self.title_align, f.x0, f.x1);
+        let y = f.bottom + 1.6 * size * offset * self.pad.h;
+        self.write(title, x, y, size, align);
     }
 
     /// The y axis title, turned to read upwards.

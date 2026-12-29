@@ -21,13 +21,13 @@
 
 use std::collections::HashMap;
 
-use super::Ku;
 use crate::impacts::{Impacts, Param};
-use crate::render::axis::{self, pixel as pix, Side, VerticalAxis};
+use crate::render::axis::{linear, VerticalAxis};
 use crate::render::graph::{self, Look, Point};
-use crate::render::pad::{clip, PadRect};
-use crate::render::{Canvas, Color, Latex, Pad, Stroke};
-use crate::styles::{Figure, ImpactsOptions};
+use crate::render::pad::PadRect;
+use crate::render::{Canvas, Color, Stroke};
+use crate::styles::painter::{f32v, label, theme, Painter, BIN_LABEL, PAGE_WIDTH, VERTICAL};
+use crate::styles::{read, Figure, ImpactsOptions, Preset};
 
 /// The nuisance groups, one figure each in this order: name, the substrings that select a parameter (none: every
 /// parameter but `prop_*`), and whether the points go by name (otherwise by impact on r).
@@ -355,16 +355,12 @@ fn latex_ok(s: &str) -> bool {
     depth == 0
 }
 
-pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Vec<Figure>, String> {
+pub(super) fn draw(impacts: &Impacts, o: &ImpactsOptions) -> Result<Vec<Figure>, String> {
     // scale factors need the datacard's lnN values; without a datacard every Gaussian parameter is a pull
     let absolute = !o.pulls && o.datacard.is_some();
-    let (lnn, shape) = match (&o.datacard, absolute) {
-        (Some(card), true) => {
-            let text =
-                std::fs::read_to_string(card).map_err(|e| format!("{}: {e}", card.display()))?;
-            parse_datacard(&text)
-        }
-        _ => (HashMap::new(), HashMap::new()),
+    let (lnn, shape) = match &o.datacard {
+        Some(card) if absolute => read(card, |text| Ok(parse_datacard(text)))?,
+        _ => Default::default(),
     };
     let wanted =
         |g: &str| o.groups.is_empty() || o.groups.iter().any(|w| crate::groups::wildcard(w, g));
@@ -388,139 +384,62 @@ pub(super) fn draw(_ku: &Ku, impacts: &Impacts, o: &ImpactsOptions) -> Result<Ve
 /// The figure of one group.
 fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
     let n = entries.len();
-    let nf = n as f64;
     let (ymin, ymax) = y_range(entries);
-    // TH1::SetMinimum/SetMaximum keep doubles; the canvas is ww - 4 by wh - 28 pixels
+    // the canvas is 4 x 28 pixels smaller than the window
     let (ww, wh) = canvas_request(n);
-    let cw = ww - 4.0;
-    let ch = wh - 28.0;
-    let pt = 566.929_133_858_267_7 / cw;
-    let mut c = Canvas::new(cw, ch, pt);
-    c.set_page((cw * pt).round(), (ch * pt).round());
+    let (cw, ch) = (ww - 4.0, wh - 28.0);
+    let pt = PAGE_WIDTH / cw;
+    let mut canvas = Canvas::new(cw, ch, pt);
+    canvas.set_page((cw * pt).round(), (ch * pt).round());
     let pad = PadRect::canvas(cw, ch);
-    let text = pad.text();
-    let f32v = |v: f64| v as f32 as f64;
-    let f = pad.frame(
-        f32v(0.08),
-        f32v(0.04),
-        f32v(0.2),
-        f32v(0.06),
-        0.5,
-        nf + 0.5,
-        ymin,
-        ymax,
-    );
-    let unit = c.line_unit();
-    let black = Stroke::solid(Color::BLACK, unit);
-
-    // frame: filled white and outlined
-    c.root_box(f.x0, f.top, f.x1, f.bottom, Color::WHITE, 1.0);
-    c.rect(
-        f.x0,
-        f.top,
-        f.x1 - f.x0,
-        f.bottom - f.top,
-        None,
-        Some(&black),
-    );
+    let [left, right, bottom, top] = [0.08, 0.04, 0.2, 0.06].map(f32v);
+    let f = pad.frame(left, right, bottom, top, 0.5, n as f64 + 0.5, ymin, ymax);
+    let mut p = Painter::new(canvas, pad, f, &theme(Preset::Ku, None));
+    p.frame_box();
     // the empty histogram ("HIST"): its zero contents as a line, kept inside the frame
-    let y0 = f.py(0.0f64.clamp(ymin, ymax));
-    let mut hist = vec![(f.x0, y0)];
-    for i in 1..=n {
-        let x = f.px(i as f64 + 0.5);
-        hist.extend([(x, y0), (x, y0)]);
-    }
-    hist.pop();
-    c.polyline(&hist, &Stroke::solid(Color(0.0, 0.0, 0.6), unit));
+    p.empty_histogram(n, f.py(0.0f64.clamp(ymin, ymax)));
 
-    // x axis: the vertical bin labels, then a tick at every bin edge
     let labels: Vec<String> = entries
         .iter()
         .map(|e| shorten(&display_label(&e.name), 45))
         .collect();
-    let label_size = f32v(x_label_size(n));
-    let x_axis = |c: &mut Canvas, with_labels: bool| {
-        c.line(f.x0, f.bottom, f.x1, f.bottom, &black);
-        if with_labels {
-            let y = pix(f.bottom + 3.0 * f32v(0.005) * (f.bottom - f.top));
-            for (i, l) in labels.iter().enumerate() {
-                if latex_ok(l) {
-                    Latex::new(
-                        l,
-                        pix(f.px(i as f64 + 1.0)),
-                        y,
-                        label_size * 0.66666,
-                        42,
-                        32,
-                    )
-                    .angle(90.0)
-                    .draw(c, &text);
-                }
-            }
-        }
-        let tick = f32v(0.03) * (f.x1 - f.x0) / cw * ch;
-        for t in axis::label_ticks(n) {
-            let x = f.x0 + t.at * (f.x1 - f.x0);
-            c.line(
-                x,
-                f.bottom - tick * 0.5f64.powi(t.rank as i32),
-                x,
-                f.bottom,
-                &black,
-            );
-        }
-    };
-    x_axis(&mut c, true);
-    // y axis
-    let ydiv = axis::linear(ymin, ymax, 405);
-    let y_axis = |c: &mut Canvas, label_size: f64| {
-        VerticalAxis {
-            x: f.x0,
-            bottom: f.bottom,
-            top: f.top,
-            canvas: (cw, ch),
-            side: Side::Left,
-            divisions: &ydiv,
-            log: false,
+    let accepted = labels
+        .iter()
+        .map(|l| if latex_ok(l) { l.as_str() } else { "" });
+    p.bottom_line();
+    p.bin_labels(
+        &accepted.collect::<Vec<_>>(),
+        f32v(x_label_size(n)) * BIN_LABEL,
+        VERTICAL,
+    );
+    p.bin_ticks(n, f32v(0.03), false);
+    let ydiv = linear(ymin, ymax, 405);
+    let y_axis = |p: &mut Painter, label_size: f64| {
+        p.draw_left_axis(&VerticalAxis {
             tick_size: f32v(0.03),
-            label_size,
             label_offset: f32v(0.005),
-            font: 42,
-            grid_to: None,
-        }
-        .draw(c, &text, &black, &black);
+            ..p.left_axis(&ydiv, label_size)
+        });
     };
-    y_axis(&mut c, f32v(0.03));
+    y_axis(&mut p, f32v(0.03));
     // entries is never empty here, so pulls == 0 and pulls == n exclude each other
     let pulls = entries
         .iter()
         .filter(|e| e.reading == Reading::Theta)
         .count();
-    let ytitle = if pulls == 0 {
+    let title = if pulls == 0 {
         "post-fit scale factor #pm uncertainty"
     } else if pulls == n {
         "post-fit pull (#theta) #pm uncertainty"
     } else {
         "value (mix of pulls and absolute scale factors)"
     };
-    let title_x = f.x0 - 1.6 * f32v(0.037) * f32v(0.92) * cw;
-    Latex::new(
-        ytitle,
-        pix(title_x),
-        pix(0.5 * (f.top + f.bottom)),
-        f32v(0.037),
-        42,
-        22,
-    )
-    .angle(90.0)
-    .draw(&mut c, &text);
+    p.y_title(title, f32v(0.037), f32v(0.92));
 
-    // the points
-    let points: Vec<Point> = entries
-        .iter()
-        .enumerate()
+    let points: Vec<Point> = (1..)
+        .zip(entries)
         .map(|(i, e)| Point {
-            x: (i + 1) as f64,
+            x: i as f64,
             y: e.y,
             exl: 0.0,
             exh: 0.0,
@@ -536,61 +455,38 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
         line_width: 1.0,
         end_error_size: 2.0,
     };
-    graph::asymm_errors(&mut c, &f, &points, &look);
-    // reference lines (TLine, style 7: 5 pt dashes), clipped to the pad
-    let dashed = Stroke {
-        color: Color::BLACK,
-        width: unit,
-        dash: Some(vec![5.0 / pt, 5.0 / pt]),
-    };
-    let (pad_ymin, pad_ymax) = (
-        ymin - f32v(0.2) * (ymax - ymin) / (1.0 - f32v(0.2) - f32v(0.06)),
-        ymax + f32v(0.06) * (ymax - ymin) / (1.0 - f32v(0.2) - f32v(0.06)),
-    );
-    let (pad_xmin, pad_xmax) = (
-        0.5 - f32v(0.08) * nf / (1.0 - f32v(0.08) - f32v(0.04)),
-        nf + 0.5 + f32v(0.04) * nf / (1.0 - f32v(0.08) - f32v(0.04)),
-    );
-    let reference = |c: &mut Canvas, y: f64| {
-        if let Some((a, b)) = clip(
-            (0.5, y),
-            (nf + 0.5, y),
-            (pad_xmin, pad_ymin, pad_xmax, pad_ymax),
-        ) {
-            c.line(f.px(a.0), f.py(a.1), f.px(b.0), f.py(b.1), &dashed);
+    graph::asymm_errors(&mut p.canvas, &f, &points, &look);
+    // reference lines (TLine, style 7: 5 pt dashes), where the pad shows them
+    let dashes = Stroke::dashed(Color::BLACK, p.canvas.line_unit(), vec![5.0 / pt; 2]);
+    for (y, wanted) in [(0.0, pulls > 0), (1.0, pulls < n)] {
+        let row = f.py(y);
+        if wanted && (0.0..=ch).contains(&row) {
+            p.canvas.line(f.x0, row, f.x1, row, &dashes);
         }
+    }
+    let (stamp, font) = match options.experiment {
+        Some(experiment) => (
+            experiment.format_stamp(&options.cms_label),
+            theme(Preset::Generic, Some(experiment)).font,
+        ),
+        None => ("#bf{#it{CMS}} Preliminary".into(), p.font),
     };
-    if pulls > 0 {
-        reference(&mut c, 0.0);
+    label(&stamp, pad.x(0.07), pad.y(0.96), f32v(0.036), font, 11).draw(&mut p.canvas, &p.text);
+
+    // the raw names in a column at the left edge, when some label is shorter than its name
+    let length = |s: &str| s.chars().count();
+    let mut shown = entries.iter().zip(&labels);
+    if shown.any(|(e, l)| length(l) < length(&e.name)) {
+        for (i, e) in entries.iter().enumerate() {
+            let y = 0.12 + 0.78 * (n as f64 - i as f64 - 0.5) / (n as f64 + 1.0);
+            p.write(&e.name, pad.x(0.01), pad.y(y), f32v(0.023), 13);
+        }
     }
-    if pulls < n {
-        reference(&mut c, 1.0);
-    }
-    let exp_lbl = options
-        .experiment
-        .map(|e| e.format_stamp(&options.cms_label))
-        .unwrap_or_else(|| "#bf{#it{CMS}} Preliminary".into());
-    if !exp_lbl.is_empty() {
-        let font = if options.experiment == Some(crate::plots::Experiment::Lhcb) {
-            132
-        } else {
-            42
-        };
-        Latex::new(
-            &exp_lbl,
-            pix(pad.x(0.07)),
-            pix(pad.y(0.96)),
-            f32v(0.036),
-            font,
-            11,
-        )
-        .draw(&mut c, &text);
-    }
-    draw_name_column(&mut c, &pad, &text, entries, &labels);
     // RedrawAxis: the axes again, without labels
-    x_axis(&mut c, false);
-    y_axis(&mut c, 0.0);
-    c
+    p.bottom_line();
+    p.bin_ticks(n, f32v(0.03), false);
+    y_axis(&mut p, 0.0);
+    p.canvas
 }
 
 /// The points of one group in drawing order (`custom_impacts.md` sections 3 and 5): the parameters whose name
@@ -630,16 +526,14 @@ fn group_entries(
 }
 
 /// The y range of a group figure (`custom_impacts.md` section 6): the points with their errors, widened by 12% of
-/// the span each side, or by 0.2 |top| + 0.5 when the span is nil.
+/// the span each side, or by 0.2 |top| + 0.5 when the span is nil. Ends too large for an axis do not count.
 fn y_range(entries: &[Plotted]) -> (f64, f64) {
-    let lo = entries
-        .iter()
-        .map(|e| e.y - e.below)
-        .fold(f64::INFINITY, f64::min);
-    let hi = entries
-        .iter()
-        .map(|e| e.y + e.above)
-        .fold(f64::NEG_INFINITY, f64::max);
+    let ends = entries.iter().flat_map(|e| [e.y - e.below, e.y + e.above]);
+    let ends = ends.filter(|v| v.abs() < 1e307);
+    let (lo, hi) = ends
+        .map(|v| (v, v))
+        .reduce(|(lo, hi), (v, _)| (lo.min(v), hi.max(v)))
+        .unwrap_or_default();
     let margin = if (lo - hi).abs() <= 1e-9 * lo.abs().max(hi.abs()) {
         0.2 * hi.abs() + 0.5
     } else {
@@ -663,36 +557,6 @@ fn x_label_size(n: usize) -> f64 {
         return 0.065;
     }
     (0.065 - 0.055 * ((n as f64 - 10.0) / 60.0).powf(0.37)).max(0.015)
-}
-
-/// The raw names in a column at the left edge, when any shown label is shorter than its raw name.
-fn draw_name_column(
-    c: &mut Canvas,
-    pad: &PadRect,
-    text: &Pad,
-    entries: &[Plotted],
-    labels: &[String],
-) {
-    if !entries
-        .iter()
-        .zip(labels)
-        .any(|(e, l)| l.chars().count() < e.name.chars().count())
-    {
-        return;
-    }
-    let n = entries.len() as f64;
-    for (i, e) in entries.iter().enumerate() {
-        let y = 0.12 + 0.78 * (n - i as f64 - 0.5) / (n + 1.0);
-        Latex::new(
-            &e.name,
-            pix(pad.x(0.01)),
-            pix(pad.y(y)),
-            0.023f32 as f64,
-            42,
-            13,
-        )
-        .draw(c, text);
-    }
 }
 
 #[cfg(test)]
