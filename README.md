@@ -383,9 +383,10 @@ label = "Signal (m = 300 GeV)"
 | `src/limits.rs` | Limits JSON parser and mass-pair decoding |
 | `src/zscore.rs` | Top-level ROOT `TH1` reader preserving stored statistics |
 | `src/yields_report/` | The yields report: input files, which runs may share a page, contour lines, page and static figure; `assets/` holds the scripts and styles of the page |
-| `src/scene/` | Declarative Scene IR (`spec.rs`, `layout.rs`, `render.rs`) and 5 core semantic archetypes (`dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`) |
-| `src/plots/` | Cross-experiment themes (`theme.rs`), 12 standardized JSON-driven HEP plots (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist2d`), and `schema` registry |
+| `src/scene/` | Declarative Scene IR (`spec/`, `layout.rs`, `render/`) and 5 core semantic archetypes (`dist1d`, `plane2d`, `curve1d`, `table2d`, `summary1d`) |
+| `src/plots/` | Cross-experiment themes (`theme.rs`), 12 standardized JSON-driven HEP plots (`brazil`, `nll`, `matrix`, `overlay`, `forest`, `gof`, `eff`, `roc`, `massfit`, `spectrum`, `hist`, `hist2d`) drawn on a shared page and frame (`sheet.rs`), and `schema` registry |
 | `src/cli.rs` & `src/cmd/` | Shared CLI implementation backing both the Rust binary and Python `hep-fig` console script |
+| `src/files.rs` & `src/json.rs` | Finding and reading input files, and typed access to JSON fields, with the file named in every error |
 | `src/python.rs` | Optional PyO3 (`abi3-py39`) native module (`hep_fig._native`), `Figure`, `render_json`, and in-memory `render_workflow` |
 | `python/hep_fig/` | Style C Hybrid Python API (`builder.py`, `presets.py`, `presets_ku.py`), typed wrappers, and console entry point |
 | `src/styles/` | Theme-aware generic workflows (`--preset generic`) plus isolated KU/CMS (`--preset ku`) and Combine `plotImpacts.py` styles |
@@ -393,7 +394,9 @@ label = "Signal (m = 300 GeV)"
 | `docs/figures.md` | Visual figure gallery with rendered PNGs and minimal commands |
 | `docs/yields_report.md` | Yields report: guide, input files, and page format |
 | `examples/render_gallery.rs` | Reproducible generator for all gallery fixtures and figures |
+| `tests/hostile/` | Hostile inputs for every part of the crate: empty, huge, negative and malformed data, odd labels, degenerate axes |
 | `tests/python/test_hep_fig.py` | End-to-end Python API and bundled CLI tests |
+| `tests/python/test_hostile_inputs.py` | Hostile inputs for the Python builders |
 | `tests/python/test_yields_report.py` | Yields report from Python and the CLI; with Node.js, the scripts in `tests/js/` compare a page, and what its viewer shows, with the input files |
 
 ## Licences

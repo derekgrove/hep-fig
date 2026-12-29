@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{folder_name, CommandLine, Stamp, Target};
+use crate::files;
 use crate::impacts::{self, Sort};
 use crate::styles::{ImpactsOptions, Preset};
 
@@ -124,15 +125,12 @@ fn datacard_beside(file: &Path) -> Option<PathBuf> {
 
 /// plotImpacts.py `--translate`: a JSON object of display names.
 fn read_translate(path: &Path) -> Result<Vec<(String, String)>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let obj = v.as_object().ok_or(format!(
-        "{}: expected {{\"name\": \"label\"}}",
-        path.display()
-    ))?;
-    Ok(obj
-        .iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-        .collect())
+    files::read(path, |text| {
+        let names: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let names = names.as_object().ok_or("expected {\"name\": \"label\"}")?;
+        let labelled = |(name, label): (&String, &serde_json::Value)| {
+            Some((name.clone(), label.as_str()?.to_string()))
+        };
+        Ok(names.iter().filter_map(labelled).collect())
+    })
 }
