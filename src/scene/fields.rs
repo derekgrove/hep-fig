@@ -57,11 +57,6 @@ pub(super) fn number_list(v: &Value, name: Arguments) -> Result<Vec<f64>, String
     numbers_or_gaps(list, |i| format!("\"{name}\"[{i}] is not a number"))
 }
 
-/// The middle of every bin.
-pub(super) fn bin_centers(edges: &[f64]) -> Vec<f64> {
-    edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect()
-}
-
 /// More ways to read a field; `owner` is what error messages call the object that has it.
 pub(super) trait SceneFields: Fields {
     /// The field at `key`, unless it is `null`.
@@ -184,8 +179,6 @@ mod tests {
         assert_eq!(v.number("text", 0.5, UNIT), 0.5);
         assert_eq!(v.positive_at("zero"), None);
         assert!(v.given("null").is_none() && v.given("zero").is_some());
-        assert_eq!(bin_centers(&[0.0, 1.0, 4.0]), [0.5, 2.5]);
-        assert!(bin_centers(&[]).is_empty());
     }
 
     #[test]

@@ -15,12 +15,9 @@ use crate::render::pad::{Frame, PadRect};
 use crate::render::zaxis::PaletteAxis;
 use crate::render::{Color, Latex, Stroke};
 
-use super::cmap::{
-    color_index_for, luminance, parse_custom_palette, quantize_colors, resolve_palette_colors,
-    NamedPalette,
-};
+use super::cmap::{luminance, parse_custom_palette, ColorScale, NamedPalette};
 use super::sheet::{page, Sheet};
-use super::{draw_header_above, extremes, json_opt_f64_vec, precision, Canvas, Meta};
+use super::{binning, draw_header_above, json_opt_f64_vec, precision, Canvas, Meta};
 
 pub const SCHEMA: &str = r#"{
   "command": "hep-fig matrix <spec.json> --out <file>",
@@ -102,7 +99,7 @@ impl MatrixSpec {
         let z_levels = json_opt_f64_vec(&v, "z_levels")?;
         if let Some(levels) = &z_levels {
             let finite = levels.iter().all(|z| z.is_finite());
-            if levels.len() < 2 || !finite || !levels.is_sorted_by(|a, b| a < b) {
+            if !finite || !binning::rising(levels) {
                 return Err(
                     "\"z_levels\" must be finite and strictly increasing with >= 2 values".into(),
                 );
@@ -152,7 +149,7 @@ impl MatrixSpec {
             return range;
         }
         let values = self.values.iter().flatten().copied();
-        let range = extremes(values.filter(|&z| !self.log_z || z > 0.0));
+        let range = binning::extent(values, self.log_z);
         if self.log_z {
             let (lo, hi) = range.unwrap_or((1.0, 100.0));
             let (floor, hi) = (lo.max(1e-6), hi.max(lo * 10.0));
@@ -326,14 +323,7 @@ fn cell_text(value: f64, precision: usize) -> String {
 }
 
 /// The colour of every cell, and its value if wanted, as large as it fits.
-fn draw_cells(
-    fig: &mut Sheet,
-    spec: &MatrixSpec,
-    layout: &Layout,
-    colors: &[Color],
-    (zmin, zmax): (f64, f64),
-) {
-    let log_range = (zmin.max(1e-12).log10(), zmax.max(zmin * 1.01).log10());
+fn draw_cells(fig: &mut Sheet, spec: &MatrixSpec, layout: &Layout, scale: &ColorScale) {
     let (cell_w, cell_h) = (layout.cell_w, layout.cell_h);
     let largest = (0.34 * cell_h / fig.pad.height).min(0.036);
     for (r, row) in spec.values.iter().enumerate() {
@@ -343,16 +333,7 @@ fn draw_cells(
             let fill = if !value.is_finite() || (spec.log_z && value <= 0.0) {
                 Color::WHITE
             } else {
-                colors[color_index_for(
-                    value,
-                    zmin,
-                    zmax,
-                    spec.log_z,
-                    log_range.0,
-                    log_range.1,
-                    spec.z_levels.as_deref(),
-                    colors.len(),
-                )]
+                scale.colors[scale.index(value)]
             };
             fig.canvas.root_box(x, y, x + cell_w, y + cell_h, fill, 1.0);
             if !spec.show_values {
@@ -390,21 +371,18 @@ fn draw_cells(
 /// Render a 2D correlation / migration matrix heatmap.
 pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
     let meta = &spec.meta;
-    let mut colors =
-        resolve_palette_colors(spec.palette, spec.palette_reversed, &spec.custom_palette);
-    let bands = match &spec.z_levels {
-        Some(levels) => Some((levels.len() - 1).max(2)),
-        None => spec.n_levels,
-    };
-    if let Some(n) = bands {
-        colors = quantize_colors(&colors, n);
-    }
+    let palette = (
+        spec.palette,
+        spec.palette_reversed,
+        &spec.custom_palette[..],
+    );
+    let levels = spec.z_levels.as_deref();
+    let scale = ColorScale::new(palette, levels, spec.n_levels, spec.z_range(), spec.log_z);
 
     let (canvas, rect) = page(meta, (920.0, 780.0));
     let layout = Layout::new(spec, &rect);
     let mut fig = Sheet::with_frame(canvas, rect, meta, layout.frame);
-    let (zmin, zmax) = spec.z_range();
-    draw_cells(&mut fig, spec, &layout, &colors, (zmin, zmax));
+    draw_cells(&mut fig, spec, &layout, &scale);
     fig.begin_clip();
     fig.ref_lines(&meta.vlines, &meta.hlines);
     fig.annotations(true);
@@ -431,11 +409,11 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
         bottom: f.bottom,
         top: f.top,
         canvas: (rect.w, rect.h),
-        colors: &colors,
-        ndivz: bands.map_or(50, |n| n as i32),
-        hmin: zmin,
-        hmax: zmax,
-        log: spec.log_z,
+        colors: &scale.colors,
+        ndivz: scale.divisions,
+        hmin: scale.min,
+        hmax: scale.max,
+        log: scale.log,
         label_size: 0.034,
         label_offset: 0.008,
         font: meta.theme.font,

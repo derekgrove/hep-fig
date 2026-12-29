@@ -12,9 +12,10 @@ use crate::files;
 use crate::json::{self, Fields as _};
 use crate::render::Color;
 
+use super::binning::extent;
 use super::sheet::{Margins, Marker, Sheet};
 use super::{
-    extremes, json_f64_vec, parse_marker, Canvas, LegendObstacles, LegendPos, LineStyle, Meta,
+    json_f64_vec, parse_marker, Canvas, LegendObstacles, LegendPos, LineStyle, Meta,
     RichLegendItem, Theme, H, W,
 };
 
@@ -148,7 +149,7 @@ impl RocSpec {
     fn y_range(&self) -> (f64, f64) {
         let values = self.curves.iter().flat_map(|c| &c.bkg_eff);
         let shown = values.filter(|&&b| b > 0.0).map(|&b| self.y_of(b));
-        let (lo, hi) = extremes(shown).unwrap_or((0.1, 10.0));
+        let (lo, hi) = extent(shown, false).unwrap_or((0.1, 10.0));
         if self.rejection {
             (1.0, 10f64.powf((hi.max(10.0) * 2.5).log10().ceil()))
         } else if self.meta.log_y {

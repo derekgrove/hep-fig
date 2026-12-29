@@ -4,7 +4,7 @@
 //! function returning a [`Canvas`], making every plot equally easy to invoke from the CLI, Rust
 //! library code, future Python bindings, or LLM-generated JSON specs (see [`schema`]).
 
-mod binning;
+pub(crate) mod binning;
 pub mod brazil;
 pub mod cmap;
 pub mod eff;
@@ -1894,17 +1894,6 @@ pub(crate) fn precision(v: &Value) -> usize {
     given.map_or(2, |n| n.min(1074) as usize)
 }
 
-/// The smallest and largest of the finite `values`, if there are any.
-pub(crate) fn extremes(values: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
-    values
-        .into_iter()
-        .filter(|v| v.is_finite())
-        .fold(None, |range, v| match range {
-            None => Some((v, v)),
-            Some((lo, hi)) => Some((v.min(lo), v.max(hi))),
-        })
-}
-
 /// The indices of `x` in rising order of x.
 pub(crate) fn rising_order(x: &[f64]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..x.len()).collect();
@@ -2599,14 +2588,6 @@ mod tests {
             }
             std::fs::write(p, &png).unwrap();
         }
-    }
-
-    #[test]
-    fn extremes_skip_what_is_not_finite() {
-        let values = [f64::NAN, 2.0, f64::INFINITY, -1.0, f64::NEG_INFINITY];
-        assert_eq!(extremes(values), Some((-1.0, 2.0)));
-        assert_eq!(extremes([f64::NAN]), None);
-        assert_eq!(extremes([]), None);
     }
 
     #[test]

@@ -9,9 +9,10 @@ use std::ops::Range;
 use serde_json::{json, Value};
 
 use crate::json::Fields as _;
+use crate::plots::binning::bin_centers;
 use crate::plots::clopper_pearson;
 use crate::render::Canvas;
-use crate::scene::fields::{bin_centers, number_list, ErrorPair, SceneFields as _};
+use crate::scene::fields::{number_list, ErrorPair, SceneFields as _};
 use crate::scene::spec::YAxisRef;
 use crate::scene::{draw, FigureSpec};
 

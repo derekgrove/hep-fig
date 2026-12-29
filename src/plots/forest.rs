@@ -14,8 +14,9 @@ use crate::render::axis::{self, Divisions};
 use crate::render::pad::Frame;
 use crate::render::{marker, Color, Stroke};
 
+use super::binning::extent;
 use super::sheet::{page, within, Marker, Sheet};
-use super::{extremes, hex, parse_marker, precision, Canvas, LineStyle, Meta, Theme};
+use super::{hex, parse_marker, precision, Canvas, LineStyle, Meta, Theme};
 
 pub const SCHEMA: &str = r##"{
   "command": "hep-fig forest <spec.json> --out <file>",
@@ -131,7 +132,7 @@ impl ForestSpec {
         let ends = entries
             .flat_map(|e| [e.value - e.tot_lo, e.value + e.tot_hi])
             .chain(self.ref_value.into_iter().flat_map(|v| [v - err, v + err]));
-        let (lo, hi) = extremes(ends).unwrap_or((0.0, 0.0));
+        let (lo, hi) = extent(ends, false).unwrap_or((0.0, 0.0));
         let span = (hi - lo).max(0.2);
         (lo - 0.16 * span, hi + 0.16 * span)
     }

@@ -10,10 +10,11 @@ use crate::files;
 use crate::json::{self, Fields as _};
 use crate::render::Color;
 
+use super::binning::extent;
 use super::sheet::{Margins, Marker, Sheet};
 use super::{
-    extremes, hex, json_f64_vec, json_opt_f64_vec, parse_marker, rising_order, Canvas, LegendPos,
-    LineStyle, Meta, RichLegendItem, H, W,
+    hex, json_f64_vec, json_opt_f64_vec, parse_marker, rising_order, Canvas, LegendPos, LineStyle,
+    Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -221,9 +222,8 @@ impl BrazilSpec {
             .chain(optional.into_iter().flatten())
             .flatten()
             .chain(&self.ref_line)
-            .copied()
-            .filter(|&y| !log || y > 0.0);
-        let (lowest, highest) = extremes(values).unwrap_or((1.0, 1.0));
+            .copied();
+        let (lowest, highest) = extent(values, log).unwrap_or((1.0, 1.0));
         let inside = self.meta.theme.label_loc.is_inside();
         if log {
             let lo = (lowest * 0.5).max(1e-6);

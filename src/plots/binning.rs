@@ -36,6 +36,11 @@ pub(crate) fn make_edges(
         .collect())
 }
 
+/// The middle of every bin.
+pub(crate) fn bin_centers(edges: &[f64]) -> Vec<f64> {
+    edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect()
+}
+
 /// The bin of `value`; the last edge belongs to the last bin. With `clamp`, values outside go to the first or last
 /// bin.
 pub(crate) fn find_bin(edges: &[f64], value: f64, clamp: bool) -> Option<usize> {
@@ -91,6 +96,12 @@ pub(crate) fn clamps_flow(v: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centers_lie_half_way_between_the_edges() {
+        assert_eq!(bin_centers(&[0.0, 1.0, 4.0]), [0.5, 2.5]);
+        assert!(bin_centers(&[]).is_empty());
+    }
 
     #[test]
     fn edges_are_equally_spaced_on_their_axis() {

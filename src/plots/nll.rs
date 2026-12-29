@@ -10,10 +10,11 @@ use crate::files;
 use crate::json::{self, Fields as _};
 use crate::render::Color;
 
+use super::binning::extent;
 use super::sheet::{page, Sheet};
 use super::{
-    draw_header_above, extremes, json_f64_vec, rising_order, Canvas, LegendObstacles, LegendPos,
-    LineStyle, Meta, RichLegendItem, H, W,
+    draw_header_above, json_f64_vec, rising_order, Canvas, LegendObstacles, LegendPos, LineStyle,
+    Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r#"{
@@ -116,11 +117,11 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
     let meta = &spec.meta;
     let (canvas, rect) = page(meta, (W, H));
     let (xmin, xmax) = meta.x_range.unwrap_or_else(|| {
-        extremes(spec.curves.iter().flat_map(|c| c.x.iter().copied())).unwrap_or((0.0, 1.0))
+        extent(spec.curves.iter().flat_map(|c| c.x.iter().copied()), false).unwrap_or((0.0, 1.0))
     });
     let (ymin, ymax) = meta.y_range.unwrap_or_else(|| {
         let values = spec.curves.iter().flat_map(|c| c.y.iter().copied());
-        let highest = extremes(values).map_or(0.0, |(_, hi)| hi);
+        let highest = extent(values, false).map_or(0.0, |(_, hi)| hi);
         let least = if spec.show_cl_lines { 6.5 } else { 1.0 };
         (0.0, highest.min(10.0).max(least))
     });

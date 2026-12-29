@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use crate::json::Fields;
+use crate::plots::binning::bin_centers;
 use crate::plots::cmap::RasterMode;
 use crate::plots::{
     parse_align, parse_legend_band_lines, parse_marker, resolve_color, AnnotationCoords, LineStyle,
@@ -10,8 +11,8 @@ use crate::plots::{
 };
 use crate::render::Color;
 use crate::scene::fields::{
-    bin_centers, clamped, named_color, number_list, number_pair, numbers_or_gaps, ErrorPair,
-    SceneFields as _, UNIT,
+    clamped, named_color, number_list, number_pair, numbers_or_gaps, ErrorPair, SceneFields as _,
+    UNIT,
 };
 
 use super::{

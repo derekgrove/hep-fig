@@ -1,5 +1,6 @@
 //! Heatmaps: the grid of cells that heatmap and contour layers share, its colours, and the colour bar.
 
+use crate::plots::binning::bin_centers;
 use crate::plots::cmap::{
     color_index_for, luminance, quantize_colors, resolve_palette_colors, RasterMode,
 };
@@ -52,11 +53,9 @@ pub(super) fn cells(panel: &PanelSpec, f: &Frame) -> Result<Option<RegularGrid>,
                 y_edges.len()
             ));
         }
-        let centers =
-            |edges: &[f64]| -> Vec<f64> { edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect() };
         return Ok(Some(RegularGrid {
-            x_centers: centers(&x_edges),
-            y_centers: centers(&y_edges),
+            x_centers: bin_centers(&x_edges),
+            y_centers: bin_centers(&y_edges),
             x_edges,
             y_edges,
             values: values.clone(),

@@ -405,15 +405,20 @@ fn finite(v: f64) -> f64 {
     }
 }
 
-/// A range an axis can show: finite, rising and, on a log axis, with an end above zero.
+/// The range from `lo` to `hi`, or a similar one if it has no width or an infinite one, which no axis can show.
 fn showable(lo: f64, hi: f64, log: bool) -> (f64, f64) {
+    let at = |v: f64| if log { v.max(1e-300).log10() } else { v };
+    let width = at(hi) - at(lo);
+    if lo.is_finite() && hi.is_finite() && width.is_finite() && width != 0.0 {
+        return (lo, hi);
+    }
     // far enough from the largest double that the width of the range is still a number
     let (lo, hi) = (lo.clamp(-1e307, 1e307), hi.clamp(-1e307, 1e307));
     if lo.is_nan() || hi.is_nan() {
         (0.0, 1.0)
     } else if log && hi <= 1e-300 {
         (0.1, 1.0)
-    } else if hi > lo {
+    } else if hi != lo {
         (lo, hi)
     } else if log {
         (0.5 * hi, 2.0 * hi)
@@ -648,7 +653,8 @@ mod tests {
         assert_eq!(showable(-1e6, -1e6, false), (-1.001e6, -9.99e5));
         assert_eq!(showable(3.0, 3.0, true), (1.5, 6.0));
         assert_eq!(showable(-5.0, 0.0, true), (0.1, 1.0));
-        assert_eq!(showable(5.0, -5.0, false), (4.5, 5.5));
+        assert_eq!(showable(5.0, -5.0, false), (5.0, -5.0));
+        assert_eq!(showable(1e-3, 0.0, true), (1e-3, 0.0));
         let (inf, nan) = (f64::INFINITY, f64::NAN);
         for (lo, hi) in [
             (-inf, inf),

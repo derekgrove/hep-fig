@@ -12,6 +12,7 @@ use crate::files;
 use crate::json::{self, Fields as _};
 use crate::render::{Color, Stroke};
 
+use super::binning::{bin_centers, rising};
 use super::sheet::{LowerAxes, LowerPad, Margins, Marker, Sheet};
 use super::{
     clopper_pearson, json_opt_f64_vec, parse_marker, Canvas, LegendObstacles, LegendPos, LineStyle,
@@ -209,14 +210,13 @@ impl EffSeries {
     /// The points' x and half widths, from bin edges or as given.
     fn positions(item: &Value, i: usize) -> Result<WithErrors, String> {
         if let Some(edges) = json_opt_f64_vec(item, "edges")? {
-            if edges.len() < 2 || !edges.is_sorted_by(|a, b| a < b) {
+            if !rising(&edges) {
                 return Err(format!(
                     "series[{i}].edges must be strictly increasing with >= 2 values"
                 ));
             }
-            let x = edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
             let half: Vec<f64> = edges.windows(2).map(|w| 0.5 * (w[1] - w[0])).collect();
-            return Ok((x, half.clone(), half));
+            return Ok((bin_centers(&edges), half.clone(), half));
         }
         let x = json_opt_f64_vec(item, "x")?
             .ok_or_else(|| format!("series[{i}] requires either \"edges\" or \"x\""))?;
