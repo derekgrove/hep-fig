@@ -785,7 +785,8 @@ pub fn draw_hatch_rect(
     if w <= 0.5 || h <= 0.5 {
         return;
     }
-    let step = spacing.max(4.0);
+    // An error far beyond the axis makes a very long box: still a bounded number of lines.
+    let step = spacing.max(4.0).max((w + h) / 20_000.0);
     let pen = Stroke::solid(color, 1.0 * c.line_unit());
     c.begin_clip(lx, ty, w, h);
     let diag = |c: &mut Canvas, forward: bool| {

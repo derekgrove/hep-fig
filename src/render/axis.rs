@@ -246,7 +246,7 @@ fn decade_text(d: i32) -> String {
 /// A logarithmic axis over [wmin, wmax] (both > 0), about `n1` labelled decades; `length` is the axis length as a
 /// fraction of the pad (a tick within about 1/10000 of the pad of an end is kept).
 pub fn log(wmin: f64, wmax: f64, n1: i32, length: f64) -> Divisions {
-    if !(wmin > 0.0 && wmax > wmin) {
+    if !(wmin > 0.0 && wmax > wmin && wmax.is_finite()) {
         return Divisions::default();
     }
     let (l0, l1) = (wmin.log10(), wmax.log10());

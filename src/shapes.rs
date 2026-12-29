@@ -123,6 +123,10 @@ pub fn garwood(n: f64) -> (f64, f64) {
     if !n.is_finite() || n < 0.0 {
         return (0.0, 0.0);
     }
+    // The gamma series needs about 9 sqrt(n) terms. Here the first terms of the expansion in 1/sqrt(n) are as good.
+    if n > 1e9 {
+        return (n.sqrt(), 1.0 + (n + 1.0).sqrt());
+    }
     const ALPHA: f64 = 1.0 - 0.682_689_492_137_086;
     let lo = if n > 0.0 {
         n - gamma_quantile(ALPHA / 2.0, n)
