@@ -38,6 +38,35 @@ pub(crate) trait Fields {
         keys.iter().find_map(|key| self.field(key))
     }
 
+    /// The first of `keys` that is there, if it is a text.
+    fn str_of(&self, keys: &[&str]) -> Option<&str> {
+        self.first_of(keys)?.as_str()
+    }
+
+    /// The first of `keys` that is there, if it is a number.
+    fn f64_of(&self, keys: &[&str]) -> Option<f64> {
+        self.first_of(keys)?.as_f64()
+    }
+
+    /// The number at `key`, or `default`, brought into `lo..=hi`.
+    fn clamped_at(&self, key: &str, default: f64, lo: f64, hi: f64) -> f64 {
+        self.f64_at(key).unwrap_or(default).clamp(lo, hi)
+    }
+
+    /// The opacity at `key`, brought into 0..=1.
+    fn alpha_at(&self, key: &str) -> Option<f64> {
+        self.f64_at(key).map(|a| a.clamp(0.0, 1.0))
+    }
+
+    /// Whether the axis scale named at `key` is logarithmic; `None` if it names no scale.
+    fn log_scale_at(&self, key: &str) -> Option<bool> {
+        match self.word_at(key)?.as_str() {
+            "log" | "log10" | "logarithmic" => Some(true),
+            "lin" | "linear" => Some(false),
+            _ => None,
+        }
+    }
+
     /// The text at `key`, or an empty one.
     fn string_at(&self, key: &str) -> String {
         self.str_at(key).unwrap_or_default().to_string()
@@ -51,6 +80,11 @@ pub(crate) trait Fields {
     /// The colour named at `key` (see [`resolve_color`]).
     fn color_at(&self, key: &str, theme: Theme) -> Option<Color> {
         resolve_color(self.str_at(key)?, Some(theme))
+    }
+
+    /// The colour named by the first of `keys` that is there (see [`resolve_color`]).
+    fn color_of(&self, keys: &[&str], theme: Theme) -> Option<Color> {
+        resolve_color(self.str_of(keys)?, Some(theme))
     }
 
     /// The axis range at `key` (see [`rising_pair`]).
@@ -97,6 +131,30 @@ mod tests {
             Some(&Value::Null)
         );
         assert_eq!(v.first_of(&["first"]), None);
+    }
+
+    #[test]
+    fn values_out_of_bounds_are_brought_back() {
+        let v = json!({"size": 9, "alpha": -0.5, "fill": 7, "scale": " LOG10 ", "other": "sqrt"});
+        assert_eq!(v.clamped_at("size", 1.0, 0.2, 4.0), 4.0);
+        assert_eq!(v.clamped_at("missing", 1.0, 0.2, 4.0), 1.0);
+        assert_eq!(
+            (v.alpha_at("alpha"), v.alpha_at("fill")),
+            (Some(0.0), Some(1.0))
+        );
+        assert_eq!(v.log_scale_at("scale"), Some(true));
+        assert_eq!(
+            (v.log_scale_at("other"), v.log_scale_at("size")),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn an_alias_counts_only_if_the_names_before_it_are_absent() {
+        let v = json!({"line_style": "dashed", "width": 3, "style": null});
+        assert_eq!(v.str_of(&["line_style", "style"]), Some("dashed"));
+        assert_eq!(v.str_of(&["style", "line_style"]), None);
+        assert_eq!(v.f64_of(&["line_width", "width"]), Some(3.0));
     }
 
     #[test]
