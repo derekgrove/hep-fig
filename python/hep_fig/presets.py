@@ -15,10 +15,107 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import presets_ku as ku
-from .builder import DEFAULT_PALETTE, Figure, Panel, _to_float_list
+from ._convert import _series_entries, _to_float_list, _unpack_errors
+from .builder import DEFAULT_PALETTE, Figure, Panel
 
 _SIGNAL_COLORS: tuple[str, ...] = ("#D62728", "#2CA02C", "#1F77B4", "#9467BD", "#FF7F0E", "#17BECF")
 _SIGNAL_STYLES: tuple[str, ...] = ("dashed", "dotted", "dashdot", "longdash", "solid")
+_COMPONENT_STYLES: tuple[str, ...] = ("solid", "dashed", "dotted", "dashdot", "longdash")
+
+_ENTRY_FIELDS = ("label", "values", "color", "style")
+_ENTRY_ERROR = "{} entries must be (label, values[, color[, style]]) tuples or dicts"
+
+# Keywords that the presets pass on under the same name. Each preset has some of them.
+_FIGURE_FIELDS = (
+    "experiment",
+    "status",
+    "lumi",
+    "lumi_label",
+    "header_left",
+    "header_right",
+    "extra_lines",
+    "suptitle",
+    "width",
+    "height",
+)
+_PANEL_FIELDS = ("x_title", "y_title", "x_range", "y_range", "log_x", "log_y")
+_HEATMAP_FIELDS = (
+    "x_edges",
+    "y_edges",
+    "scatter",
+    "nx",
+    "ny",
+    "delaunay_log_z",
+    "mask_zeros",
+    "clip_polygon",
+    "rasterize",
+    "annotate",
+    "fmt",
+    "palette",
+    "z_title",
+    "z_range",
+    "log_z",
+    "n_levels",
+    "z_levels",
+    "custom_stops",
+)
+
+
+def _open_figure(args: Mapping[str, Any], **panel_kwargs: Any) -> tuple[Figure, Panel]:
+    """Create the figure and its main panel. Here and below, *args* are the arguments of the calling preset."""
+    fig = Figure(**{name: args[name] for name in _FIGURE_FIELDS if name in args})
+    axes = {name: args[name] for name in _PANEL_FIELDS if name in args}
+    return fig, fig.panel(id="main", **axes, **panel_kwargs)
+
+
+def _add_legend(panel: Panel, args: Mapping[str, Any]) -> None:
+    panel.legend(**{name: args[f"legend_{name}"] for name in ("pos", "ncol", "title", "size", "frame")})
+
+
+def _add_yields(panel: Panel, args: Mapping[str, Any], edges: Sequence[float] | None = None) -> None:
+    """Draw the stacked backgrounds with their uncertainty, the signals and the data."""
+    stack = panel.add_stack(args["backgrounds"], edges=edges, colors=args["bkg_colors"])
+    if args["bkg_err"] is not None:
+        stack.set_uncertainty(
+            args["bkg_err"], label=args["bkg_err_label"], color=args["bkg_err_color"], hatch=args["bkg_err_hatch"]
+        )
+    _add_signals_to_panel(panel, args["signals"], edges=edges)
+
+    data, data_err = args["data"], args.get("data_err")
+    if data is None:
+        return
+    errors: dict[str, Any] = {"error_mode": args["error_mode"]}
+    if data_err is not None:
+        data = _to_float_list(data, name="data")
+        lo, hi = _unpack_errors(data_err, len(data), name="data_err")
+        errors = {"errors_lo": lo, "errors_hi": hi}
+    panel.add_data(data, edges=edges, label=args["data_label"], **errors)
+
+
+def _add_pads(fig: Figure, args: Mapping[str, Any], *, ratio: bool, significance: bool, pull: bool) -> None:
+    if ratio:
+        fig.add_ratio_pad(
+            y_title=args["ratio_title"],
+            y_range=args["ratio_range"],
+            offscale_arrows=args["offscale_arrows"],
+            band_hatch=args["bkg_err_hatch"],
+        )
+    if significance:
+        fig.add_significance_pad(
+            y_title=args["significance_title"],
+            y_range=args["significance_range"],
+            method=args["significance_method"],
+        )
+    if pull:
+        fig.add_pull_pad(y_title=args.get("pull_title", "Pull"), y_range=args.get("pull_range", (-3.5, 3.5)))
+
+
+def _add_dividers(panels: Sequence[Panel], args: Mapping[str, Any]) -> None:
+    """Draw vertical lines between groups of bins on every panel."""
+    positions = [float(x) for x in args["dividers"] or ()]
+    for panel in panels:
+        for x in positions:
+            panel.add_vline(x, color=args["divider_color"], style=args["divider_style"], width=1.1, zorder=9.0)
 
 
 def _add_signals_to_panel(
@@ -26,56 +123,26 @@ def _add_signals_to_panel(
     signals: Mapping[str, Any] | Sequence[Any] | None,
     edges: Sequence[float] | None = None,
 ) -> None:
-    if not signals:
-        return
-    if isinstance(signals, Mapping):
-        items: list[Any] = [(str(k), v) for k, v in signals.items()]
-    else:
-        items = list(signals)
-
-    for idx, entry in enumerate(items):
-        default_col = _SIGNAL_COLORS[idx % len(_SIGNAL_COLORS)]
-        default_style = _SIGNAL_STYLES[idx % len(_SIGNAL_STYLES)]
-        if isinstance(entry, Mapping):
-            panel.add_signal(
-                str(entry.get("label", f"Signal {idx + 1}")),
-                entry["values"],
-                edges=entry.get("edges", edges),
-                color=entry.get("color", default_col),
-                style=str(entry.get("style", default_style)),
-                width=float(entry.get("width", 2.2)),
-                alpha=entry.get("alpha"),
-                draw=str(entry.get("draw", "step")),
-                hatch=entry.get("hatch"),
-                zorder=float(entry.get("zorder", 6.0 + 0.1 * idx)),
-            )
-        elif isinstance(entry, (list, tuple)) and 2 <= len(entry) <= 4:
-            lbl = str(entry[0])
-            vals = entry[1]
-            col = str(entry[2]) if len(entry) >= 3 and entry[2] is not None else default_col
-            sty = str(entry[3]) if len(entry) >= 4 and entry[3] is not None else default_style
-            panel.add_signal(
-                lbl,
-                vals,
-                edges=edges,
-                color=col,
-                style=sty,
-                width=2.2,
-                zorder=6.0 + 0.1 * idx,
-            )
-        else:
-            raise TypeError(
-                "signals entries must be (label, values[, color[, style]]) tuples or dicts"
-            )
+    for idx, entry in enumerate(_series_entries(signals or (), _ENTRY_FIELDS, _ENTRY_ERROR.format("signals"))):
+        panel.add_signal(
+            str(entry.get("label", f"Signal {idx + 1}")),
+            entry["values"],
+            edges=entry.get("edges", edges),
+            color=entry.get("color", _SIGNAL_COLORS[idx % len(_SIGNAL_COLORS)]),
+            style=str(entry.get("style", _SIGNAL_STYLES[idx % len(_SIGNAL_STYLES)])),
+            width=float(entry.get("width", 2.2)),
+            alpha=entry.get("alpha"),
+            draw=str(entry.get("draw", "step")),
+            hatch=entry.get("hatch"),
+            zorder=float(entry.get("zorder", 6.0 + 0.1 * idx)),
+        )
 
 
 def _add_brackets_to_panel(
     panel: Panel,
     brackets: Sequence[Any] | None,
 ) -> None:
-    if not brackets:
-        return
-    for tier in brackets:
+    for tier in brackets or ():
         if isinstance(tier, Mapping):
             panel.add_bracket_tier(str(tier.get("caption", "")), tier["spans"])
         elif isinstance(tier, (list, tuple)) and len(tier) == 2:
@@ -134,87 +201,12 @@ def data_mc(
     Returns a customizable :class:`~hep_fig.builder.Figure` so signals, cut arrows, annotations,
     or extra layers can be attached via ``fig.main.add_*()``.
     """
-    fig = Figure(
-        experiment=experiment,
-        status=status,
-        lumi=lumi,
-        lumi_label=lumi_label,
-        extra_lines=extra_lines,
-        suptitle=suptitle,
-        width=width,
-        height=height,
-    )
-    main = fig.panel(
-        id="main",
-        x_title=x_title,
-        y_title=y_title,
-        x_range=x_range,
-        y_range=y_range,
-        log_x=log_x,
-        log_y=log_y,
-        edges=edges,
-    )
-    stack_handle = main.add_stack(backgrounds, edges=edges, colors=bkg_colors)
-    if bkg_err is not None:
-        stack_handle.set_uncertainty(
-            bkg_err,
-            label=bkg_err_label,
-            color=bkg_err_color,
-            hatch=bkg_err_hatch,
-        )
-
-    _add_signals_to_panel(main, signals, edges=edges)
-
+    args = locals()
+    fig, main = _open_figure(args, edges=edges)
+    _add_yields(main, args, edges)
+    _add_legend(main, args)
     if data is not None:
-        if data_err is not None:
-            from .builder import _unpack_errors  # pylint: disable=import-outside-toplevel
-
-            d_vals = _to_float_list(data, name="data")
-            d_lo, d_hi = _unpack_errors(data_err, len(d_vals), name="data_err")
-            main.add_data(
-                d_vals,
-                edges=edges,
-                errors_lo=d_lo,
-                errors_hi=d_hi,
-                error_mode="explicit",
-                label=data_label,
-            )
-        else:
-            main.add_data(
-                data,
-                edges=edges,
-                error_mode=error_mode,
-                label=data_label,
-            )
-
-    main.legend(
-        pos=legend_pos,
-        ncol=legend_ncol,
-        title=legend_title,
-        size=legend_size,
-        frame=legend_frame,
-    )
-
-    if data is not None:
-        if ratio:
-            fig.add_ratio_pad(
-                y_title=ratio_title,
-                y_range=ratio_range,
-                offscale_arrows=offscale_arrows,
-                band_hatch=bkg_err_hatch,
-            )
-        if significance:
-            fig.add_significance_pad(
-                y_title=significance_title,
-                y_range=significance_range,
-                method=significance_method,
-            )
-        if pull:
-            fig.add_pull_pad(
-                y_title=pull_title,
-                y_range=pull_range,
-            )
-
+        _add_pads(fig, args, ratio=ratio, significance=significance, pull=pull)
     return fig
 
 
@@ -270,78 +262,30 @@ def sr_summary(
     n_bins = len(cats)
     if n_bins == 0:
         raise ValueError("sr_summary requires at least one category")
+    if width is None and n_bins > 15:
+        width = max(950.0, min(1600.0, 220.0 + 26.0 * n_bins))
+    args = locals()
 
-    auto_width = width
-    if auto_width is None and n_bins > 15:
-        auto_width = max(950.0, min(1600.0, 220.0 + 26.0 * n_bins))
-
-    fig = Figure(
-        experiment=experiment,
-        status=status,
-        lumi=lumi,
-        lumi_label=lumi_label,
-        extra_lines=extra_lines,
-        suptitle=suptitle,
-        width=auto_width,
-        height=height,
-    )
-    main = fig.panel(
-        id="main",
-        y_title=y_title,
-        y_range=y_range,
-        log_y=log_y,
-    )
+    fig, main = _open_figure(args)
     main.set_x_categories(cats, angle=label_angle, size=label_size)
     _add_brackets_to_panel(main, brackets)
-
-    stack_handle = main.add_stack(backgrounds, colors=bkg_colors)
-    if bkg_err is not None:
-        stack_handle.set_uncertainty(
-            bkg_err,
-            label=bkg_err_label,
-            color=bkg_err_color,
-            hatch=bkg_err_hatch,
-        )
-    _add_signals_to_panel(main, signals)
-
-    if data is not None:
-        main.add_data(data, error_mode=error_mode, label=data_label)
-
-    main.legend(
-        pos=legend_pos,
-        ncol=legend_ncol,
-        title=legend_title,
-        size=legend_size,
-        frame=legend_frame,
-    )
+    _add_yields(main, args)
+    _add_legend(main, args)
 
     bottom_mode = (bottom or "none").strip().lower()
     if data is not None and bottom_mode not in ("none", "off", "false"):
-        if bottom_mode in ("ratio", "both"):
-            fig.add_ratio_pad(
-                y_title=ratio_title,
-                y_range=ratio_range,
-                offscale_arrows=offscale_arrows,
-                band_hatch=bkg_err_hatch,
-            )
-        if bottom_mode in ("significance", "sig", "both"):
-            fig.add_significance_pad(
-                y_title=significance_title,
-                y_range=significance_range,
-                method=significance_method,
-            )
-        elif bottom_mode == "pull":
-            fig.add_pull_pad()
-        elif bottom_mode not in ("ratio", "both"):
+        if bottom_mode not in ("ratio", "significance", "sig", "both", "pull"):
             raise ValueError(
                 f"bottom must be 'ratio', 'significance', 'both', 'pull', or 'none' (got {bottom!r})"
             )
-
-    if dividers:
-        for pad in fig.panels:
-            for d in dividers:
-                pad.add_vline(float(d), color=divider_color, style=divider_style, width=1.1, zorder=9.0)
-
+        _add_pads(
+            fig,
+            args,
+            ratio=bottom_mode in ("ratio", "both"),
+            significance=bottom_mode in ("significance", "sig", "both"),
+            pull=bottom_mode == "pull",
+        )
+    _add_dividers(fig.panels, args)
     return fig
 
 
@@ -388,46 +332,24 @@ def exclusion_overlay(
     height: float | None = None,
 ) -> Figure:
     """Create a 2D multi-experiment exclusion contour comparison figure with optional right sidebar."""
-    eff_exp = experiment
-    if eff_exp is None:
-        eff_exp = "none" if (header_left is not None or suptitle is not None) else "cms"
+    if experiment is None:
+        experiment = "none" if (header_left is not None or suptitle is not None) else "cms"
+    args = locals()
+    fig, ax = _open_figure(args, grid=grid, minor_grid=minor_grid)
 
-    fig = Figure(
-        experiment=eff_exp,
-        status=status,
-        lumi=lumi,
-        lumi_label=lumi_label,
-        header_left=header_left,
-        header_right=header_right,
-        extra_lines=extra_lines,
-        suptitle=suptitle,
-        width=width,
-        height=height,
-    )
-    ax = fig.panel(
-        id="main",
-        x_title=x_title,
-        y_title=y_title,
-        x_range=x_range,
-        y_range=y_range,
-        log_x=log_x,
-        log_y=log_y,
-        grid=grid,
-        minor_grid=minor_grid,
-    )
-
-    eff_lep_label: str | None = None
-    if lep_mass is not None:
-        x0 = float(x_range[0]) if x_range is not None else 0.0
-        eff_lep_label = lep_label if lep_label is not None else f"LEP2 ({lep_mass:g} GeV)"
+    if lep_mass is None:
+        lep_label = None
+    else:
+        if lep_label is None:
+            lep_label = f"LEP2 ({lep_mass:g} GeV)"
         ax.add_vspan(
-            x0,
+            float(x_range[0]) if x_range is not None else 0.0,
             float(lep_mass),
             color=lep_color,
             alpha=lep_alpha,
             edge_color=lep_edge_color,
             edge_style="dotted",
-            text=eff_lep_label,
+            text=lep_label,
             angle=90.0,
             zorder=1.0,
         )
@@ -441,45 +363,32 @@ def exclusion_overlay(
             color=wedge_color,
             hatch_color=wedge_hatch_color,
             label=wedge_label,
-            text_bg="#FFFFFF",
-            text_bg_alpha=0.82,
             zorder=2.0,
         )
 
-    if curves:
-        for idx, spec in enumerate(curves):
-            ax.add_contour_pair(
-                str(spec["label"]),
-                obs=spec.get("obs"),
-                exp=spec.get("exp"),
-                color=spec.get("color", DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)]),
-                width=float(spec.get("width", spec.get("lw", 2.2))),
-                glow=bool(spec.get("glow", False)),
-                glow_alpha=spec.get("glow_alpha"),
-                glow_width=spec.get("glow_width"),
-                zorder=float(spec.get("zorder", 10.0 + idx)),
-            )
+    for idx, spec in enumerate(curves or ()):
+        ax.add_contour_pair(
+            str(spec["label"]),
+            obs=spec.get("obs"),
+            exp=spec.get("exp"),
+            color=spec.get("color", DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)]),
+            width=float(spec.get("width", spec.get("lw", 2.2))),
+            glow=bool(spec.get("glow", False)),
+            glow_alpha=spec.get("glow_alpha"),
+            glow_width=spec.get("glow_width"),
+            zorder=float(spec.get("zorder", 10.0 + idx)),
+        )
 
     if sidebar:
         sb = fig.sidebar_right(width_frac=sidebar_width_frac)
         sb.add_style_key(
-            style_key_title,
-            obs=True,
-            exp=True,
-            lep=eff_lep_label,
-            lep_color=lep_color,
-            lep_alpha=lep_alpha,
+            style_key_title, obs=True, exp=True, lep=lep_label, lep_color=lep_color, lep_alpha=lep_alpha
         )
-        sb.add_legend(
-            legend_title,
-            panel=0,
-            frame=True if legend_frame is None else legend_frame,
-            size=legend_size,
-        )
+        sb.add_legend(legend_title, frame=True if legend_frame is None else legend_frame, size=legend_size)
         if note is not None:
             sb.add_note(note)
     elif legend_size is not None or legend_frame is not None:
-        ax.legend(pos="auto", title=legend_title, frame=legend_frame, size=legend_size)
+        ax.legend(title=legend_title, frame=legend_frame, size=legend_size)
 
     return fig
 
@@ -522,35 +431,16 @@ def syst_breakdown(
     cats = [str(c) for c in categories]
     if not cats:
         raise ValueError("syst_breakdown requires at least one category")
+    if width is None and len(cats) > 12:
+        width = max(920.0, min(1550.0, 220.0 + 30.0 * len(cats)))
+    args = locals()
 
-    auto_width = width
-    if auto_width is None and len(cats) > 12:
-        auto_width = max(920.0, min(1550.0, 220.0 + 30.0 * len(cats)))
-
-    fig = Figure(
-        experiment=experiment,
-        status=status,
-        lumi=lumi,
-        lumi_label=lumi_label,
-        extra_lines=extra_lines,
-        suptitle=suptitle,
-        width=auto_width,
-        height=height,
-    )
-    ax = fig.panel(
-        id="main",
-        y_title=y_title,
-        y_range=y_range,
-        log_y=log_y,
-        grid_y=True,
-    )
+    fig, ax = _open_figure(args, grid_y=True)
     ax.set_x_categories(cats, angle=label_angle, size=label_size)
     _add_brackets_to_panel(ax, brackets)
 
-    has_total_edge = bool(total_edge_color) and str(total_edge_color).strip().lower() not in (
-        "none",
-        "transparent",
-    )
+    edge = str(total_edge_color or "none")
+    has_total_edge = edge.strip().lower() not in ("none", "transparent")
     ax.add_hist(
         total,
         label=total_label,
@@ -562,65 +452,21 @@ def syst_breakdown(
         zorder=2.0,
     )
     if has_total_edge:
+        ax.add_hist(total, color=edge, style="solid", width=float(total_edge_width), zorder=2.1)
+
+    entries = _series_entries(components, _ENTRY_FIELDS, _ENTRY_ERROR.format("components"))
+    for idx, entry in enumerate(entries):
         ax.add_hist(
-            total,
-            label=None,
-            draw="step",
-            color=str(total_edge_color),
-            style="solid",
-            width=float(total_edge_width),
-            zorder=2.1,
+            entry["values"],
+            label=str(entry.get("label", f"Syst {idx + 1}")),
+            color=entry.get("color", DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)]),
+            style=str(entry.get("style", _COMPONENT_STYLES[idx % len(_COMPONENT_STYLES)])),
+            width=float(entry.get("width", 2.0)),
+            zorder=4.0 + 0.1 * idx,
         )
 
-    comp_styles = ("solid", "dashed", "dotted", "dashdot", "longdash")
-    if isinstance(components, Mapping):
-        comp_items: list[Any] = [(str(k), v) for k, v in components.items()]
-    else:
-        comp_items = list(components)
-
-    for idx, entry in enumerate(comp_items):
-        def_col = DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)]
-        def_sty = comp_styles[idx % len(comp_styles)]
-        if isinstance(entry, Mapping):
-            ax.add_hist(
-                entry["values"],
-                label=str(entry.get("label", f"Syst {idx + 1}")),
-                draw="step",
-                color=entry.get("color", def_col),
-                style=str(entry.get("style", def_sty)),
-                width=float(entry.get("width", 2.0)),
-                zorder=4.0 + 0.1 * idx,
-            )
-        elif isinstance(entry, (list, tuple)) and 2 <= len(entry) <= 4:
-            lbl = str(entry[0])
-            vals = entry[1]
-            col = str(entry[2]) if len(entry) >= 3 and entry[2] is not None else def_col
-            sty = str(entry[3]) if len(entry) >= 4 and entry[3] is not None else def_sty
-            ax.add_hist(
-                vals,
-                label=lbl,
-                draw="step",
-                color=col,
-                style=sty,
-                width=2.0,
-                zorder=4.0 + 0.1 * idx,
-            )
-        else:
-            raise TypeError(
-                "components entries must be (label, values[, color[, style]]) tuples or dicts"
-            )
-
-    if dividers:
-        for d in dividers:
-            ax.add_vline(float(d), color=divider_color, style=divider_style, width=1.1, zorder=9.0)
-
-    ax.legend(
-        pos=legend_pos,
-        ncol=legend_ncol,
-        title=legend_title,
-        size=legend_size,
-        frame=legend_frame,
-    )
+    _add_dividers([ax], args)
+    _add_legend(ax, args)
     return fig
 
 
@@ -663,88 +509,24 @@ def brazil_plot(
     height: float | None = None,
 ) -> Figure:
     """Create a customizable 1D Brazil-band 95% CL upper-limit :class:`~hep_fig.builder.Figure`."""
+    args = locals()
     xs = _to_float_list(x, name="x")
-    fig = Figure(
-        experiment=experiment,
-        status=status,
-        lumi=lumi,
-        lumi_label=lumi_label,
-        extra_lines=extra_lines,
-        suptitle=suptitle,
-        width=width,
-        height=height,
-    )
-    ax = fig.panel(
-        id="main",
-        x_title=x_title,
-        y_title=y_title,
-        x_range=x_range,
-        y_range=y_range,
-        log_x=log_x,
-        log_y=log_y,
-    )
-
+    fig, ax = _open_figure(args)
     if exp_m2 is not None and exp_p2 is not None:
-        ax.add_band(
-            xs,
-            exp_m2,
-            exp_p2,
-            label=band_2s_label,
-            color=band_2s_color,
-            alpha=0.85,
-            zorder=1.0,
-        )
-    ax.add_band(
-        xs,
-        exp_m1,
-        exp_p1,
-        label=band_1s_label,
-        color=band_1s_color,
-        alpha=0.90,
-        zorder=2.0,
-    )
-    ax.add_curve(
-        xs,
-        exp,
-        label=exp_label,
-        color="#111111",
-        width=2.2,
-        style="dashed",
-        zorder=5.0,
-    )
+        ax.add_band(xs, exp_m2, exp_p2, label=band_2s_label, color=band_2s_color, alpha=0.85, zorder=1.0)
+    ax.add_band(xs, exp_m1, exp_p1, label=band_1s_label, color=band_1s_color, alpha=0.90, zorder=2.0)
+    ax.add_curve(xs, exp, label=exp_label, color="#111111", style="dashed", zorder=5.0)
     if theory is not None:
         if theory_lo is not None and theory_hi is not None:
-            ax.add_band(
-                xs,
-                theory_lo,
-                theory_hi,
-                color=theory_color,
-                alpha=0.22,
-                zorder=4.0,
-            )
+            ax.add_band(xs, theory_lo, theory_hi, color=theory_color, alpha=0.22, zorder=4.0)
         ax.add_curve(
-            xs,
-            theory,
-            label=theory_label,
-            color=theory_color,
-            width=2.0,
-            style=theory_style,
-            zorder=6.0,
+            xs, theory, label=theory_label, color=theory_color, width=2.0, style=theory_style, zorder=6.0
         )
     if obs is not None:
         ax.add_curve(
-            xs,
-            obs,
-            label=obs_label,
-            color="#000000",
-            width=2.4,
-            style="solid",
-            marker="circle",
-            marker_size=0.85,
-            zorder=8.0,
+            xs, obs, label=obs_label, color="#000000", width=2.4, marker="circle", marker_size=0.85, zorder=8.0
         )
-
-    ax.legend(pos=legend_pos, ncol=1, title=legend_title)
+    ax.legend(pos=legend_pos, title=legend_title)
     return fig
 
 
@@ -791,50 +573,11 @@ def plane2d_plot(
     height: float | None = None,
 ) -> Figure:
     """Create a customizable 2D mass-plane heatmap + contour + colorbar :class:`~hep_fig.builder.Figure`."""
-    fig = Figure(
-        experiment=experiment,
-        status=status,
-        lumi=lumi,
-        lumi_label=lumi_label,
-        extra_lines=extra_lines,
-        suptitle=suptitle,
-        width=width,
-        height=height,
-    )
-    ax = fig.panel(
-        id="main",
-        x_title=x_title,
-        y_title=y_title,
-        x_range=x_range,
-        y_range=y_range,
-        log_x=log_x,
-        log_y=log_y,
-    )
+    args = locals()
+    fig, ax = _open_figure(args)
     if values is not None or scatter is not None:
-        ax.add_heatmap(
-            values,
-            x_edges=x_edges,
-            y_edges=y_edges,
-            scatter=scatter,
-            nx=nx,
-            ny=ny,
-            delaunay_log_z=delaunay_log_z,
-            mask_zeros=mask_zeros,
-            clip_polygon=clip_polygon,
-            rasterize=rasterize,
-            annotate=annotate,
-            fmt=fmt,
-            colorbar=True,
-            palette=palette,
-            z_title=z_title,
-            z_range=z_range,
-            log_z=log_z,
-            n_levels=n_levels,
-            z_levels=z_levels,
-            reversed=reversed_colorbar,
-            custom_stops=custom_stops,
-            zorder=1.0,
-        )
+        options = {name: args[name] for name in _HEATMAP_FIELDS}
+        ax.add_heatmap(values, **options, colorbar=True, reversed=reversed_colorbar)
     if contour_levels is not None:
         ax.add_contours(
             contour_levels,
@@ -843,7 +586,6 @@ def plane2d_plot(
             color=contour_color,
             style=contour_style,
             legend_label=contour_label,
-            zorder=8.0,
         )
     return fig
 
