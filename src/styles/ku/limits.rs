@@ -22,7 +22,7 @@ use crate::render::hist;
 use crate::render::pad::PadRect;
 use crate::render::zaxis::{self, PaletteAxis};
 use crate::render::{Canvas, Color, Stroke};
-use crate::styles::painter::{f32v, page, theme, Painter, PAGE_WIDTH};
+use crate::styles::painter::{f32v, page, span, theme, Painter, PAGE_WIDTH};
 use crate::styles::{palette_named, Figure, LimitsOptions, Preset};
 
 /// The drawn canvas of `TCanvas(700, 600)`.
@@ -86,12 +86,10 @@ struct Hist {
 /// The mass-plane extremes over all input points.
 struct Plane<'a> {
     points: &'a [Point],
-    min_mp: f64,
-    max_mp: f64,
-    min_mc: f64,
-    max_mc: f64,
-    min_dm: f64,
-    max_dm: f64,
+    /// The smallest and largest parent mass, daughter mass and difference of the two.
+    mp: (f64, f64),
+    mc: (f64, f64),
+    dm: (f64, f64),
 }
 
 impl<'a> Plane<'a> {
@@ -100,22 +98,13 @@ impl<'a> Plane<'a> {
     fn new(points: &'a [Point]) -> Plane<'a> {
         let range = |of: fn(&Point) -> f64| {
             let values = points.iter().map(of).filter(|v| v.is_finite());
-            values
-                .map(|v| (v, v))
-                .reduce(|(lo, hi), (v, _)| (lo.min(v), hi.max(v)))
-                .unwrap_or((-1.0, -1.0))
+            span(values).unwrap_or((-1.0, -1.0))
         };
-        let (min_mp, max_mp) = range(|p| p.mp);
-        let (min_mc, max_mc) = range(|p| p.mc);
-        let (min_dm, max_dm) = range(|p| p.mp - p.mc);
         Plane {
             points,
-            min_mp,
-            max_mp,
-            min_mc,
-            max_mc,
-            min_dm,
-            max_dm,
+            mp: range(|p| p.mp),
+            mc: range(|p| p.mc),
+            dm: range(|p| p.mp - p.mc),
         }
     }
 
@@ -135,11 +124,7 @@ impl<'a> Plane<'a> {
     /// The axes of a plane: half-GeV bins when some mass is not a whole number, else a bin per GeV; coarser ones
     /// where that would be too many.
     fn axes(&self, dm: bool) -> (Axis, Axis) {
-        let (low, high) = if dm {
-            (self.min_dm, self.max_dm)
-        } else {
-            (self.min_mc, self.max_mc)
-        };
+        let (low, high) = if dm { self.dm } else { self.mc };
         let mut masses = self.points.iter().flat_map(|p| [p.mp, p.mc]);
         if masses.any(|m| (m - m.round()).abs() > 1e-9) {
             let axis = |min: f64, max: f64| Axis {
@@ -147,7 +132,7 @@ impl<'a> Plane<'a> {
                 min,
                 max,
             };
-            let x = axis(0.0, self.max_mp.ceil() + 1.0);
+            let x = axis(0.0, self.mp.1.ceil() + 1.0);
             return (x, axis(low.floor(), high.ceil() + 0.5));
         }
         let axis = |bins: f64, min: f64, max: f64| Axis {
@@ -159,7 +144,7 @@ impl<'a> Plane<'a> {
             min,
             max,
         };
-        let (max_mp, low, high) = (self.max_mp.round(), low.round(), high.round());
+        let (max_mp, low, high) = (self.mp.1.round(), low.round(), high.round());
         // the rows of the MC plane are counted up to the parent mass, wherever its axis ends
         let rows = if dm { high } else { max_mp } + 1.0 - low;
         let x = axis(max_mp + 2.0, 0.0, max_mp + 1.0);
@@ -173,7 +158,7 @@ impl<'a> Plane<'a> {
         let (x, y) = self.axes(dm);
         let surface = self.graph(k, |p| if dm { p.mp - p.mc } else { p.mc });
         let cell = |cx: f64, cy: f64| {
-            if !dm && cx - cy < self.min_dm {
+            if !dm && cx - cy < self.dm.0 {
                 0.0
             } else {
                 surface.interpolate(cx, cy)
@@ -368,9 +353,10 @@ fn draw_plane(s: &Setup, dm: bool) -> Result<Canvas, String> {
 
     // the shown columns: those of the parent masses, where these span a range
     let (mut first, mut last) = (1, cells.x.n);
-    if plane.min_mp >= 0.0 && plane.min_mp < plane.max_mp {
+    let (lightest, heaviest) = plane.mp;
+    if lightest >= 0.0 && lightest < heaviest {
         let edge = |bin: usize| cells.x.edge(bin - 1);
-        let (a, b) = hist::zoom_bins(cells.x.n, edge, plane.min_mp, plane.max_mp);
+        let (a, b) = hist::zoom_bins(cells.x.n, edge, lightest, heaviest);
         (first, last) = (a.max(1), b.min(cells.x.n));
     }
     let pad = PadRect::canvas(W, H);
@@ -725,13 +711,7 @@ mod tests {
         let points = small_grid();
         let plane = Plane::new(&points);
         assert_eq!(
-            [
-                plane.max_mp,
-                plane.min_mc,
-                plane.max_mc,
-                plane.min_dm,
-                plane.max_dm
-            ],
+            [plane.mp.1, plane.mc.0, plane.mc.1, plane.dm.0, plane.dm.1],
             [30.0, 2.0, 28.0, 2.0, 8.0]
         );
         let h = plane.hist(Kind::Exp, false);
@@ -796,13 +776,7 @@ mod tests {
         );
         let none = Plane::new(&[]);
         assert_eq!(
-            [
-                none.max_mp,
-                none.min_mc,
-                none.max_mc,
-                none.min_dm,
-                none.max_dm
-            ],
+            [none.mp.1, none.mc.0, none.mc.1, none.dm.0, none.dm.1],
             [-1.0; 5]
         );
     }

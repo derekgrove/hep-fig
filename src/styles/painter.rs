@@ -21,6 +21,12 @@ pub(super) fn f32v(v: f64) -> f64 {
     v as f32 as f64
 }
 
+/// The smallest and the largest of some numbers.
+pub(super) fn span(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
+    let ends = values.map(|v| (v, v));
+    ends.reduce(|(lo, hi), (v, _)| (lo.min(v), hi.max(v)))
+}
+
 /// Whether an axis can show a value: a number small enough to compute a range from.
 pub(super) fn drawable(v: f64) -> bool {
     v.abs() < 1e307

@@ -17,7 +17,7 @@ use crate::render::axis::{self, format_g, Side, VerticalAxis};
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{zaxis, Canvas, Color, Latex, Pad, Stroke};
 use crate::styles::painter::{
-    bin_label_turn, label, page, theme, Painter, Turn, BIN_LABEL, TILTED, UPRIGHT,
+    bin_label_turn, label, page, span, theme, Painter, Turn, BIN_LABEL, TILTED, UPRIGHT,
 };
 use crate::styles::Preset;
 
@@ -369,14 +369,8 @@ const LEVELS: i32 = 20;
 /// values at or below 0 starts at a thousandth of the largest (at most 1); equal ends are moved 10% apart each way.
 fn z_scale(t: &Table) -> (f64, f64) {
     let (mut lo, mut hi) = t.z_range.unwrap_or_else(|| {
-        let values = t
-            .rows
-            .iter()
-            .flat_map(|r| r.values.iter().copied())
-            .filter(|v| v.is_finite());
-        values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-            (lo.min(v), hi.max(v))
-        })
+        let values = t.rows.iter().flat_map(|r| r.values.iter().copied());
+        span(values.filter(|v| v.is_finite())).unwrap_or((f64::INFINITY, f64::NEG_INFINITY))
     });
     if t.mode.log() && t.z_range.is_none() && lo <= 0.0 && hi > 0.0 {
         lo = (0.001 * hi).min(1.0);

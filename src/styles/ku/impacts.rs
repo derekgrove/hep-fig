@@ -27,7 +27,7 @@ use crate::render::graph::{self, Look, Point};
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Stroke};
 use crate::styles::painter::{
-    drawable, f32v, label, theme, Painter, BIN_LABEL, PAGE_WIDTH, VERTICAL,
+    drawable, f32v, label, span, theme, Painter, BIN_LABEL, PAGE_WIDTH, VERTICAL,
 };
 use crate::styles::{read, Figure, ImpactsOptions, Preset};
 
@@ -523,11 +523,7 @@ fn group_entries(
 /// the span each side, or by 0.2 |top| + 0.5 when the span is nil. Ends no axis can show do not count.
 fn y_range(entries: &[Plotted]) -> (f64, f64) {
     let ends = entries.iter().flat_map(|e| [e.y - e.below, e.y + e.above]);
-    let ends = ends.filter(|&v| drawable(v));
-    let (lo, hi) = ends
-        .map(|v| (v, v))
-        .reduce(|(lo, hi), (v, _)| (lo.min(v), hi.max(v)))
-        .unwrap_or_default();
+    let (lo, hi) = span(ends.filter(|&v| drawable(v))).unwrap_or_default();
     let margin = if (lo - hi).abs() <= 1e-9 * lo.abs().max(hi.abs()) {
         0.2 * hi.abs() + 0.5
     } else {
