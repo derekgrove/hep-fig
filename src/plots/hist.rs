@@ -12,15 +12,15 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields as _;
+use crate::json::Fields;
 use crate::render::axis::{format_g, pixel as pix};
-use crate::render::pad::{Frame, PadRect};
-use crate::render::{Canvas, Color, Latex, Pad, Stroke};
+use crate::render::{Canvas, Color, Latex, Stroke};
+use crate::shapes::garwood;
 
+use super::binning::{clamps_flow, extent, find_bin, log_bins, make_edges, rising, sample_range};
+use super::sheet::{given_range, log_axis_start, title_tops_header, Margins, MarkerLook, Sheet};
 use super::{
-    draw_annotations, draw_axes_with_grid, draw_hatch_rect, draw_marker_with_edge,
-    draw_meta_header, draw_ref_lines, json_f64_vec, json_opt_f64_vec, parse_marker, place_legend,
-    redraw_frame_ticks, resolve_color, Experiment, HatchStyle, LabelLoc, LegendObstacles,
+    draw_hatch_rect, json_f64_vec, json_opt_f64_vec, load_spec, parse_marker, HatchStyle,
     LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
 };
 
@@ -120,6 +120,7 @@ impl DrawMode {
     }
 }
 
+/// Which errors to compute for contents that come without any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ErrorMode {
     Auto,
@@ -129,41 +130,28 @@ enum ErrorMode {
 }
 
 impl ErrorMode {
-    fn parse(item: &Value, root: &Value) -> Self {
-        if let Some(raw) = item
-            .get("error_mode")
-            .or_else(|| root.get("error_mode"))
-            .and_then(Value::as_str)
-        {
-            match raw
-                .trim()
-                .to_ascii_lowercase()
-                .replace(['-', '_', ' '], "")
-                .as_str()
-            {
-                "garwood" | "poissongarwood" | "asymmetric" | "exact" => return Self::Garwood,
-                "sqrt" | "sumw2" | "gaussian" | "symmetric" => return Self::Sqrt,
-                "none" | "off" => return Self::None,
-                _ => {}
+    fn parse(v: &impl Fields) -> Self {
+        let word = v.word_at("error_mode");
+        match word.map(|w| w.replace(['-', '_', ' '], "")).as_deref() {
+            Some("garwood" | "poissongarwood" | "asymmetric" | "exact") => Self::Garwood,
+            Some("sqrt" | "sumw2" | "gaussian" | "symmetric") => Self::Sqrt,
+            Some("none" | "off") => Self::None,
+            _ if v.bool_at("poisson") == Some(true) => Self::Garwood,
+            _ if v.bool_at("poisson_errors") == Some(true) => Self::Sqrt,
+            _ => Self::Auto,
+        }
+    }
+
+    /// The lower and upper errors that go with `values`.
+    fn errors(self, values: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+        match self {
+            Self::Garwood => Some(values.iter().map(|&n| garwood(n)).unzip()),
+            Self::Sqrt => {
+                let errors: Vec<f64> = values.iter().map(|&n| n.max(0.0).sqrt()).collect();
+                Some((errors.clone(), errors))
             }
+            Self::Auto | Self::None => None,
         }
-        if item
-            .get("poisson")
-            .or_else(|| root.get("poisson"))
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            return Self::Garwood;
-        }
-        if item
-            .get("poisson_errors")
-            .or_else(|| root.get("poisson_errors"))
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            return Self::Sqrt;
-        }
-        Self::Auto
     }
 }
 
@@ -190,6 +178,14 @@ impl ErrorStyle {
     }
 }
 
+/// The mode at `key`, which is a word or just true or false.
+fn mode_at(v: &Value, key: &str) -> Option<String> {
+    match v.get(key)? {
+        Value::Bool(on) => Some(on.to_string()),
+        _ => v.word_at(key),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NormMode {
     None,
@@ -200,14 +196,8 @@ pub enum NormMode {
 }
 
 impl NormMode {
-    fn parse(v: Option<&Value>) -> Self {
-        let Some(v) = v else {
-            return Self::None;
-        };
-        if let Some(b) = v.as_bool() {
-            return if b { Self::Unit } else { Self::None };
-        }
-        match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+    fn parse(v: &Value) -> Self {
+        match mode_at(v, "normalize").as_deref() {
             Some("unit" | "area" | "sum" | "prob" | "probability" | "true") => Self::Unit,
             Some("density" | "pdf") => Self::Density,
             Some("width" | "binwidth" | "bin_width" | "dndx") => Self::Width,
@@ -225,14 +215,8 @@ pub enum CumulativeMode {
 }
 
 impl CumulativeMode {
-    fn parse(v: Option<&Value>) -> Self {
-        let Some(v) = v else {
-            return Self::None;
-        };
-        if let Some(b) = v.as_bool() {
-            return if b { Self::Forward } else { Self::None };
-        }
-        match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+    fn parse(v: &Value) -> Self {
+        match mode_at(v, "cumulative").as_deref() {
             Some("forward" | "true" | "asc" | "ascending") => Self::Forward,
             Some("reverse" | "backward" | "desc" | "descending" | "-1") => Self::Reverse,
             _ => Self::None,
@@ -245,6 +229,36 @@ pub struct HistStats {
     pub entries: f64,
     pub mean: f64,
     pub std_dev: f64,
+}
+
+/// Sums over weighted values that [`HistStats`] come from.
+#[derive(Default)]
+struct Moments {
+    w: f64,
+    wx: f64,
+    wx2: f64,
+}
+
+impl Moments {
+    fn add(&mut self, x: f64, w: f64) {
+        self.w += w;
+        self.wx += w * x;
+        self.wx2 += w * x * x;
+    }
+
+    fn stats(&self) -> HistStats {
+        let (mean, variance) = if self.w > 0.0 {
+            let mean = self.wx / self.w;
+            (mean, (self.wx2 / self.w - mean * mean).max(0.0))
+        } else {
+            (0.0, 0.0)
+        };
+        HistStats {
+            entries: self.w,
+            mean,
+            std_dev: variance.sqrt(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -289,220 +303,297 @@ pub struct HistSpec {
     pub hlines: Vec<RefLine>,
 }
 
-fn validate_edges(edges: &[f64], label: &str) -> Result<(), String> {
-    if edges.len() < 2
-        || edges.windows(2).any(|w| {
-            !w[0].is_finite()
-                || !w[1].is_finite()
-                || w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater)
-        })
-    {
-        return Err(format!(
-            "{label} must be finite and strictly increasing with >= 2 values"
-        ));
-    }
-    Ok(())
+/// The histogram's contents with their errors as they are read or computed.
+struct Contents {
+    edges: Vec<f64>,
+    values: Vec<f64>,
+    errors: Option<(Vec<f64>, Vec<f64>)>,
+    stats: HistStats,
 }
 
-fn make_edges(lo: f64, hi: f64, nbins: usize, log_bins: bool) -> Result<Vec<f64>, String> {
-    let n = nbins.max(1);
-    if !lo.is_finite() || !hi.is_finite() || hi <= lo {
-        return Err(format!("invalid binning range [{lo}, {hi}]"));
+/// An entry of `histograms`, with `root` to take missing fields from.
+struct Entry<'a> {
+    item: &'a Value,
+    root: Option<&'a Value>,
+}
+
+impl Fields for Entry<'_> {
+    fn field(&self, key: &str) -> Option<&Value> {
+        self.first_of(&[key])
     }
-    if log_bins {
-        if lo <= 0.0 {
-            return Err("logarithmic bin edges require strictly positive lower bound".into());
-        }
-        let (a, b) = (lo.log10(), hi.log10());
-        Ok((0..=n)
-            .map(|i| 10f64.powf(a + (b - a) * (i as f64 / n as f64)))
-            .collect())
-    } else {
-        Ok((0..=n)
-            .map(|i| lo + (hi - lo) * (i as f64 / n as f64))
-            .collect())
+
+    /// Any of the names in the entry goes before all of them in the root.
+    fn first_of(&self, keys: &[&str]) -> Option<&Value> {
+        self.item
+            .first_of(keys)
+            .or_else(|| self.root?.first_of(keys))
     }
 }
 
-fn bin_samples(
-    samples: &[f64],
-    weights: Option<&[f64]>,
-    edges: &[f64],
-    clamp_flow: bool,
-) -> (Vec<f64>, Vec<f64>, HistStats) {
-    let n = edges.len() - 1;
-    let mut counts = vec![0.0; n];
-    let mut sumw2 = vec![0.0; n];
-    let mut sum_w = 0.0;
-    let mut sum_wx = 0.0;
-    let mut sum_wx2 = 0.0;
-    let lo = edges[0];
-    let hi = edges[n];
+/// What the entries of `histograms` are read with.
+struct Reader<'a> {
+    root: &'a Value,
+    meta: &'a Meta,
+    /// With a single histogram, the fields of its look may also be at the root.
+    single: bool,
+    stacked: bool,
+    /// The range to bin samples in, if it is not that of the histogram's own samples.
+    sample_range: Option<(f64, f64)>,
+}
 
-    for (i, &x) in samples.iter().enumerate() {
-        if !x.is_finite() {
-            continue;
-        }
-        let w = weights.map(|ws| ws[i]).unwrap_or(1.0);
-        if !w.is_finite() {
-            continue;
-        }
-        let idx = if x < lo {
-            if clamp_flow {
-                Some(0)
-            } else {
-                None
-            }
-        } else if x > hi {
-            if clamp_flow {
-                Some(n - 1)
-            } else {
-                None
-            }
-        } else if x == hi {
-            Some(n - 1)
-        } else {
-            let pos = edges.partition_point(|&e| e <= x);
-            Some(pos.saturating_sub(1).min(n - 1))
+impl Reader<'_> {
+    fn series(&self, i: usize, item: &Value) -> Result<HistSeries, String> {
+        let theme = self.meta.theme;
+        let mode = ErrorMode::parse(&self.with_defaults(item));
+        let samples = json_opt_f64_vec(item, "samples")?.or(json_opt_f64_vec(item, "data")?);
+        let contents = match samples {
+            Some(samples) => self.bin_samples(i, item, &samples, mode)?,
+            None => self.read_values(i, item, mode)?,
         };
-        if let Some(b) = idx {
-            counts[b] += w;
-            sumw2[b] += w * w;
-            sum_w += w;
-            sum_wx += w * x;
-            sum_wx2 += w * x * x;
-        }
-    }
-    let errs: Vec<f64> = sumw2.into_iter().map(f64::sqrt).collect();
-    let (mean, std_dev) = if sum_w > 0.0 {
-        let m = sum_wx / sum_w;
-        let var = (sum_wx2 / sum_w - m * m).max(0.0);
-        (m, var.sqrt())
-    } else {
-        (0.0, 0.0)
-    };
-    (
-        counts,
-        errs,
-        HistStats {
-            entries: sum_w,
-            mean,
-            std_dev,
-        },
-    )
-}
 
-fn stats_from_binned(edges: &[f64], values: &[f64]) -> HistStats {
-    let mut sum_w = 0.0;
-    let mut sum_wx = 0.0;
-    let mut sum_wx2 = 0.0;
-    for (i, &v) in values.iter().enumerate() {
-        if v.is_finite() && v > 0.0 {
-            let xc = 0.5 * (edges[i] + edges[i + 1]);
-            sum_w += v;
-            sum_wx += v * xc;
-            sum_wx2 += v * xc * xc;
-        }
-    }
-    if sum_w > 0.0 {
-        let m = sum_wx / sum_w;
-        let var = (sum_wx2 / sum_w - m * m).max(0.0);
-        HistStats {
-            entries: sum_w,
-            mean: m,
-            std_dev: var.sqrt(),
-        }
-    } else {
-        HistStats {
-            entries: 0.0,
-            mean: 0.0,
-            std_dev: 0.0,
-        }
-    }
-}
-
-/// Resolve bin edges for an item (either explicit array or integer count + range).
-fn parse_bins_spec(
-    item: &Value,
-    root: &Value,
-    samples_hint: Option<&[f64]>,
-    log_x: bool,
-    x_range: Option<(f64, f64)>,
-) -> Result<Option<Vec<f64>>, String> {
-    if let Some(edges) = json_opt_f64_vec(item, "edges")? {
-        validate_edges(&edges, "\"edges\"")?;
-        return Ok(Some(edges));
-    }
-    if let Some(bv) = item.get("bins").or_else(|| root.get("bins")) {
-        if bv.is_array() {
-            let edges = json_f64_vec(
-                if item.get("bins").is_some() {
-                    item
-                } else {
-                    root
-                },
-                "bins",
-            )?;
-            validate_edges(&edges, "\"bins\"")?;
-            return Ok(Some(edges));
-        }
-    }
-    if let Some(edges) = json_opt_f64_vec(root, "edges")? {
-        validate_edges(&edges, "\"edges\"")?;
-        return Ok(Some(edges));
-    }
-    let Some(samples) = samples_hint else {
-        return Ok(None);
-    };
-    let nbins = item
-        .get("bins")
-        .or_else(|| root.get("bins"))
-        .and_then(Value::as_u64)
-        .unwrap_or(20)
-        .clamp(1, 2000) as usize;
-    let bin_scale = item
-        .get("bin_scale")
-        .or_else(|| root.get("bin_scale"))
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase);
-    let (lo, hi) = if let Some(r) = x_range {
-        r
-    } else {
-        let mut mn = f64::INFINITY;
-        let mut mx = f64::NEG_INFINITY;
-        for &x in samples {
-            if x.is_finite() && (!log_x || x > 0.0) {
-                mn = mn.min(x);
-                mx = mx.max(x);
-            }
-        }
-        if !mn.is_finite() || !mx.is_finite() {
-            return Err("samples contain no finite values in range".into());
-        }
-        if (mx - mn).abs() < 1e-12 {
-            if log_x && mn > 0.0 {
-                (mn * 0.5, mn * 2.0)
-            } else {
-                (mn - 0.5, mx + 0.5)
-            }
+        let look = Entry {
+            item,
+            root: self.single.then_some(self.root),
+        };
+        let own_stacked = item.bool_at("stacked").filter(|_| !self.single);
+        let group = item.str_at("stack_group").map(str::trim);
+        let group = group.filter(|name| !name.is_empty()).map(String::from);
+        let wants_stack = own_stacked.unwrap_or(group.is_some() || self.stacked);
+        let fill_alpha = look
+            .f64_of(&["fill_alpha", "alpha"])
+            .map(|a| a.clamp(0.0, 1.0));
+        let default_draw = if wants_stack || fill_alpha.is_some_and(|a| a > 0.0) {
+            DrawMode::StepFilled
         } else {
-            (mn, mx)
+            DrawMode::Step
+        };
+        let draw = DrawMode::parse(look.str_at("draw"), default_draw);
+        let stacked = match draw {
+            DrawMode::Points => false,
+            DrawMode::None => own_stacked == Some(true),
+            _ => wants_stack,
+        };
+        let fill_alpha = match draw {
+            DrawMode::StepFilled | DrawMode::Bar => {
+                Some(fill_alpha.unwrap_or(if stacked { 0.80 } else { 0.28 }))
+            }
+            _ => fill_alpha,
+        };
+        let (default_style, default_marker) = match draw {
+            DrawMode::Points => (LineStyle::None, Some(20 + (i as i32 % 4))),
+            DrawMode::None => (LineStyle::None, None),
+            _ => (LineStyle::Solid, None),
+        };
+        let line_width = look
+            .field("line_width")
+            .or_else(|| item.get("width").filter(|_| !self.single))
+            .and_then(Value::as_f64)
+            .unwrap_or(if stacked { 1.6 } else { 2.2 });
+        let color = theme.parse_color(look.str_at("color"), i);
+
+        let error_style = look.str_at("error_style");
+        let error_hatch = HatchStyle::parse(look.str_at("error_hatch"));
+        let explicit_error_style = error_style.is_some() || !error_hatch.is_none();
+        let error_style = if error_style.is_none() && explicit_error_style {
+            ErrorStyle::Hatch
+        } else {
+            ErrorStyle::parse(error_style, draw)
+        };
+        // points come with the errors of a count, unless told otherwise
+        let bare_points =
+            draw == DrawMode::Points && error_style != ErrorStyle::None && mode != ErrorMode::None;
+        let errors = match contents.errors {
+            None if bare_points => ErrorMode::Sqrt.errors(&contents.values),
+            errors => errors,
+        };
+        let (err_lo, err_hi) = errors.unzip();
+
+        Ok(HistSeries {
+            label: item.string_at("label"),
+            edges: contents.edges,
+            values: contents.values,
+            err_lo,
+            err_hi,
+            draw,
+            stacked,
+            stack_group: group.filter(|_| stacked),
+            color,
+            fill_color: look.color_at("fill_color", theme).unwrap_or(color),
+            fill_alpha,
+            hatch: HatchStyle::parse(look.str_at("hatch")),
+            style: LineStyle::parse(look.str_of(&["style", "line_style"]), default_style),
+            line_width: line_width.clamp(0.4, 10.0),
+            marker: parse_marker(look.field("marker"), default_marker),
+            marker_size: look.clamped_at("marker_size", 1.05, 0.2, 4.0),
+            marker_edge_color: look.color_at("marker_edge_color", theme),
+            clip_markers: item.bool_at("clip_markers"),
+            bar_width: look.clamped_at("bar_width", 0.82, 0.1, 1.0),
+            error_style,
+            error_hatch: if error_hatch.is_none() {
+                HatchStyle::Slash
+            } else {
+                error_hatch
+            },
+            error_color: look.color_at("error_color", theme),
+            explicit_error_style,
+            x_err: look.bool_at("x_err").unwrap_or(true),
+            stats: contents.stats,
+        })
+    }
+
+    /// `item` with the root for the fields that set a default for all histograms.
+    fn with_defaults<'b>(&'b self, item: &'b Value) -> Entry<'b> {
+        Entry {
+            item,
+            root: Some(self.root),
         }
-    };
-    let use_log = match bin_scale.as_deref() {
-        Some("log" | "logarithmic") => true,
-        Some("linear" | "lin") => false,
-        _ => log_x && lo > 0.0,
-    };
-    Ok(Some(make_edges(lo, hi, nbins, use_log)?))
+    }
+
+    /// The edges given for `item`, by itself or for all histograms.
+    fn given_edges(&self, item: &Value) -> Result<Option<Vec<f64>>, String> {
+        let bins = if item.get("bins").is_some() {
+            item
+        } else {
+            self.root
+        };
+        let (key, edges) = if let Some(edges) = json_opt_f64_vec(item, "edges")? {
+            ("edges", edges)
+        } else if bins.array_at("bins").is_some() {
+            ("bins", json_f64_vec(bins, "bins")?)
+        } else if let Some(edges) = json_opt_f64_vec(self.root, "edges")? {
+            ("edges", edges)
+        } else {
+            return Ok(None);
+        };
+        if !rising(&edges) {
+            return Err(format!(
+                "\"{key}\" must be finite and strictly increasing with >= 2 values"
+            ));
+        }
+        Ok(Some(edges))
+    }
+
+    fn bin_samples(
+        &self,
+        i: usize,
+        item: &Value,
+        samples: &[f64],
+        mode: ErrorMode,
+    ) -> Result<Contents, String> {
+        let weights = json_opt_f64_vec(item, "weights")?;
+        if let Some(weights) = weights.as_ref().filter(|w| w.len() != samples.len()) {
+            return Err(format!(
+                "histogram[{i}].weights length ({}) != samples length ({})",
+                weights.len(),
+                samples.len()
+            ));
+        }
+        let edges = match self.given_edges(item)? {
+            Some(edges) => edges,
+            None => {
+                let defaults = self.with_defaults(item);
+                let bins = defaults.field("bins").and_then(Value::as_u64);
+                let bins = bins.unwrap_or(20).clamp(1, 2000) as usize;
+                let (lo, hi) = self
+                    .sample_range
+                    .or_else(|| sample_range(samples, self.meta.log_x))
+                    .ok_or("samples contain no finite values in range")?;
+                let log = log_bins(&defaults, "bin_scale").unwrap_or(self.meta.log_x && lo > 0.0);
+                make_edges(lo, hi, bins, log, "binning")?
+            }
+        };
+
+        let clamp = clamps_flow(self.root);
+        let mut values = vec![0.0; edges.len() - 1];
+        let mut squares = values.clone();
+        let mut moments = Moments::default();
+        for (i, &x) in samples.iter().enumerate() {
+            let w = weights.as_ref().map_or(1.0, |weights| weights[i]);
+            if let Some(bin) = find_bin(&edges, x, clamp) {
+                values[bin] += w;
+                squares[bin] += w * w;
+                moments.add(x, w);
+            }
+        }
+        let errors = if mode == ErrorMode::Sqrt {
+            let errors: Vec<f64> = squares.into_iter().map(f64::sqrt).collect();
+            Some((errors.clone(), errors))
+        } else {
+            mode.errors(&values)
+        };
+        Ok(Contents {
+            edges,
+            values,
+            errors,
+            stats: moments.stats(),
+        })
+    }
+
+    fn read_values(&self, i: usize, item: &Value, mode: ErrorMode) -> Result<Contents, String> {
+        let values = json_f64_vec(item, "values")?;
+        let n = values.len();
+        if n == 0 {
+            return Err(format!("histogram[{i}].values cannot be empty"));
+        }
+        let edges = match self.given_edges(item)? {
+            Some(edges) => edges,
+            None => {
+                let (lo, hi) = self.meta.x_range.unwrap_or((0.0, n as f64));
+                let log = log_bins(&self.with_defaults(item), "bin_scale") == Some(true);
+                make_edges(lo, hi, n, log, "binning")?
+            }
+        };
+        if edges.len() != n + 1 {
+            return Err(format!(
+                "histogram[{i}] has {n} values but {} edges (expected {} edges)",
+                edges.len(),
+                n + 1
+            ));
+        }
+        let errors = json_opt_f64_vec(item, "errors")?;
+        let errors_lo = json_opt_f64_vec(item, "errors_lo")?;
+        let errors_hi = json_opt_f64_vec(item, "errors_hi")?;
+        let errors = match (errors, errors_lo, errors_hi) {
+            (Some(errors), _, _) if errors.len() != n => {
+                return Err(format!("histogram[{i}].errors length mismatch"));
+            }
+            (Some(errors), _, _) => Some((errors.clone(), errors)),
+            (None, Some(low), Some(high)) if low.len() != n || high.len() != n => {
+                return Err(format!(
+                    "histogram[{i}] errors_lo/errors_hi length mismatch"
+                ));
+            }
+            (None, Some(low), Some(high)) => Some((low, high)),
+            (None, None, None) => mode.errors(&values),
+            _ => None,
+        };
+        let mut moments = Moments::default();
+        for (bin, &v) in edges.windows(2).zip(&values) {
+            if v > 0.0 {
+                moments.add(0.5 * (bin[0] + bin[1]), v);
+            }
+        }
+        Ok(Contents {
+            edges,
+            values,
+            errors,
+            stats: moments.stats(),
+        })
+    }
+}
+
+/// Whether two histograms can be stacked: they have the same edges, but for rounding.
+fn same_edges(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| (a - b).abs() <= 1e-9 * (1.0 + b.abs()))
 }
 
 impl HistSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-        let normalize = NormMode::parse(v.get("normalize"));
-        let cumulative = CumulativeMode::parse(v.get("cumulative"));
-        let stacked = v.bool_at("stacked").unwrap_or(false);
+        let normalize = NormMode::parse(&v);
         let default_y = match normalize {
             NormMode::Unit => "Normalized events",
             NormMode::Density => "Probability density",
@@ -512,1315 +603,581 @@ impl HistSpec {
         };
         let meta = Meta::from_json(&v, "x", default_y, false);
         let theme = meta.theme;
-        let clamp_flow = matches!(
-            v.str_at("flow").map(str::to_ascii_lowercase).as_deref(),
-            Some("clamp" | "fold" | "include")
-        );
 
-        // Determine raw list of histogram entries: either `histograms` / `series` array or single root object
-        let items: Vec<&Value> = if let Some(arr) = v
-            .first_of(&["histograms", "series"])
-            .and_then(Value::as_array)
-        {
-            if arr.is_empty() {
-                return Err("\"histograms\" cannot be empty".into());
-            }
-            arr.iter().collect()
-        } else {
-            vec![&v]
+        // without a list of histograms, the root is the only one
+        let items = match v.first_of(&["histograms", "series"]) {
+            Some(Value::Array(items)) => items.as_slice(),
+            _ => std::slice::from_ref(&v),
         };
+        if items.is_empty() {
+            return Err("\"histograms\" cannot be empty".into());
+        }
+        let mut sample_range = meta.x_range;
+        if sample_range.is_none() && items.len() > 1 && v.get("edges").is_none() {
+            let samples = items
+                .iter()
+                .filter_map(|item| item.first_of(&["samples", "data"])?.as_array())
+                .flatten()
+                .filter_map(Value::as_f64);
+            sample_range = extent(samples, meta.log_x).filter(|(lo, hi)| hi > lo);
+        }
+        let reader = Reader {
+            root: &v,
+            meta: &meta,
+            single: items.len() == 1,
+            stacked: v.bool_at("stacked").unwrap_or(false),
+            sample_range,
+        };
+        let series = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| reader.series(i, item))
+            .collect::<Result<Vec<_>, _>>()?;
 
-        // If multiple unbinned sample series share no explicit edges, derive common range across all samples
-        let mut shared_sample_range = meta.x_range;
-        if shared_sample_range.is_none() && items.len() > 1 && v.get("edges").is_none() {
-            let mut mn = f64::INFINITY;
-            let mut mx = f64::NEG_INFINITY;
-            let mut any_samples = false;
-            for item in &items {
-                if let Some(arr) = item
-                    .first_of(&["samples", "data"])
-                    .and_then(Value::as_array)
-                {
-                    any_samples = true;
-                    for x in arr.iter().filter_map(Value::as_f64) {
-                        if x.is_finite() && (!meta.log_x || x > 0.0) {
-                            mn = mn.min(x);
-                            mx = mx.max(x);
-                        }
-                    }
-                }
-            }
-            if any_samples && mn.is_finite() && mx.is_finite() && mx > mn {
-                shared_sample_range = Some((mn, mx));
+        let stacked = reader.stacked;
+        let mut groups: HashMap<&str, &[f64]> = HashMap::new();
+        for (i, s) in series.iter().enumerate().filter(|(_, s)| s.stacked) {
+            let edges = groups.entry(s.group()).or_insert(&s.edges);
+            if !same_edges(&s.edges, edges) {
+                return Err(format!(
+                    "stacked histograms must share identical bin edges (mismatch at index {i})"
+                ));
             }
         }
-
-        let mut series = Vec::with_capacity(items.len());
-        for (idx, item) in items.iter().enumerate() {
-            let label = item.string_at("label");
-            let error_mode = ErrorMode::parse(item, &v);
-
-            let (edges, values, mut err_lo, mut err_hi, stats) = if let Some(samples) =
-                json_opt_f64_vec(item, "samples")?.or(json_opt_f64_vec(item, "data")?)
-            {
-                let weights = json_opt_f64_vec(item, "weights")?;
-                if let Some(ref ws) = weights {
-                    if ws.len() != samples.len() {
-                        return Err(format!(
-                            "histogram[{idx}].weights length ({}) != samples length ({})",
-                            ws.len(),
-                            samples.len()
-                        ));
-                    }
-                }
-                let edges =
-                    parse_bins_spec(item, &v, Some(&samples), meta.log_x, shared_sample_range)?
-                        .ok_or_else(|| format!("histogram[{idx}] failed to determine bin edges"))?;
-                let (counts, sumw2_errs, st) =
-                    bin_samples(&samples, weights.as_deref(), &edges, clamp_flow);
-                let (elo, ehi) = match error_mode {
-                    ErrorMode::Garwood => {
-                        let (lo, hi): (Vec<f64>, Vec<f64>) =
-                            counts.iter().map(|&c| crate::shapes::garwood(c)).unzip();
-                        (Some(lo), Some(hi))
-                    }
-                    ErrorMode::Sqrt => (Some(sumw2_errs.clone()), Some(sumw2_errs)),
-                    ErrorMode::Auto | ErrorMode::None => (None, None),
-                };
-                (edges, counts, elo, ehi, st)
-            } else {
-                let values = json_f64_vec(item, "values")?;
-                if values.is_empty() {
-                    return Err(format!("histogram[{idx}].values cannot be empty"));
-                }
-                let edges = match parse_bins_spec(item, &v, None, meta.log_x, meta.x_range)? {
-                    Some(e) => e,
-                    None => {
-                        let (lo, hi) = meta.x_range.unwrap_or((0.0, values.len() as f64));
-                        let use_log = matches!(
-                            item.get("bin_scale")
-                                .or_else(|| v.get("bin_scale"))
-                                .and_then(Value::as_str)
-                                .map(str::to_ascii_lowercase)
-                                .as_deref(),
-                            Some("log" | "logarithmic")
-                        );
-                        make_edges(lo, hi, values.len(), use_log)?
-                    }
-                };
-                if edges.len() != values.len() + 1 {
-                    return Err(format!(
-                        "histogram[{idx}] has {} values but {} edges (expected {} edges)",
-                        values.len(),
-                        edges.len(),
-                        values.len() + 1
-                    ));
-                }
-                let sym = json_opt_f64_vec(item, "errors")?;
-                let elo_raw = json_opt_f64_vec(item, "errors_lo")?;
-                let ehi_raw = json_opt_f64_vec(item, "errors_hi")?;
-                let (elo, ehi) = match (sym, elo_raw, ehi_raw) {
-                    (Some(e), _, _) => {
-                        if e.len() != values.len() {
-                            return Err(format!("histogram[{idx}].errors length mismatch"));
-                        }
-                        (Some(e.clone()), Some(e))
-                    }
-                    (None, Some(lo), Some(hi)) => {
-                        if lo.len() != values.len() || hi.len() != values.len() {
-                            return Err(format!(
-                                "histogram[{idx}] errors_lo/errors_hi length mismatch"
-                            ));
-                        }
-                        (Some(lo), Some(hi))
-                    }
-                    (None, None, None) if error_mode == ErrorMode::Garwood => {
-                        let (lo, hi): (Vec<f64>, Vec<f64>) =
-                            values.iter().map(|&y| crate::shapes::garwood(y)).unzip();
-                        (Some(lo), Some(hi))
-                    }
-                    (None, None, None) if error_mode == ErrorMode::Sqrt => {
-                        let e: Vec<f64> = values.iter().map(|&y| y.max(0.0).sqrt()).collect();
-                        (Some(e.clone()), Some(e))
-                    }
-                    _ => (None, None),
-                };
-                let st = stats_from_binned(&edges, &values);
-                (edges, values, elo, ehi, st)
-            };
-
-            let item_stacked = if items.len() > 1 {
-                item.bool_at("stacked")
-            } else {
-                None
-            };
-            let raw_stack_group = item
-                .str_at("stack_group")
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let wants_stack = match (item_stacked, &raw_stack_group) {
-                (Some(b), _) => b,
-                (None, Some(_)) => true,
-                (None, None) => stacked,
-            };
-
-            let raw_fill_alpha = item
-                .first_of(&["fill_alpha", "alpha"])
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.first_of(&["fill_alpha", "alpha"])
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_f64)
-                .map(|a| a.clamp(0.0, 1.0));
-            let default_draw = if wants_stack || raw_fill_alpha.is_some_and(|a| a > 0.0) {
-                DrawMode::StepFilled
-            } else {
-                DrawMode::Step
-            };
-            let draw = DrawMode::parse(
-                item.get("draw")
-                    .or_else(|| {
-                        if items.len() == 1 {
-                            v.get("draw")
-                        } else {
-                            None
-                        }
-                    })
-                    .and_then(Value::as_str),
-                default_draw,
-            );
-            // `draw: "points"` NEVER stacks on top of histograms; `draw: "none"` only stacks if explicitly asked.
-            let series_stacked = match draw {
-                DrawMode::Points => false,
-                DrawMode::None => item_stacked.unwrap_or(false),
-                _ => wants_stack,
-            };
-            let stack_group = if series_stacked {
-                raw_stack_group
-            } else {
-                None
-            };
-
-            let color = theme.parse_color(
-                item.get("color")
-                    .or_else(|| {
-                        if items.len() == 1 {
-                            v.get("color")
-                        } else {
-                            None
-                        }
-                    })
-                    .and_then(Value::as_str),
-                idx,
-            );
-            let fill_color = item
-                .get("fill_color")
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.get("fill_color")
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)))
-                .unwrap_or(color);
-            let fill_alpha = match draw {
-                DrawMode::StepFilled | DrawMode::Bar => {
-                    Some(raw_fill_alpha.unwrap_or(if series_stacked { 0.80 } else { 0.28 }))
-                }
-                _ => raw_fill_alpha,
-            };
-            let hatch = HatchStyle::parse(
-                item.get("hatch")
-                    .or_else(|| {
-                        if items.len() == 1 {
-                            v.get("hatch")
-                        } else {
-                            None
-                        }
-                    })
-                    .and_then(Value::as_str),
-            );
-            let default_style = match draw {
-                DrawMode::Points | DrawMode::None => LineStyle::None,
-                _ => LineStyle::Solid,
-            };
-            let style = LineStyle::parse(
-                item.first_of(&["style", "line_style"])
-                    .or_else(|| {
-                        if items.len() == 1 {
-                            v.first_of(&["style", "line_style"])
-                        } else {
-                            None
-                        }
-                    })
-                    .and_then(Value::as_str),
-                default_style,
-            );
-            let line_width = item
-                .get("line_width")
-                .or_else(|| item.get("width").filter(|_| items.len() > 1))
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.get("line_width")
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_f64)
-                .unwrap_or(if series_stacked { 1.6 } else { 2.2 })
-                .clamp(0.4, 10.0);
-            let default_marker = match draw {
-                DrawMode::Points => Some(20 + (idx as i32 % 4)),
-                _ => None,
-            };
-            let marker = parse_marker(
-                item.get("marker").or_else(|| {
-                    if items.len() == 1 {
-                        v.get("marker")
-                    } else {
-                        None
-                    }
-                }),
-                default_marker,
-            );
-            let marker_size = item
-                .get("marker_size")
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.get("marker_size")
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_f64)
-                .unwrap_or(1.05)
-                .clamp(0.2, 4.0);
-            let marker_edge_color = item
-                .get("marker_edge_color")
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.get("marker_edge_color")
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)));
-            let clip_markers = item.bool_at("clip_markers");
-            let bar_width = item
-                .get("bar_width")
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.get("bar_width")
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_f64)
-                .unwrap_or(0.82)
-                .clamp(0.1, 1.0);
-            let raw_error_style = item
-                .get("error_style")
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.get("error_style")
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_str);
-            let raw_error_hatch = item
-                .get("error_hatch")
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.get("error_hatch")
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_str);
-            let parsed_error_hatch = HatchStyle::parse(raw_error_hatch);
-            let error_style = if raw_error_style.is_some() {
-                ErrorStyle::parse(raw_error_style, draw)
-            } else if !parsed_error_hatch.is_none() {
-                ErrorStyle::Hatch
-            } else {
-                ErrorStyle::parse(None, draw)
-            };
-            let error_hatch = if !parsed_error_hatch.is_none() {
-                parsed_error_hatch
-            } else {
-                HatchStyle::Slash
-            };
-            let explicit_error_style = raw_error_style.is_some() || !parsed_error_hatch.is_none();
-            let error_color = item
-                .get("error_color")
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.get("error_color")
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)));
-            let x_err = item
-                .get("x_err")
-                .or_else(|| {
-                    if items.len() == 1 {
-                        v.get("x_err")
-                    } else {
-                        None
-                    }
-                })
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-
-            // Auto-attach sqrt(N) errors for `draw: "points"` when no explicit errors given and values >= 0
-            if draw == DrawMode::Points
-                && err_lo.is_none()
-                && err_hi.is_none()
-                && error_style != ErrorStyle::None
-                && error_mode != ErrorMode::None
-            {
-                let e: Vec<f64> = values.iter().map(|&y| y.max(0.0).sqrt()).collect();
-                err_lo = Some(e.clone());
-                err_hi = Some(e);
-            }
-
-            series.push(HistSeries {
-                label,
-                edges,
-                values,
-                err_lo,
-                err_hi,
-                draw,
-                stacked: series_stacked,
-                stack_group,
-                color,
-                fill_color,
-                fill_alpha,
-                hatch,
-                style,
-                line_width,
-                marker,
-                marker_size,
-                marker_edge_color,
-                clip_markers,
-                bar_width,
-                error_style,
-                error_hatch,
-                error_color,
-                explicit_error_style,
-                x_err,
-                stats,
-            });
-        }
-
-        // Validate identical bin edges within each stack group
-        let mut group_edges: HashMap<String, (&[f64], usize)> = HashMap::new();
-        for (i, s) in series.iter().enumerate() {
-            if !s.stacked {
-                continue;
-            }
-            let key = s.stack_group.clone().unwrap_or_default();
-            if let Some(&(e0, _)) = group_edges.get(&key) {
-                if s.edges.len() != e0.len()
-                    || s.edges
-                        .iter()
-                        .zip(e0)
-                        .any(|(a, b)| (a - b).abs() > 1e-9 * (1.0 + b.abs()))
-                {
-                    return Err(format!(
-                        "stacked histograms must share identical bin edges (mismatch at index {i})"
-                    ));
-                }
-            } else {
-                group_edges.insert(key, (&s.edges, i));
-            }
-        }
-
-        let stats_box = v.bool_at("stats_box").unwrap_or(false);
-        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
-        let vlines = RefLine::parse_list(&v, "vlines", "x", theme)?;
-        let hlines = RefLine::parse_list(&v, "hlines", "y", theme)?;
 
         Ok(HistSpec {
-            meta,
             series,
             stacked,
             normalize,
-            cumulative,
-            stats_box,
-            legend_pos,
-            vlines,
-            hlines,
+            cumulative: CumulativeMode::parse(&v),
+            stats_box: v.bool_at("stats_box").unwrap_or(false),
+            legend_pos: LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight),
+            vlines: RefLine::parse_list(&v, "vlines", "x", theme)?,
+            hlines: RefLine::parse_list(&v, "hlines", "y", theme)?,
+            meta,
         })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+        load_spec(path, Self::from_json)
+    }
+
+    /// The bins of every series as they are drawn: accumulated, normalized and stacked.
+    fn bins(&self) -> Vec<Vec<Bin>> {
+        let mut stacks: HashMap<&str, Vec<f64>> = HashMap::new();
+        self.series
+            .iter()
+            .map(|s| {
+                let mut bins = s.bins();
+                s.accumulate(&mut bins, self.cumulative);
+                s.normalize(&mut bins, self.normalize);
+                if s.stacked {
+                    let stack = stacks
+                        .entry(s.group())
+                        .or_insert_with(|| vec![0.0; bins.len()]);
+                    for (bin, height) in bins.iter_mut().zip(stack) {
+                        bin.base = *height;
+                        *height += bin.value.max(0.0);
+                        bin.top = *height;
+                    }
+                } else {
+                    for bin in &mut bins {
+                        bin.top = bin.value;
+                    }
+                }
+                bins
+            })
+            .collect()
+    }
+
+    fn x_range(&self) -> Result<(f64, f64), String> {
+        if let Some(range) = given_range("x", self.meta.x_range, self.meta.log_x)? {
+            return Ok(range);
+        }
+        let edges = self.series.iter().flat_map(|s| s.edges.iter().copied());
+        extent(edges, self.meta.log_x)
+            .filter(|(lo, hi)| hi > lo)
+            .ok_or("cannot determine valid x range (check positive edges for log_x)".into())
+    }
+
+    /// The y range with all bins and their errors in it, and room above for the labels and the legend.
+    fn y_range(&self, bins: &[Vec<Bin>]) -> Result<(f64, f64), String> {
+        if let Some(range) = given_range("y", self.meta.y_range, self.meta.log_y)? {
+            return Ok(range);
+        }
+        let mut highest = f64::NEG_INFINITY;
+        let (mut lowest, mut lowest_positive) = (f64::INFINITY, f64::INFINITY);
+        for bin in bins.iter().flatten().filter(|bin| bin.top.is_finite()) {
+            let below = bin.top - bin.err_lo.unwrap_or(0.0);
+            highest = highest.max(bin.top + bin.err_hi.unwrap_or(0.0));
+            lowest = lowest.min(below);
+            if bin.top > 0.0 {
+                lowest_positive = lowest_positive.min(below.max(bin.top * 0.5));
+            }
+            if bin.value > 0.0 {
+                lowest_positive = lowest_positive.min(bin.value);
+            }
+        }
+        if !highest.is_finite() || highest <= 0.0 {
+            highest = 1.0;
+        }
+        // (on a linear axis, on a log axis)
+        let room = if self.meta.theme.label_loc.is_inside() {
+            (1.46, 40.0)
+        } else if self.stats_box || self.series.iter().any(|s| !s.label.is_empty()) {
+            (1.32, 18.0)
+        } else {
+            (1.18, 8.0)
+        };
+        Ok(if self.meta.log_y {
+            let low = log_axis_start(lowest_positive, highest);
+            (low, (highest * room.1).max(low * 10.0))
+        } else {
+            let low = if lowest < 0.0 { lowest * 1.12 } else { 0.0 };
+            (low, highest * room.0)
+        })
     }
 }
 
-type TransformedSeries = (Vec<f64>, Option<Vec<f64>>, Option<Vec<f64>>);
-
-fn transform_series(s: &HistSeries, norm: NormMode, cum: CumulativeMode) -> TransformedSeries {
-    let mut vals = s.values.clone();
-    let mut elo = s.err_lo.clone();
-    let mut ehi = s.err_hi.clone();
-
-    // Optional cumulative sum before normalization
-    match cum {
-        CumulativeMode::None => {}
-        CumulativeMode::Forward => {
-            let mut acc = 0.0;
-            let mut v2 = 0.0;
-            let mut v2h = 0.0;
-            for i in 0..vals.len() {
-                acc += vals[i];
-                vals[i] = acc;
-                if let Some(ref mut el) = elo {
-                    v2 += el[i] * el[i];
-                    el[i] = v2.sqrt();
-                }
-                if let Some(ref mut eh) = ehi {
-                    v2h += eh[i] * eh[i];
-                    eh[i] = v2h.sqrt();
-                }
-            }
-        }
-        CumulativeMode::Reverse => {
-            let mut acc = 0.0;
-            let mut v2 = 0.0;
-            let mut v2h = 0.0;
-            for i in (0..vals.len()).rev() {
-                acc += vals[i];
-                vals[i] = acc;
-                if let Some(ref mut el) = elo {
-                    v2 += el[i] * el[i];
-                    el[i] = v2.sqrt();
-                }
-                if let Some(ref mut eh) = ehi {
-                    v2h += eh[i] * eh[i];
-                    eh[i] = v2h.sqrt();
-                }
-            }
-        }
-    }
-
-    match norm {
-        NormMode::None => {}
-        NormMode::Unit => {
-            let sum: f64 = vals.iter().copied().filter(|x| x.is_finite()).sum();
-            if sum > 0.0 {
-                let k = 1.0 / sum;
-                vals.iter_mut().for_each(|x| *x *= k);
-                if let Some(ref mut el) = elo {
-                    el.iter_mut().for_each(|x| *x *= k);
-                }
-                if let Some(ref mut eh) = ehi {
-                    eh.iter_mut().for_each(|x| *x *= k);
-                }
-            }
-        }
-        NormMode::Density => {
-            // Matches `numpy.histogram(..., density=True)`: p_i = count_i / (total * dx_i),
-            // so that sum_i p_i * dx_i == 1 for both uniform and variable/log-spaced bins.
-            let total: f64 = vals.iter().copied().filter(|x| x.is_finite()).sum();
-            if total > 0.0 {
-                for i in 0..vals.len() {
-                    let denom = total * (s.edges[i + 1] - s.edges[i]).max(1e-300);
-                    vals[i] /= denom;
-                    if let Some(ref mut el) = elo {
-                        el[i] /= denom;
-                    }
-                    if let Some(ref mut eh) = ehi {
-                        eh[i] /= denom;
-                    }
-                }
-            }
-        }
-        NormMode::Width => {
-            for i in 0..vals.len() {
-                let dx = (s.edges[i + 1] - s.edges[i]).max(1e-300);
-                vals[i] /= dx;
-                if let Some(ref mut el) = elo {
-                    el[i] /= dx;
-                }
-                if let Some(ref mut eh) = ehi {
-                    eh[i] /= dx;
-                }
-            }
-        }
-        NormMode::Peak => {
-            let peak = vals
-                .iter()
-                .copied()
-                .filter(|x| x.is_finite())
-                .fold(0.0f64, f64::max);
-            if peak > 0.0 {
-                let k = 1.0 / peak;
-                vals.iter_mut().for_each(|x| *x *= k);
-                if let Some(ref mut el) = elo {
-                    el.iter_mut().for_each(|x| *x *= k);
-                }
-                if let Some(ref mut eh) = ehi {
-                    eh.iter_mut().for_each(|x| *x *= k);
-                }
-            }
-        }
-    }
-
-    (vals, elo, ehi)
+/// A bin as it is drawn, in the units of the axes.
+struct Bin {
+    left: f64,
+    right: f64,
+    /// The content of this histogram alone, without those it is stacked on.
+    value: f64,
+    base: f64,
+    top: f64,
+    err_lo: Option<f64>,
+    err_hi: Option<f64>,
 }
 
-fn draw_stats_box(
-    c: &mut Canvas,
-    pad: &Pad,
-    stats: HistStats,
-    x_right: f64,
-    y_top: f64,
-    font: u16,
-) {
+impl Bin {
+    /// Pixel x of the left and right edge.
+    fn sides(&self, s: &Sheet) -> (f64, f64) {
+        (s.x(self.left), s.x(self.right))
+    }
+
+    fn middle(&self, s: &Sheet) -> f64 {
+        0.5 * (s.x(self.left) + s.x(self.right))
+    }
+
+    /// The numbers that scale together.
+    fn heights(&mut self) -> impl Iterator<Item = &mut f64> {
+        let errors = self.err_lo.iter_mut().chain(&mut self.err_hi);
+        std::iter::once(&mut self.value).chain(errors)
+    }
+}
+
+impl HistSeries {
+    /// The name of the stack this belongs to, which is empty for the usual one.
+    fn group(&self) -> &str {
+        self.stack_group.as_deref().unwrap_or_default()
+    }
+
+    fn bins(&self) -> Vec<Bin> {
+        let error = |errors: &Option<Vec<f64>>, i: usize| errors.as_ref()?.get(i).copied();
+        self.edges
+            .windows(2)
+            .zip(&self.values)
+            .enumerate()
+            .map(|(i, (edges, &value))| Bin {
+                left: edges[0],
+                right: edges[1],
+                value,
+                base: 0.0,
+                top: 0.0,
+                err_lo: error(&self.err_lo, i),
+                err_hi: error(&self.err_hi, i),
+            })
+            .collect()
+    }
+
+    /// Replace every bin by the sum of all bins up to it.
+    fn accumulate(&self, bins: &mut [Bin], mode: CumulativeMode) {
+        if mode == CumulativeMode::None {
+            return;
+        }
+        if mode == CumulativeMode::Reverse {
+            bins.reverse();
+        }
+        let (mut sum, mut squares_lo, mut squares_hi) = (0.0, 0.0, 0.0);
+        for bin in &mut *bins {
+            sum += bin.value;
+            bin.value = sum;
+            for (error, squares) in [
+                (&mut bin.err_lo, &mut squares_lo),
+                (&mut bin.err_hi, &mut squares_hi),
+            ] {
+                if let Some(error) = error {
+                    *squares += *error * *error;
+                    *error = f64::sqrt(*squares);
+                }
+            }
+        }
+        if mode == CumulativeMode::Reverse {
+            bins.reverse();
+        }
+    }
+
+    fn normalize(&self, bins: &mut [Bin], mode: NormMode) {
+        let finite = bins.iter().map(|bin| bin.value).filter(|v| v.is_finite());
+        let total = match mode {
+            NormMode::None => return,
+            NormMode::Width => 1.0,
+            NormMode::Peak => finite.fold(0.0, f64::max),
+            NormMode::Unit | NormMode::Density => finite.sum(),
+        };
+        if total <= 0.0 {
+            return;
+        }
+        for bin in bins {
+            let width = (bin.right - bin.left).max(1e-300);
+            for height in bin.heights() {
+                match mode {
+                    // as in numpy.histogram(..., density=True), the area becomes one
+                    NormMode::Density => *height /= total * width,
+                    NormMode::Width => *height /= width,
+                    _ => *height *= 1.0 / total,
+                }
+            }
+        }
+    }
+
+    fn filled(&self) -> bool {
+        self.fill_alpha.is_some_and(|alpha| alpha > 0.0)
+    }
+
+    /// Whether the errors are drawn as an area.
+    fn has_error_band(&self) -> bool {
+        self.err_lo.is_some() && matches!(self.error_style, ErrorStyle::Band | ErrorStyle::Hatch)
+    }
+
+    fn marker_look(&self, style: i32, meta: &Meta) -> MarkerLook {
+        MarkerLook {
+            style,
+            size: self.marker_size,
+            color: self.color,
+            edge: self.marker_edge_color,
+            clip: self.clip_markers.unwrap_or(meta.clip_markers),
+        }
+    }
+
+    fn draw(&self, s: &mut Sheet, bins: &[Bin]) {
+        match self.draw {
+            DrawMode::Step | DrawMode::StepFilled | DrawMode::Bar => self.draw_bodies(s, bins),
+            DrawMode::Line => self.draw_area(s, bins),
+            DrawMode::Points | DrawMode::None => {}
+        }
+        // a hatched band has to stand out from the filled bins behind it
+        let hatch_on_fill = self.error_style == ErrorStyle::Hatch
+            && matches!(self.draw, DrawMode::StepFilled | DrawMode::Bar)
+            && self.filled();
+        let error_color = self.error_color.unwrap_or(if hatch_on_fill {
+            Color(0.2, 0.2, 0.2)
+        } else {
+            self.color
+        });
+        let shows_errors = !self.stacked || self.explicit_error_style;
+        if shows_errors && self.has_error_band() {
+            self.draw_error_band(s, bins, error_color);
+        }
+        match self.draw {
+            DrawMode::Step | DrawMode::StepFilled => {
+                self.draw_steps(s, bins);
+                self.draw_markers(s, bins);
+            }
+            DrawMode::Line => {
+                self.draw_line(s, bins);
+                self.draw_markers(s, bins);
+            }
+            DrawMode::Points => return self.draw_points(s, bins, error_color),
+            DrawMode::Bar | DrawMode::None => {}
+        }
+        if shows_errors && self.error_style == ErrorStyle::Bars {
+            let pen = Stroke::solid(error_color, 1.5 * s.c.line_unit());
+            for bin in bins {
+                draw_error_bar(s, bin, &pen, 0.6);
+            }
+        }
+    }
+
+    /// The area of every bin: filled, hatched, and for bars with an outline.
+    fn draw_bodies(&self, s: &mut Sheet, bins: &[Bin]) {
+        let bar = self.draw == DrawMode::Bar;
+        let alpha = self.fill_alpha.unwrap_or(if bar { 0.75 } else { 0.0 });
+        let outline = (bar && !self.style.is_none())
+            .then(|| self.style.stroke(&s.c, self.color, self.line_width));
+        let weight = if bar {
+            0.85
+        } else if alpha > 0.0 || !self.hatch.is_none() {
+            0.65
+        } else {
+            // for a legend, empty sky is still better than the inside of a hollow peak
+            0.18
+        };
+        let floor = s.floor();
+        for bin in bins {
+            let (low, high) = (bin.base.max(floor), bin.top.max(floor));
+            if high <= low {
+                continue;
+            }
+            let (mut x0, mut x1) = bin.sides(s);
+            if bar {
+                let width = x1 - x0;
+                let gap = 0.5 * (width - width * self.bar_width);
+                (x0, x1) = (x0 + gap, x1 - gap);
+            }
+            let (y0, y1) = (s.y(high), s.y(low));
+            if alpha > 0.0 {
+                s.c.root_box(x0, y0, x1, y1, self.fill_color, alpha);
+            }
+            if !self.hatch.is_none() {
+                draw_hatch_rect(&mut s.c, x0, y0, x1, y1, self.color, self.hatch, 9.0, 0.75);
+            }
+            if let Some(pen) = &outline {
+                s.c.rect(x0, y0, x1 - x0, y1 - y0, None, Some(pen));
+            }
+            s.obstacles.push_rect(x0, y0, x1, y1, weight);
+        }
+    }
+
+    /// The area under a line.
+    fn draw_area(&self, s: &mut Sheet, bins: &[Bin]) {
+        let (Some(first), Some(last), true) = (bins.first(), bins.last(), self.filled()) else {
+            return;
+        };
+        let bottom = s.y(s.floor());
+        let mut area: Vec<_> = bins.iter().map(|b| (b.middle(s), s.y(b.top))).collect();
+        area.extend([(last.middle(s), bottom), (first.middle(s), bottom)]);
+        let alpha = self.fill_alpha.unwrap_or(0.0);
+        s.c.fill_alpha(&area, self.fill_color, alpha);
+    }
+
+    fn draw_error_band(&self, s: &mut Sheet, bins: &[Bin], color: Color) {
+        let floor = s.floor();
+        for bin in bins {
+            let (Some(err_lo), Some(err_hi)) = (bin.err_lo, bin.err_hi) else {
+                continue;
+            };
+            let low = (bin.top - err_lo).max(floor);
+            let high = (bin.top + err_hi).max(floor);
+            if high > low {
+                let (x0, x1) = bin.sides(s);
+                let (y0, y1) = (s.y(high), s.y(low));
+                if self.error_style == ErrorStyle::Band {
+                    s.c.root_box(x0, y0, x1, y1, color, 0.22);
+                } else {
+                    let hatch = self.error_hatch;
+                    draw_hatch_rect(&mut s.c, x0, y0, x1, y1, color, hatch, 8.0, 0.78);
+                }
+                s.obstacles.push_rect(x0, y0, x1, y1, 0.7);
+            }
+        }
+    }
+
+    fn draw_steps(&self, s: &mut Sheet, bins: &[Bin]) {
+        if self.style.is_none() {
+            return;
+        }
+        let mut outline = Vec::with_capacity(2 * bins.len() + 2);
+        for bin in bins {
+            let ((x0, x1), y) = (bin.sides(s), s.y(bin.top));
+            outline.extend([(x0, y), (x1, y)]);
+        }
+        if self.draw == DrawMode::StepFilled && !self.stacked {
+            // the outline goes down to the axis at both ends
+            if let (Some(&(left, _)), Some(&(right, _))) = (outline.first(), outline.last()) {
+                let bottom = s.y(s.floor());
+                outline.insert(0, (left, bottom));
+                outline.push((right, bottom));
+            }
+        }
+        let pen = self.style.stroke(&s.c, self.color, self.line_width);
+        s.c.polyline(&outline, &pen);
+        s.obstacles.push_polyline(outline, 1.0);
+    }
+
+    /// The line through the tops of the bins.
+    fn draw_line(&self, s: &mut Sheet, bins: &[Bin]) {
+        let shown = bins.iter().filter(|bin| s.shows(bin.top));
+        let points: Vec<_> = shown.map(|bin| (bin.middle(s), s.y(bin.top))).collect();
+        if !self.style.is_none() {
+            let pen = self.style.stroke(&s.c, self.color, self.line_width);
+            s.c.polyline(&points, &pen);
+        }
+        s.obstacles.push_polyline(points, 1.0);
+    }
+
+    fn draw_markers(&self, s: &mut Sheet, bins: &[Bin]) {
+        if let Some(marker) = self.marker {
+            let look = self.marker_look(marker, s.meta);
+            for bin in bins {
+                if s.shows(bin.top) {
+                    draw_marker(s, bin, look);
+                }
+            }
+        }
+    }
+
+    fn draw_points(&self, s: &mut Sheet, bins: &[Bin], error_color: Color) {
+        let look = self.marker_look(self.marker.unwrap_or(20), s.meta);
+        let width = (self.line_width * 0.78).max(1.2);
+        let pen = Stroke::solid(error_color, width * s.c.line_unit());
+        for bin in bins {
+            let shown = s.shows(bin.top);
+            if shown && self.x_err {
+                let ((x0, x1), y) = (bin.sides(s), s.y(bin.top));
+                s.c.line(x0, y, x1, y, &pen);
+            }
+            if self.error_style == ErrorStyle::Bars {
+                draw_error_bar(s, bin, &pen, 0.7);
+            }
+            if shown {
+                draw_marker(s, bin, look);
+            }
+        }
+        if !self.style.is_none() {
+            self.draw_line(s, bins);
+        }
+    }
+
+    fn legend_item(&self) -> RichLegendItem {
+        let fill = Some(self.fill_color).zip(self.fill_alpha.filter(|_| self.filled()));
+        let body = matches!(self.draw, DrawMode::StepFilled | DrawMode::Bar);
+        let only_band = match self.draw {
+            DrawMode::None => true,
+            DrawMode::StepFilled | DrawMode::Bar => fill.is_none() && self.hatch.is_none(),
+            DrawMode::Step | DrawMode::Line => fill.is_none() && self.style.is_none(),
+            DrawMode::Points => false,
+        };
+        let error_color = self.error_color.unwrap_or(self.color);
+        let mut item = RichLegendItem {
+            marker: self
+                .marker
+                .map(|marker| (marker, self.marker_size.min(1.1), self.color)),
+            marker_edge: self.marker_edge_color,
+            ..RichLegendItem::text(&self.label)
+        };
+        if only_band && self.has_error_band() {
+            let (alpha, border) = if self.error_style == ErrorStyle::Hatch {
+                (0.28, LineStyle::Solid)
+            } else {
+                (0.25, LineStyle::Dashed)
+            };
+            item.fill = Some((error_color, alpha));
+            item.band_lines = Some((error_color, 1.2, border));
+        } else if body {
+            item.fill = fill.or((!self.hatch.is_none()).then_some((self.color, 0.25)));
+        } else {
+            item.fill = fill.or(self.has_error_band().then_some((error_color, 0.22)));
+            item.line =
+                (!self.style.is_none()).then_some((self.color, self.line_width, self.style));
+        }
+        item
+    }
+}
+
+fn draw_marker(s: &mut Sheet, bin: &Bin, look: MarkerLook) {
+    let (x, y) = (bin.middle(s), s.y(bin.top));
+    s.obstacles.push_point(x, y, 1.0);
+    let at = (0.5 * (bin.left + bin.right), bin.top);
+    s.marker(s.f, (x, y), at, look);
+}
+
+/// The vertical error bar of a bin. An empty bin has no place on a log axis, but its upper error still shows, from
+/// the bottom of the frame up.
+fn draw_error_bar(s: &mut Sheet, bin: &Bin, pen: &Stroke, weight: f64) {
+    let (y0, y1) = match (bin.err_lo, bin.err_hi) {
+        (_, Some(err_hi)) if !s.shows(bin.top) => {
+            let high = bin.top + err_hi.max(0.0);
+            if !high.is_finite() || high <= s.f.ymin {
+                return;
+            }
+            (s.f.bottom, s.y(high))
+        }
+        (Some(err_lo), Some(err_hi)) => (
+            s.y_above_floor(bin.top - err_lo),
+            s.y_above_floor(bin.top + err_hi),
+        ),
+        _ => return,
+    };
+    let x = bin.middle(s);
+    s.c.line(x, y0, x, y1, pen);
+    s.obstacles.push_segment((x, y0), (x, y1), weight);
+}
+
+/// The box with entries, mean and standard deviation in the upper right corner of the frame.
+fn draw_stats_box(s: &mut Sheet, stats: HistStats, top: f64) {
+    const TEXT_SIZE: f64 = 0.028;
     let rows = [
         ("Entries", format_g(stats.entries, 5)),
         ("Mean", format_g(stats.mean, 4)),
         ("Std Dev", format_g(stats.std_dev, 4)),
     ];
-    let text_size = 0.028;
-    let pad_x = 12.0;
-    let pad_y = 8.0;
-    let row_h = (text_size * pad.height * 1.45).max(22.0);
-    let label_w = rows
-        .iter()
-        .map(|(k, _)| Latex::new(k, 0.0, 0.0, text_size, font, 12).size(pad).width)
-        .fold(0.0f64, f64::max);
-    let val_w = rows
-        .iter()
-        .map(|(_, v)| Latex::new(v, 0.0, 0.0, text_size, font, 32).size(pad).width)
-        .fold(0.0f64, f64::max);
-    let box_w = pad_x + label_w + 22.0 + val_w + pad_x;
-    let box_h = 2.0 * pad_y + rows.len() as f64 * row_h;
-    let bx = x_right - box_w;
-    let border = Stroke::solid(Color(0.55, 0.55, 0.55), c.line_unit());
-    c.rect(bx, y_top, box_w, box_h, Some(Color::WHITE), Some(&border));
-    for (i, (k, v)) in rows.iter().enumerate() {
-        let cy = y_top + pad_y + (i as f64 + 0.5) * row_h;
-        Latex::new(k, pix(bx + pad_x), pix(cy), text_size, font, 12).draw(c, pad);
-        Latex::new(v, pix(x_right - pad_x), pix(cy), text_size, font, 32).draw(c, pad);
+    let (pad, font) = (s.pad, s.meta.theme.font);
+    let widest = |texts: [&str; 3]| {
+        texts
+            .iter()
+            .map(|text| {
+                Latex::new(text, 0.0, 0.0, TEXT_SIZE, font, 12)
+                    .size(&pad)
+                    .width
+            })
+            .fold(0.0, f64::max)
+    };
+    let names = widest([rows[0].0, rows[1].0, rows[2].0]);
+    let values = widest([&rows[0].1, &rows[1].1, &rows[2].1]);
+    let (pad_x, pad_y) = (12.0, 8.0);
+    let row_height = (TEXT_SIZE * pad.height * 1.45).max(22.0);
+    let width = pad_x + names + 22.0 + values + pad_x;
+    let height = 2.0 * pad_y + rows.len() as f64 * row_height;
+    let right = s.f.x1 - 18.0;
+    let left = right - width;
+    let border = Stroke::solid(Color(0.55, 0.55, 0.55), s.c.line_unit());
+    s.c.rect(left, top, width, height, Some(Color::WHITE), Some(&border));
+    for (i, (name, value)) in rows.iter().enumerate() {
+        let y = pix(top + pad_y + (i as f64 + 0.5) * row_height);
+        Latex::new(name, pix(left + pad_x), y, TEXT_SIZE, font, 12).draw(&mut s.c, &pad);
+        Latex::new(value, pix(right - pad_x), y, TEXT_SIZE, font, 32).draw(&mut s.c, &pad);
     }
 }
 
 /// Render a generic 1D histogram figure (single, overlaid, or stacked).
 pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
-    let w = spec.meta.width.unwrap_or(W);
-    let h = spec.meta.height.unwrap_or(H);
-    let pt = 566.929_133_858_267_7 / w;
-    let mut c = Canvas::new(w, h, pt);
-    c.set_page((w * pt).ceil(), (h * pt).ceil());
-    let pad_rect = PadRect::canvas(w, h);
-    let pad = pad_rect.text();
-    let theme = spec.meta.theme;
-
-    // Transform each series (cumulative + normalization)
-    let transformed: Vec<TransformedSeries> = spec
-        .series
-        .iter()
-        .map(|s| transform_series(s, spec.normalize, spec.cumulative))
-        .collect();
-
-    // Compute stacked baselines and top values per stack group (unstacked series & points keep baseline 0)
-    let mut group_running: HashMap<String, Vec<f64>> = HashMap::new();
-    let mut bases: Vec<Vec<f64>> = Vec::with_capacity(spec.series.len());
-    let mut tops: Vec<Vec<f64>> = Vec::with_capacity(spec.series.len());
-    for (s, (vals, _, _)) in spec.series.iter().zip(&transformed) {
-        if s.stacked {
-            let key = s.stack_group.clone().unwrap_or_default();
-            let running = group_running
-                .entry(key)
-                .or_insert_with(|| vec![0.0; vals.len()]);
-            bases.push(running.clone());
-            for (r, &v) in running.iter_mut().zip(vals) {
-                *r += v.max(0.0);
-            }
-            tops.push(running.clone());
-        } else {
-            bases.push(vec![0.0; vals.len()]);
-            tops.push(vals.clone());
-        }
-    }
-
-    // Determine x range
-    let (xmin, xmax) = match spec.meta.x_range {
-        Some((lo, hi)) => {
-            if spec.meta.log_x && lo <= 0.0 {
-                return Err(format!(
-                    "log_x requires positive x_range lower bound (got {lo})"
-                ));
-            }
-            (lo, hi)
-        }
-        None => {
-            let mut lo = f64::INFINITY;
-            let mut hi = f64::NEG_INFINITY;
-            for s in &spec.series {
-                for &e in &s.edges {
-                    if e.is_finite() && (!spec.meta.log_x || e > 0.0) {
-                        lo = lo.min(e);
-                        hi = hi.max(e);
-                    }
-                }
-            }
-            if !lo.is_finite() || !hi.is_finite() || hi <= lo {
-                return Err(
-                    "cannot determine valid x range (check positive edges for log_x)".into(),
-                );
-            }
-            (lo, hi)
-        }
+    let meta = &spec.meta;
+    let bins = spec.bins();
+    let x_range = spec.x_range()?;
+    let y_range = spec.y_range(&bins)?;
+    let margins = Margins {
+        left: 0.14,
+        right: 0.045,
+        bottom: 0.135,
+        top: if title_tops_header(meta) { 0.14 } else { 0.085 },
     };
-
-    // Determine y range
-    let mut yhi = f64::NEG_INFINITY;
-    let mut ylo_all = f64::INFINITY;
-    let mut ylo_pos = f64::INFINITY;
-    for (idx, ((vals, elo, ehi), top)) in transformed.iter().zip(&tops).enumerate() {
-        let _ = idx;
-        for (i, &t) in top.iter().enumerate() {
-            let up = ehi.as_ref().map(|e| e[i]).unwrap_or(0.0);
-            let dn = elo.as_ref().map(|e| e[i]).unwrap_or(0.0);
-            if t.is_finite() {
-                yhi = yhi.max(t + up);
-                ylo_all = ylo_all.min(t - dn);
-                if t > 0.0 {
-                    ylo_pos = ylo_pos.min((t - dn).max(t * 0.5));
-                }
-                if vals[i] > 0.0 {
-                    ylo_pos = ylo_pos.min(vals[i]);
-                }
-            }
-        }
+    let mut s = Sheet::new(meta, (W, H), margins, x_range, y_range);
+    s.axes(true, meta.grid);
+    s.begin_clip();
+    s.ref_lines(&spec.vlines, &spec.hlines);
+    for (series, mut bins) in spec.series.iter().zip(bins) {
+        bins.retain(|bin| !meta.log_x || bin.right > 0.0);
+        series.draw(&mut s, &bins);
     }
-    if !yhi.is_finite() || yhi <= 0.0 {
-        yhi = 1.0;
-    }
-    let has_top_box = theme.label_loc.is_inside()
-        || spec.stats_box
-        || spec.series.iter().any(|s| !s.label.is_empty());
-    let (ymin, ymax) = match spec.meta.y_range {
-        Some((lo, hi)) => {
-            if spec.meta.log_y && lo <= 0.0 {
-                return Err(format!(
-                    "log_y requires positive y_range lower bound (got {lo})"
-                ));
-            }
-            (lo, hi)
-        }
-        None => {
-            if spec.meta.log_y {
-                let lo = if ylo_pos.is_finite() && ylo_pos > 0.0 {
-                    10f64.powf((ylo_pos * 0.4).log10().floor())
-                } else {
-                    1e-3 * yhi
-                };
-                let mult = if theme.label_loc.is_inside() {
-                    40.0
-                } else if has_top_box {
-                    18.0
-                } else {
-                    8.0
-                };
-                (lo, (yhi * mult).max(lo * 10.0))
-            } else {
-                let lo = if ylo_all < 0.0 { ylo_all * 1.12 } else { 0.0 };
-                let mult = if theme.label_loc.is_inside() {
-                    1.46
-                } else if has_top_box {
-                    1.32
-                } else {
-                    1.18
-                };
-                (lo, yhi * mult)
-            }
-        }
-    };
+    s.end_clip();
 
-    let has_above_header = match theme.label_loc {
-        LabelLoc::AboveLeft | LabelLoc::Split => {
-            !spec.meta.cms_label.is_empty() || !spec.meta.lumi_label.is_empty()
-        }
-        LabelLoc::InsideTopLeft if theme.experiment == Experiment::Cms => {
-            !spec.meta.lumi_label.is_empty()
-        }
-        _ => false,
-    };
-    let title_above_header = !spec.meta.title.is_empty() && has_above_header;
-    let top_margin = if title_above_header { 0.14 } else { 0.085 };
-    let mut f = pad_rect.frame(0.14, 0.045, 0.135, top_margin, xmin, xmax, ymin, ymax);
-    f.logx = spec.meta.log_x;
-    f.logy = spec.meta.log_y;
-
-    c.rect(
-        f.x0,
-        f.top,
-        f.x1 - f.x0,
-        f.bottom - f.top,
-        Some(Color::WHITE),
-        None,
-    );
-    draw_axes_with_grid(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.x_title,
-        &spec.meta.y_title,
-        true,
-        theme,
-        spec.meta.grid,
-    );
-
-    let clamp_y_lo = if f.logy { f.ymin * 0.5 } else { f.ymin };
-    let clamp_x_lo = if f.logx { f.xmin * 0.5 } else { f.xmin };
-    let map_x =
-        |x: f64, frame: &Frame| frame.px(frame.ux(if frame.logx { x.max(clamp_x_lo) } else { x }));
-    let map_y =
-        |y: f64, frame: &Frame| frame.py(frame.uy(if frame.logy { y.max(clamp_y_lo) } else { y }));
-
-    c.begin_clip(f.x0, f.top, f.x1 - f.x0, f.bottom - f.top);
-
-    // Reference lines behind or alongside data
-    draw_ref_lines(&mut c, &pad, &f, &spec.vlines, &spec.hlines, theme);
-
-    let mut obstacles = LegendObstacles::default();
-    let mut unclipped_markers: Vec<(i32, f64, f64, f64, Color, Option<Color>)> = Vec::new();
-    let eps_x = (xmax - xmin).abs() * 1e-6 + 1e-9;
-    let eps_y = (ymax - ymin).abs() * 1e-6 + 1e-9;
-    let in_frame_data = |x: f64, y: f64| {
-        x >= xmin - eps_x && x <= xmax + eps_x && y >= ymin - eps_y && y <= ymax + eps_y
-    };
-
-    for (idx, s) in spec.series.iter().enumerate() {
-        let base = &bases[idx];
-        let top = &tops[idx];
-        let (_, elo, ehi) = &transformed[idx];
-        let n = top.len();
-        let cm = s.clip_markers.unwrap_or(spec.meta.clip_markers);
-
-        // 1. Filled regions & hatches (Step, StepFilled, Bar)
-        match s.draw {
-            DrawMode::Step | DrawMode::StepFilled => {
-                let alpha = s.fill_alpha.unwrap_or(0.0);
-                let is_filled = alpha > 0.0 || !s.hatch.is_none();
-                for i in 0..n {
-                    if f.logx && s.edges[i + 1] <= 0.0 {
-                        continue;
-                    }
-                    let y_bot = base[i].max(clamp_y_lo);
-                    let y_top = top[i].max(clamp_y_lo);
-                    if y_top <= y_bot {
-                        continue;
-                    }
-                    let x0 = map_x(s.edges[i], &f);
-                    let x1 = map_x(s.edges[i + 1], &f);
-                    let py0 = map_y(y_top, &f);
-                    let py1 = map_y(y_bot, &f);
-                    if is_filled {
-                        if alpha > 0.0 {
-                            c.root_box(x0, py0, x1, py1, s.fill_color, alpha);
-                        }
-                        if !s.hatch.is_none() {
-                            draw_hatch_rect(&mut c, x0, py0, x1, py1, s.color, s.hatch, 9.0, 0.75);
-                        }
-                        obstacles.push_rect(x0, py0, x1, py1, 0.65);
-                    } else {
-                        // Light interior occupancy so empty sky beats sitting inside a tall hollow peak
-                        obstacles.push_rect(x0, py0, x1, py1, 0.18);
-                    }
-                }
-            }
-            DrawMode::Bar => {
-                let alpha = s.fill_alpha.unwrap_or(0.75);
-                let stroke =
-                    (!s.style.is_none()).then(|| s.style.stroke(&c, s.color, s.line_width));
-                for i in 0..n {
-                    if f.logx && s.edges[i + 1] <= 0.0 {
-                        continue;
-                    }
-                    let y_bot = base[i].max(clamp_y_lo);
-                    let y_top = top[i].max(clamp_y_lo);
-                    if y_top <= y_bot {
-                        continue;
-                    }
-                    let bx0 = map_x(s.edges[i], &f);
-                    let bx1 = map_x(s.edges[i + 1], &f);
-                    let bw = (bx1 - bx0) * s.bar_width;
-                    let pad_side = 0.5 * ((bx1 - bx0) - bw);
-                    let x0 = bx0 + pad_side;
-                    let x1 = bx1 - pad_side;
-                    let py0 = map_y(y_top, &f);
-                    let py1 = map_y(y_bot, &f);
-                    if alpha > 0.0 {
-                        c.root_box(x0, py0, x1, py1, s.fill_color, alpha);
-                    }
-                    if !s.hatch.is_none() {
-                        draw_hatch_rect(&mut c, x0, py0, x1, py1, s.color, s.hatch, 9.0, 0.75);
-                    }
-                    if let Some(ref pen) = stroke {
-                        c.rect(x0, py0, x1 - x0, py1 - py0, None, Some(pen));
-                    }
-                    obstacles.push_rect(x0, py0, x1, py1, 0.85);
-                }
-            }
-            DrawMode::Line => {
-                if let Some(alpha) = s.fill_alpha {
-                    if alpha > 0.0 {
-                        let mut poly = Vec::with_capacity(n + 2);
-                        let mut first_x = None;
-                        let mut last_x = None;
-                        for (i, &t) in top.iter().enumerate() {
-                            if f.logx && s.edges[i + 1] <= 0.0 {
-                                continue;
-                            }
-                            let xm = 0.5 * (map_x(s.edges[i], &f) + map_x(s.edges[i + 1], &f));
-                            if first_x.is_none() {
-                                first_x = Some(xm);
-                            }
-                            last_x = Some(xm);
-                            poly.push((xm, map_y(t, &f)));
-                        }
-                        if let (Some(fx), Some(lx)) = (first_x, last_x) {
-                            let y0 = map_y(clamp_y_lo, &f);
-                            poly.push((lx, y0));
-                            poly.push((fx, y0));
-                            c.fill_alpha(&poly, s.fill_color, alpha);
-                        }
-                    }
-                }
-            }
-            DrawMode::Points | DrawMode::None => {}
-        }
-
-        // Resolve contrasting error colour (explicit `error_color`, else dark `#333333` for hatched bands on filled bars)
-        let err_col = s.error_color.unwrap_or_else(|| {
-            if s.error_style == ErrorStyle::Hatch
-                && matches!(s.draw, DrawMode::StepFilled | DrawMode::Bar)
-                && s.fill_alpha.unwrap_or(0.0) > 0.0
-            {
-                Color::hex("#333333").unwrap()
-            } else {
-                s.color
-            }
-        });
-
-        // 2. Error bands / hatched uncertainty bands (never conflate `s.hatch` with `error_style == Hatch`!)
-        if (!s.stacked || s.explicit_error_style) && s.error_style != ErrorStyle::None {
-            if let (Some(el), Some(eh)) = (elo, ehi) {
-                match s.error_style {
-                    ErrorStyle::Band | ErrorStyle::Hatch => {
-                        for i in 0..n {
-                            if f.logx && s.edges[i + 1] <= 0.0 {
-                                continue;
-                            }
-                            let lo = (top[i] - el[i]).max(clamp_y_lo);
-                            let hi = (top[i] + eh[i]).max(clamp_y_lo);
-                            if hi > lo {
-                                let x0 = map_x(s.edges[i], &f);
-                                let x1 = map_x(s.edges[i + 1], &f);
-                                let py0 = map_y(hi, &f);
-                                let py1 = map_y(lo, &f);
-                                if s.error_style == ErrorStyle::Band {
-                                    c.root_box(x0, py0, x1, py1, err_col, 0.22);
-                                } else {
-                                    draw_hatch_rect(
-                                        &mut c,
-                                        x0,
-                                        py0,
-                                        x1,
-                                        py1,
-                                        err_col,
-                                        s.error_hatch,
-                                        8.0,
-                                        0.78,
-                                    );
-                                }
-                                obstacles.push_rect(x0, py0, x1, py1, 0.7);
-                            }
-                        }
-                    }
-                    ErrorStyle::Bars | ErrorStyle::None => {}
-                }
-            }
-        }
-
-        // 3. Outlines / curves / markers / error bars
-        match s.draw {
-            DrawMode::Step | DrawMode::StepFilled => {
-                if !s.style.is_none() {
-                    let mut pts = Vec::with_capacity(2 * n + 2);
-                    let mut started = false;
-                    for (i, &tv) in top.iter().enumerate() {
-                        if f.logx && s.edges[i + 1] <= 0.0 {
-                            continue;
-                        }
-                        let x0 = map_x(s.edges[i], &f);
-                        let x1 = map_x(s.edges[i + 1], &f);
-                        let py = map_y(tv, &f);
-                        if !started {
-                            if !s.stacked && s.draw == DrawMode::StepFilled {
-                                pts.push((x0, map_y(clamp_y_lo, &f)));
-                            }
-                            started = true;
-                        }
-                        pts.push((x0, py));
-                        pts.push((x1, py));
-                    }
-                    if started && !s.stacked && s.draw == DrawMode::StepFilled {
-                        if let Some(&(lx, _)) = pts.last() {
-                            pts.push((lx, map_y(clamp_y_lo, &f)));
-                        }
-                    }
-                    let pen = s.style.stroke(&c, s.color, s.line_width);
-                    c.polyline(&pts, &pen);
-                    obstacles.push_polyline(pts, 1.0);
-                }
-                if let Some(m) = s.marker {
-                    for (i, &t) in top.iter().enumerate() {
-                        if f.logx && s.edges[i + 1] <= 0.0 {
-                            continue;
-                        }
-                        if f.logy && t <= 0.0 {
-                            continue;
-                        }
-                        let x_mid = 0.5 * (s.edges[i] + s.edges[i + 1]);
-                        let xm = 0.5 * (map_x(s.edges[i], &f) + map_x(s.edges[i + 1], &f));
-                        let ym = map_y(t, &f);
-                        obstacles.push_point(xm, ym, 1.0);
-                        if cm {
-                            draw_marker_with_edge(
-                                &mut c,
-                                m,
-                                xm,
-                                ym,
-                                s.marker_size,
-                                s.color,
-                                s.marker_edge_color,
-                            );
-                        } else if in_frame_data(x_mid, t) {
-                            unclipped_markers.push((
-                                m,
-                                xm,
-                                ym,
-                                s.marker_size,
-                                s.color,
-                                s.marker_edge_color,
-                            ));
-                        }
-                    }
-                }
-            }
-            DrawMode::Line => {
-                let mut pts = Vec::with_capacity(n);
-                let mut data_pts = Vec::with_capacity(n);
-                for (i, &t) in top.iter().enumerate() {
-                    if f.logx && s.edges[i + 1] <= 0.0 {
-                        continue;
-                    }
-                    if f.logy && t <= 0.0 {
-                        continue;
-                    }
-                    let x_mid = 0.5 * (s.edges[i] + s.edges[i + 1]);
-                    let xm = 0.5 * (map_x(s.edges[i], &f) + map_x(s.edges[i + 1], &f));
-                    let ym = map_y(t, &f);
-                    pts.push((xm, ym));
-                    data_pts.push((x_mid, t, xm, ym));
-                }
-                if !s.style.is_none() {
-                    let pen = s.style.stroke(&c, s.color, s.line_width);
-                    c.polyline(&pts, &pen);
-                }
-                obstacles.push_polyline(pts, 1.0);
-                if let Some(m) = s.marker {
-                    for &(x_mid, t, xm, ym) in &data_pts {
-                        obstacles.push_point(xm, ym, 1.0);
-                        if cm {
-                            draw_marker_with_edge(
-                                &mut c,
-                                m,
-                                xm,
-                                ym,
-                                s.marker_size,
-                                s.color,
-                                s.marker_edge_color,
-                            );
-                        } else if in_frame_data(x_mid, t) {
-                            unclipped_markers.push((
-                                m,
-                                xm,
-                                ym,
-                                s.marker_size,
-                                s.color,
-                                s.marker_edge_color,
-                            ));
-                        }
-                    }
-                }
-            }
-            DrawMode::Points => {
-                let ep = Stroke::solid(err_col, (s.line_width * 0.78).max(1.2) * c.line_unit());
-                let m_style = s.marker.unwrap_or(20);
-                let mut pts = Vec::with_capacity(n);
-                for (i, &t) in top.iter().enumerate() {
-                    if f.logx && s.edges[i + 1] <= 0.0 {
-                        continue;
-                    }
-                    let x0 = map_x(s.edges[i], &f);
-                    let x1 = map_x(s.edges[i + 1], &f);
-                    let xm = 0.5 * (x0 + x1);
-                    if f.logy && t <= 0.0 {
-                        // Still draw upward Poisson/Garwood error bar from axis floor `f.ymin` up to `t + err_hi`
-                        if s.error_style == ErrorStyle::Bars {
-                            if let Some(eh) = ehi {
-                                let y_hi_val = t + eh[i].max(0.0);
-                                if y_hi_val.is_finite() && y_hi_val > f.ymin {
-                                    let y_dn = f.bottom;
-                                    let y_up = map_y(y_hi_val, &f);
-                                    c.line(xm, y_dn, xm, y_up, &ep);
-                                    obstacles.push_segment((xm, y_dn), (xm, y_up), 0.7);
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    let x_mid = 0.5 * (s.edges[i] + s.edges[i + 1]);
-                    let ym = map_y(t, &f);
-                    pts.push((xm, ym));
-                    obstacles.push_point(xm, ym, 1.0);
-                    if s.x_err {
-                        c.line(x0, ym, x1, ym, &ep);
-                    }
-                    if s.error_style == ErrorStyle::Bars {
-                        if let (Some(el), Some(eh)) = (elo, ehi) {
-                            let y_dn = map_y((t - el[i]).max(clamp_y_lo), &f);
-                            let y_up = map_y((t + eh[i]).max(clamp_y_lo), &f);
-                            c.line(xm, y_dn, xm, y_up, &ep);
-                            obstacles.push_segment((xm, y_dn), (xm, y_up), 0.7);
-                        }
-                    }
-                    if cm {
-                        draw_marker_with_edge(
-                            &mut c,
-                            m_style,
-                            xm,
-                            ym,
-                            s.marker_size,
-                            s.color,
-                            s.marker_edge_color,
-                        );
-                    } else if in_frame_data(x_mid, t) {
-                        unclipped_markers.push((
-                            m_style,
-                            xm,
-                            ym,
-                            s.marker_size,
-                            s.color,
-                            s.marker_edge_color,
-                        ));
-                    }
-                }
-                if !s.style.is_none() && pts.len() >= 2 {
-                    let pen = s.style.stroke(&c, s.color, s.line_width);
-                    c.polyline(&pts, &pen);
-                    obstacles.push_polyline(pts, 1.0);
-                }
-            }
-            DrawMode::Bar | DrawMode::None => {}
-        }
-
-        // Vertical error bars if requested on Step / StepFilled / Bar / Line / None
-        if (!s.stacked || s.explicit_error_style)
-            && s.draw != DrawMode::Points
-            && s.error_style == ErrorStyle::Bars
-        {
-            if let (Some(el), Some(eh)) = (elo, ehi) {
-                let ep = Stroke::solid(err_col, 1.5 * c.line_unit());
-                for (i, &t) in top.iter().enumerate() {
-                    if f.logx && s.edges[i + 1] <= 0.0 {
-                        continue;
-                    }
-                    let xm = 0.5 * (map_x(s.edges[i], &f) + map_x(s.edges[i + 1], &f));
-                    if f.logy && t <= 0.0 {
-                        let y_hi_val = t + eh[i].max(0.0);
-                        if y_hi_val.is_finite() && y_hi_val > f.ymin {
-                            let y_dn = f.bottom;
-                            let y_up = map_y(y_hi_val, &f);
-                            c.line(xm, y_dn, xm, y_up, &ep);
-                            obstacles.push_segment((xm, y_dn), (xm, y_up), 0.6);
-                        }
-                        continue;
-                    }
-                    let y_dn = map_y((t - el[i]).max(clamp_y_lo), &f);
-                    let y_up = map_y((t + eh[i]).max(clamp_y_lo), &f);
-                    c.line(xm, y_dn, xm, y_up, &ep);
-                    obstacles.push_segment((xm, y_dn), (xm, y_up), 0.6);
-                }
-            }
-        }
-    }
-
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        true,
-    );
-    c.end_clip();
-    redraw_frame_ticks(&mut c, &pad_rect, &f, theme);
-    for (m, xm, ym, msz, col, edge) in unclipped_markers {
-        draw_marker_with_edge(&mut c, m, xm, ym, msz, col, edge);
-    }
-    draw_annotations(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta.annotations,
-        theme.font,
-        false,
-    );
-
-    let header_bot = draw_meta_header(&mut c, &pad, &f, &spec.meta, 0.042);
-
-    // Optional top-center title placed cleanly above any above-frame CMS/lumi header row
-    if !spec.meta.title.is_empty() {
-        let title_size = if title_above_header { 0.038 } else { 0.040 };
-        let title_y = if title_above_header {
-            let header_h = (0.042 * pad.height * 1.10).max(24.0);
-            (f.top - 10.0 - header_h - 8.0).max(title_size * pad.height + 6.0)
-        } else {
-            f.top - 12.0
-        };
-        Latex::new(
-            &spec.meta.title,
-            pix(0.5 * (f.x0 + f.x1)),
-            pix(title_y),
-            title_size,
-            theme.font,
-            21,
-        )
-        .draw(&mut c, &pad);
-    }
-
-    // Legend
-    let mut leg_items: Vec<RichLegendItem> = Vec::new();
-    for s in &spec.series {
-        if s.label.is_empty() {
-            continue;
-        }
-        let is_unc_only = (s.draw == DrawMode::None
-            || (matches!(s.draw, DrawMode::StepFilled | DrawMode::Bar)
-                && s.fill_alpha.unwrap_or(0.0) <= 0.0
-                && s.hatch.is_none())
-            || (matches!(s.draw, DrawMode::Step | DrawMode::Line)
-                && s.style.is_none()
-                && s.fill_alpha.unwrap_or(0.0) <= 0.0))
-            && s.err_lo.is_some()
-            && matches!(s.error_style, ErrorStyle::Hatch | ErrorStyle::Band);
-
-        let (fill, band_lines, line) = if is_unc_only {
-            let ec = s.error_color.unwrap_or(s.color);
-            let alpha = if s.error_style == ErrorStyle::Hatch {
-                0.28
-            } else {
-                0.25
-            };
-            let bl_style = if s.error_style == ErrorStyle::Hatch {
-                LineStyle::Solid
-            } else {
-                LineStyle::Dashed
-            };
-            (Some((ec, alpha)), Some((ec, 1.2, bl_style)), None)
-        } else if matches!(s.draw, DrawMode::StepFilled | DrawMode::Bar) {
-            let fill = s
-                .fill_alpha
-                .filter(|&a| a > 0.0)
-                .map(|a| (s.fill_color, a))
-                .or_else(|| (!s.hatch.is_none()).then_some((s.color, 0.25)));
-            (fill, None, None)
-        } else {
-            let fill = s
-                .fill_alpha
-                .filter(|&a| a > 0.0)
-                .map(|a| (s.fill_color, a))
-                .or_else(|| {
-                    if s.err_lo.is_some()
-                        && matches!(s.error_style, ErrorStyle::Band | ErrorStyle::Hatch)
-                    {
-                        let ec = s.error_color.unwrap_or(s.color);
-                        Some((ec, 0.22))
-                    } else {
-                        None
-                    }
-                });
-            let line = (!s.style.is_none()).then_some((s.color, s.line_width, s.style));
-            (fill, None, line)
-        };
-        let marker = s.marker.map(|m| (m, s.marker_size.min(1.1), s.color));
-        leg_items.push(RichLegendItem {
-            label: s.label.clone(),
-            fill,
-            band_lines,
-            line,
-            marker,
-            marker_edge: s.marker_edge_color,
-        });
-    }
-    let placed = place_legend(
-        &mut c,
-        &pad,
-        &pad_rect,
-        &f,
-        &spec.meta,
-        header_bot,
-        spec.legend_pos,
-        &leg_items,
-        0.031,
-        18.0,
-        &obstacles,
-    );
-    let top_right_used_bottom = match placed {
-        Some((LegendPos::TopRight, rect)) => rect.3 + 10.0,
-        _ => {
-            if theme.label_loc.is_inside_right() {
-                header_bot + 6.0
-            } else {
-                f.top + 16.0
-            }
-        }
-    };
-
+    let header_bottom = s.header();
+    s.title();
+    let labelled = spec.series.iter().filter(|s| !s.label.is_empty());
+    let items: Vec<RichLegendItem> = labelled.map(HistSeries::legend_item).collect();
+    let placed = s.legend(header_bottom, spec.legend_pos, &items, 0.031, 18.0);
     if spec.stats_box {
-        draw_stats_box(
-            &mut c,
-            &pad,
-            spec.series[0].stats,
-            f.x1 - 18.0,
-            top_right_used_bottom,
-            theme.font,
-        );
+        let top = match placed {
+            Some((LegendPos::TopRight, legend)) => legend.3 + 10.0,
+            _ if meta.theme.label_loc.is_inside_right() => header_bottom + 6.0,
+            _ => s.f.top + 16.0,
+        };
+        draw_stats_box(&mut s, spec.series[0].stats, top);
     }
-
-    Ok(c)
+    Ok(s.c)
 }
 
 #[cfg(test)]

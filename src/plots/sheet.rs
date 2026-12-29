@@ -104,9 +104,33 @@ impl<'a> Sheet<'a> {
         draw_ref_lines(&mut self.c, &self.pad, &self.f, vlines, hlines, theme);
     }
 
+    /// Whether the y axis has a place for `y`, inside or outside the frame.
+    pub fn shows(&self, y: f64) -> bool {
+        !(self.f.logy && y <= 0.0)
+    }
+
     /// The low end of the y axis for marks that reach below it. On a log axis that is somewhat below the frame.
     pub fn floor(&self) -> f64 {
         axis_floor(self.f.logy, self.f.ymin)
+    }
+
+    /// Pixel x of `x`; on a log axis, not further left than somewhat outside the frame.
+    pub fn x(&self, x: f64) -> f64 {
+        let f = &self.f;
+        f.px(f.ux(if f.logx {
+            x.max(axis_floor(true, f.xmin))
+        } else {
+            x
+        }))
+    }
+
+    /// Pixel y of `y`; on a log axis, not below the floor.
+    pub fn y(&self, y: f64) -> f64 {
+        if self.f.logy {
+            self.y_above_floor(y)
+        } else {
+            self.f.py(y)
+        }
     }
 
     /// Pixel y of `y`, or of the floor if `y` is below it.
@@ -136,15 +160,15 @@ impl<'a> Sheet<'a> {
         self.c.line(x, bottom, x, top, pen);
         self.obstacles.push_segment((x, bottom), (x, top), 0.7);
         self.obstacles.push_point(x, y, 1.0);
-        self.marker(&f, (x, y), at, look);
+        self.marker(f, (x, y), at, look);
     }
 
     /// Draw a marker for the data point `at` of the frame `f`, now or, if the frame must not cut it, with
     /// [`Self::whole_markers`].
-    pub fn marker(&mut self, f: &Frame, pixel: (f64, f64), at: (f64, f64), look: MarkerLook) {
+    pub fn marker(&mut self, f: Frame, pixel: (f64, f64), at: (f64, f64), look: MarkerLook) {
         if look.clip {
             draw_marker(&mut self.c, pixel.0, pixel.1, look);
-        } else if on_frame(f, at) {
+        } else if on_frame(&f, at) {
             self.whole_markers.push((pixel.0, pixel.1, look));
         }
     }
@@ -266,6 +290,15 @@ pub(crate) fn axis_floor(log: bool, min: f64) -> f64 {
         min * 0.5
     } else {
         min
+    }
+}
+
+/// The low end of a log axis for data between `lowest`, the smallest positive value, and `highest`.
+pub(crate) fn log_axis_start(lowest: f64, highest: f64) -> f64 {
+    if lowest.is_finite() && lowest > 0.0 {
+        10f64.powf((lowest * 0.4).log10().floor())
+    } else {
+        1e-3 * highest
     }
 }
 

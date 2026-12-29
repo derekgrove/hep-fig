@@ -12,7 +12,7 @@ use crate::render::pad::Frame;
 use crate::render::{Canvas, Color, Stroke};
 
 use super::binning::rising;
-use super::sheet::{title_tops_header, LowerAxes, LowerPad, Margins, Sheet};
+use super::sheet::{log_axis_start, title_tops_header, LowerAxes, LowerPad, Margins, Sheet};
 use super::{
     json_f64_vec, json_opt_f64_vec, load_spec, LegendPos, LineStyle, Meta, RichLegendItem, W,
 };
@@ -218,11 +218,7 @@ impl OverlaySpec {
         if !self.meta.log_y {
             return (0.0, highest * if inside { 1.48 } else { 1.38 });
         }
-        let low = if lowest.is_finite() && lowest > 0.0 {
-            10f64.powf((lowest * 0.4).log10().floor())
-        } else {
-            1e-3 * highest
-        };
+        let low = log_axis_start(lowest, highest);
         (low, highest * if inside { 35.0 } else { 20.0 })
     }
 
@@ -306,11 +302,7 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
     for (series, contents) in spec.series.iter().zip(&contents) {
         let mut outline = Vec::with_capacity(2 * columns.len());
         for (&v, &(x0, x1)) in contents.values.iter().zip(&columns) {
-            let y = if s.f.logy {
-                s.y_above_floor(v)
-            } else {
-                s.f.py(v)
-            };
+            let y = s.y(v);
             outline.extend([(x0, y), (x1, y)]);
             if v > floor {
                 s.obstacles.push_rect(x0, y, x1, s.f.bottom, 0.15);

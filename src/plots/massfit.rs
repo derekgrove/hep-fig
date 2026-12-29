@@ -333,7 +333,7 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     let pen = Stroke::solid(Color::BLACK, 1.8 * s.c.line_unit());
     for (i, &x) in spec.x.iter().enumerate() {
         let (y, error) = (spec.counts[i], spec.errors[i]);
-        if !s.f.logy || y > 0.0 {
+        if s.shows(y) {
             let look = spec.marker(spec.data_marker_size);
             s.data_point((x, y), (y - error, y + error), &pen, look);
         }
@@ -397,7 +397,7 @@ fn draw_pulls(s: &mut Sheet, spec: &MassFitSpec) {
         } else {
             let pixel_x = f.px(x);
             s.c.line(pixel_x, f.py(pull - 1.0), pixel_x, f.py(pull + 1.0), &pen);
-            s.marker(&f, (pixel_x, y), (x, pull), look);
+            s.marker(f, (pixel_x, y), (x, pull), look);
         }
     }
     pad.end_clip(s, theme.x_tick_size * 0.85, theme.y_tick_size * 0.85);
