@@ -287,15 +287,8 @@ fn point(c: &mut Canvas, f: &Frame, xl: f64, xh: f64, y: f64, ylo: f64, yhi: f64
 
 /// A set name as a file name: letters, digits, `-` and `.` kept, everything else `_`.
 fn file_name(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    let kept = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+    s.replace(|c| !kept(c), "_")
 }
 
 /// The x-axis tick labels for `n` bins (`docs/cleanroom/bins_and_brackets.md` section 8): vertical beyond 30 bins,
@@ -334,12 +327,8 @@ fn bracket_marks(tiers: &[bins::Tier], tick_labels: &[String]) -> Vec<Mark> {
     let clearance = if !ticks_drawn {
         0.005
     } else if vertical {
-        let longest = tick_labels
-            .iter()
-            .map(|l| l.len())
-            .max()
-            .unwrap_or(0)
-            .max(1) as f64;
+        let longest = tick_labels.iter().map(String::len).max();
+        let longest = longest.unwrap_or(0).max(1) as f64;
         (0.005 + tick_size * 0.55 * longest + 0.01).min(0.175)
     } else {
         (0.005 + tick_size * 1.01 + 0.001).min(0.175)
@@ -364,11 +353,8 @@ fn bracket_marks(tiers: &[bins::Tier], tick_labels: &[String]) -> Vec<Mark> {
                     Mark::Line(x1, bar, x1, end),
                     Mark::Line(x2, bar, x2, end),
                 ]);
-                let padding = if b.text.contains(['^', '_']) {
-                    0.13 * height
-                } else {
-                    0.08 * height
-                };
+                let raised = b.text.contains(['^', '_']);
+                let padding = if raised { 0.13 } else { 0.08 } * height;
                 let by_width = (0.65 * (x2 - x1)).clamp(0.02, 0.1) + 0.004 * t as f64;
                 let by_bin = (0.8 * bin).clamp(0.04, 0.1);
                 let size = (bar - lower - 2.0 * padding)
@@ -415,12 +401,8 @@ fn linear_ticks(lo: f64, hi: f64, n1: i32, n2: i32) -> (Vec<f64>, Vec<f64>) {
 /// A linear axis label as ROOT prints it ("0.5", "1", "1.5", "10000").
 fn number(v: f64) -> String {
     let r = (v * 1e9).round() / 1e9;
-    let s = format!("{r}");
-    if s == "-0" {
-        "0".into()
-    } else {
-        s
-    }
+    // adding zero turns -0 into 0
+    format!("{}", r + 0.0)
 }
 
 impl Style for Ku {

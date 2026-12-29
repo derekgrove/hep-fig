@@ -138,12 +138,8 @@ fn stack_up(
     let counts = (0..n).filter(|&b| data.values[b].is_finite() && data.values[b] >= 0.0);
     let points = counts.map(|b| {
         let error = data_err_hi.get(b).copied().unwrap_or(data.errors[b]);
-        data.values[b]
-            + if error.is_finite() {
-                error.max(0.0)
-            } else {
-                0.0
-            }
+        let up = Some(error).filter(finite).map_or(0.0, |e| e.max(0.0));
+        data.values[b] + up
     });
     let largest = bars.filter(finite).chain(points).fold(0.0, f64::max);
 
@@ -246,20 +242,13 @@ fn quotients(
         };
         let (r, err_lo, err_hi) = (d / m, error(data_err_lo), error(data_err_hi));
         // whatever is infinite or no number in the inputs makes one of these three so
-        if m > 0.0 && r.is_finite() && err_lo.is_finite() && err_hi.is_finite() {
-            Quotient {
-                r,
-                err_lo,
-                err_hi,
-                valid: true,
-            }
-        } else {
-            Quotient {
-                r: 0.0,
-                err_lo: 0.0,
-                err_hi: 0.0,
-                valid: false,
-            }
+        let valid = m > 0.0 && [r, err_lo, err_hi].iter().all(|v| v.is_finite());
+        let kept = |v: f64| if valid { v } else { 0.0 };
+        Quotient {
+            r: kept(r),
+            err_lo: kept(err_lo),
+            err_hi: kept(err_hi),
+            valid,
         }
     })
     .collect()

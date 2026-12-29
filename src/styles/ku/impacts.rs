@@ -339,20 +339,12 @@ fn shorten(s: &str, max: usize) -> String {
 
 /// Whether TLatex accepts a label (`CheckLatexSyntax`: balanced braces); ROOT draws nothing for one it rejects.
 fn latex_ok(s: &str) -> bool {
-    let mut depth = 0i32;
-    for c in s.chars() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth < 0 {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    depth == 0
+    let depth = s.chars().try_fold(0u32, |depth, c| match c {
+        '{' => Some(depth + 1),
+        '}' => depth.checked_sub(1),
+        _ => Some(depth),
+    });
+    depth == Some(0)
 }
 
 pub(super) fn draw(impacts: &Impacts, o: &ImpactsOptions) -> Result<Vec<Figure>, String> {
