@@ -147,6 +147,38 @@ fn labels_that_run_from_right_to_left() {
 }
 
 #[test]
+fn accents_after_a_sign_of_another_font_keep_their_letters() {
+    // the closed curves of the outlines, after the page's own
+    let curves = |text: &str| -> usize {
+        let mut c = canvas();
+        Latex::new(text, 300.0, 200.0, 0.05, 42, 12).draw(&mut c, &PAD);
+        let svg = c.to_svg_outlined().unwrap();
+        let paths = svg.split(" d=\"").skip(2);
+        paths
+            .map(|d| d[..d.find('"').unwrap()].matches('M').count())
+            .sum()
+    };
+    let one_by_one = |text: &str| -> usize { text.chars().map(|c| curves(&c.to_string())).sum() };
+    assert_eq!(curves("0<q<5GeV"), one_by_one("0<q<5GeV"));
+    assert_eq!(curves("0<q\u{303}<5GeV"), one_by_one("0<q~<5GeV"));
+    assert_eq!(curves("1>χ\u{303}mass"), one_by_one("1>χ~mass"));
+    // a text without them keeps the sign of the other font
+    assert!(saved("p\u{304}<5\u{a0}\tGeV")
+        .contains("<tspan font-family=\"Liberation Sans\">&lt;</tspan>"));
+    for text in [
+        "x\u{200b}\u{304}",
+        "τ < q\u{307}\u{323}",
+        "< 👩🏽",
+        "a > 🇫🇷",
+        "<aि",
+        "<a≮",
+        "<\u{1100}\u{1161}",
+    ] {
+        saved(text);
+    }
+}
+
+#[test]
 fn labels_with_odd_sizes() {
     for text in [
         "#scale[1e300]{x_{a}}",

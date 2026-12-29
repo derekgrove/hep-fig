@@ -263,6 +263,17 @@ fn is_right_to_left(c: char) -> bool {
         | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
 }
 
+/// Whether `c` can be one of several glyphs in a cluster: a combining accent or an invisible character (what the
+/// standard library does not print as it is), a letter of a script with vowel signs, half a flag, a skin colour, or a
+/// negated sign, which is drawn as the sign and a stroke when a font lacks it.
+fn is_joining(c: char) -> bool {
+    (c.escape_debug().len() > 2 && !c.is_whitespace())
+        || matches!(c,
+            '\u{900}'..='\u{1cff}' | '\u{a800}'..='\u{abff}' | '\u{d7b0}'..='\u{d7ff}' | '\u{11000}'..='\u{16fff}'
+            | '\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3fb}'..='\u{1f3ff}'
+            | '↚' | '↛' | '↮' | '⇎' | '≉' | '≮'..='≱')
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -933,7 +944,12 @@ impl Canvas {
             (face.is_sans() && matches!(c, '<' | '>'))
                 || (!fonts::has_glyph(c, face) && fonts::has_liberation_glyph(c))
         };
-        let body = if text.chars().any(needs_liberation) {
+        // usvg loses letters, or panics, when a span after the first has a cluster of several glyphs. A text that
+        // may have one there is a single span, for which usvg picks the fonts itself.
+        let in_spans = text
+            .find(needs_liberation)
+            .is_some_and(|start| !text[start..].contains(is_joining));
+        let body = if in_spans {
             let reset_style = matches!(
                 face,
                 Face::SansBold | Face::SansItalic | Face::SansBoldItalic
