@@ -143,6 +143,16 @@ impl Frame {
         self.uy(self.ymax)
     }
 
+    /// Canvas pixel x of a user x, moved to the frame's nearer side when it is outside.
+    pub(super) fn px_inside(&self, x: f64) -> f64 {
+        self.px(within(self.ux(x), self.ux_min(), self.ux_max()))
+    }
+
+    /// Canvas pixel y of a user y, moved to the frame's nearer side when it is outside.
+    pub(super) fn py_inside(&self, y: f64) -> f64 {
+        self.py(within(self.uy(y), self.uy_min(), self.uy_max()))
+    }
+
     /// Whether a point (pad coordinates) is inside the frame, edges included.
     pub fn contains(&self, u: f64, v: f64) -> bool {
         u >= self.ux_min() && u <= self.ux_max() && v >= self.uy_min() && v <= self.uy_max()
@@ -155,6 +165,17 @@ impl Frame {
             b,
             (self.ux_min(), self.uy_min(), self.ux_max(), self.uy_max()),
         )
+    }
+}
+
+/// `v` moved into lo..hi. Unlike [`f64::clamp`] it takes ends that are not numbers or the wrong way round.
+pub(super) fn within(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
     }
 }
 
@@ -191,8 +212,8 @@ pub fn clip(
     }
     let at = |t: f64| {
         (
-            (a.0 + t * dx).clamp(xmin, xmax),
-            (a.1 + t * dy).clamp(ymin, ymax),
+            within(a.0 + t * dx, xmin, xmax),
+            within(a.1 + t * dy, ymin, ymax),
         )
     };
     Some((

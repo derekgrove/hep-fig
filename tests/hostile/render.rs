@@ -1,23 +1,327 @@
 //! The drawing engine: axes, text, colours, canvas.
 
-use hep_fig::render::axis;
+use hep_fig::render::axis::{self, HorizontalAxis, Side, VerticalAxis};
+use hep_fig::render::graph::{self, Look, Point};
+use hep_fig::render::hist::{self, Bin};
+use hep_fig::render::legend::{UnifiedLegend, UnifiedLegendEntry};
+use hep_fig::render::pad::{self, PadRect};
+use hep_fig::render::{Canvas, Color, Latex, Pad, Stroke};
+
+use crate::soon;
+
+const NAN: f64 = f64::NAN;
+const INF: f64 = f64::INFINITY;
+/// Numbers a figure has no use for.
+const ODD: [f64; 14] = [
+    0.0,
+    -0.0,
+    NAN,
+    INF,
+    -INF,
+    1e300,
+    -1e300,
+    f64::MAX,
+    f64::MIN,
+    1e19,
+    -1e25,
+    1e-300,
+    5e-324,
+    4.5e15,
+];
+const PAD: Pad = Pad {
+    height: 700.0,
+    ttf_height: 700.0,
+};
+
+fn canvas() -> Canvas {
+    Canvas::new(900.0, 700.0, 0.63)
+}
+
+/// Measure and draw a label, on a thread with the 2 MiB stack tests have.
+fn label(text: &str) -> String {
+    let text = text.to_string();
+    let what = format!("{} ({} bytes)", &text[..text.len().min(40)], text.len());
+    soon(&what, move || {
+        let mut c = canvas();
+        let latex = Latex::new(&text, 300.0, 200.0, 0.05, 42, 22);
+        latex.size(&PAD);
+        latex.draw(&mut c, &PAD);
+        c.svg()
+    })
+}
+
+#[test]
+fn colours_that_are_not_hexadecimal() {
+    for text in [
+        "漢", "€→", "#漢漢", "é1234", "#+1+2+3", "+12", "#-1-2-3", "", "#", "12345", "#1234567",
+        "#12 34 ",
+    ] {
+        assert_eq!(Color::hex(text), None, "{text}");
+    }
+    assert_eq!(Color::hex(" ##fF0000 "), Some(Color::RED));
+}
+
+#[test]
+fn labels_nested_without_end() {
+    let deep = 10_000;
+    for opening in [
+        "^{",
+        "_{",
+        "x^{",
+        "{",
+        "#bf{",
+        "#frac{",
+        "#frac{a}{",
+        "#frac{#bf{",
+        "#splitline{",
+        "#sqrt{",
+        "#left(",
+        "#color[2]{",
+        "#tilde{",
+        "#lower[1]{",
+        "#frac{}^{",
+        "#",
+        "#color[",
+        "#scale[0.9]{x_{",
+    ] {
+        label(&opening.repeat(deep));
+        label(&format!("{}x{}", opening.repeat(40), "}".repeat(80)));
+    }
+    for closed in [
+        "^{a}", "_{a}", "^{a}_{b}", "{}^{0}", "#frac{a}", "#bf{}", "}", "#frac",
+    ] {
+        label(&format!("x{}", closed.repeat(deep)));
+    }
+    // each level of a pair of unfinished fractions must not double the work of the one above
+    assert!(label(&"#frac{".repeat(60)).contains("#frac{#frac{"));
+    // nesting that a label can have is still set
+    let scripts = label(&format!("{}x{}", "a^{".repeat(90), "}".repeat(90)));
+    assert_eq!(scripts.matches("<text").count(), 91);
+}
+
+#[test]
+fn labels_with_odd_sizes() {
+    for text in [
+        "#scale[1e300]{x_{a}}",
+        "#scale[-1e300]{#sqrt{x}}",
+        "#scale[nan]{#frac{a}{b}}",
+        "#scale[inf]{#hat{a}∼}",
+        "#kern[1e300]{x}y",
+        "#lower[inf]{x}y",
+        "#font[65535]{x}",
+        "#font[0]{x}",
+    ] {
+        label(text);
+    }
+    for v in ODD {
+        for (size, height, angle) in [(v, 700.0, 0.0), (0.05, v, 30.0), (0.05, 700.0, v)] {
+            soon(
+                &format!("size {size}, pad {height}, angle {angle}"),
+                move || {
+                    let pad = Pad {
+                        height,
+                        ttf_height: height,
+                    };
+                    let mut c = canvas();
+                    Latex::new("#Sigma_{i} x\ny", v, v, size, 42, 22)
+                        .angle(angle)
+                        .draw(&mut c, &pad);
+                },
+            );
+        }
+    }
+}
 
 #[test]
 fn a_log_axis_without_two_positive_finite_ends_has_no_ticks() {
-    let nan = f64::NAN;
     for (low, high) in [
-        (1.0, f64::INFINITY),
+        (1.0, INF),
         (0.0, 1.0),
         (-1.0, 10.0),
         (10.0, 1.0),
         (5.0, 5.0),
-        (nan, 1.0),
-        (1.0, nan),
+        (NAN, 1.0),
+        (1.0, NAN),
     ] {
         let divisions = axis::log(low, high, 6, 0.8);
         assert!(
             divisions.ticks.is_empty() && divisions.labels.is_empty(),
             "[{low}, {high}]"
         );
+    }
+}
+
+#[test]
+fn axes_over_odd_ranges() {
+    for a in ODD {
+        for b in ODD {
+            soon(&format!("axes over {a}..{b}"), move || {
+                axis::optimize(a, b, 10);
+                let pen = Stroke::solid(Color::BLACK, 1.0);
+                for divisions in [axis::linear(a, b, 510), axis::log(a, b, 10, 0.8)] {
+                    assert!(
+                        divisions.ticks.iter().all(|t| t.at.is_finite()),
+                        "{divisions:?}"
+                    );
+                    let mut c = canvas();
+                    VerticalAxis {
+                        x: 100.0,
+                        bottom: 600.0,
+                        top: 50.0,
+                        canvas: (900.0, 700.0),
+                        side: Side::Left,
+                        divisions: &divisions,
+                        log: false,
+                        tick_size: 0.03,
+                        label_size: 0.04,
+                        label_offset: 0.005,
+                        font: 42,
+                        grid_to: None,
+                    }
+                    .draw(&mut c, &PAD, &pen, &pen);
+                    HorizontalAxis {
+                        y: 600.0,
+                        left: a,
+                        right: b,
+                        pad_w: 900.0,
+                        pad_h: 700.0,
+                        divisions: &divisions,
+                        tick_size: 0.03,
+                        down: false,
+                        labels: true,
+                        label_size: 0.04,
+                        label_offset: 0.005,
+                        font: 42,
+                        grid_to: None,
+                    }
+                    .draw(&mut c, &PAD, &pen, &pen);
+                }
+            });
+        }
+    }
+    assert_eq!(axis::format_g(0.5, usize::MAX), "0.5");
+    assert!(axis::linear(-f64::MAX, f64::MAX, 510).labels.is_empty());
+    assert!(!axis::linear(0.0, 5e-324, 510).ticks.is_empty());
+}
+
+#[test]
+fn frames_the_wrong_way_round() {
+    for (low, high) in [
+        (1.0, 0.0),
+        (NAN, 1.0),
+        (0.0, NAN),
+        (INF, -INF),
+        (1e300, -1e300),
+    ] {
+        let f = PadRect::canvas(900.0, 700.0).frame(0.1, 0.1, 0.1, 0.1, low, high, low, high);
+        let mut c = canvas();
+        let bins = [0.0, 0.5].map(|low| Bin {
+            low,
+            high: low + 0.5,
+            content: 3.0 * low,
+            error: 1.0,
+        });
+        hist::outline(&mut c, &f, &bins, &Stroke::solid(Color::BLACK, 1.0));
+        let points = [Point {
+            x: 0.5,
+            y: 0.5,
+            exl: 9.0,
+            exh: 9.0,
+            eyl: 9.0,
+            eyh: 9.0,
+        }];
+        graph::error_boxes(&mut c, &f, &points, Color::RED, 0.5);
+        graph::asymm_errors(
+            &mut c,
+            &f,
+            &points,
+            &Look {
+                marker_style: 20,
+                marker_size: 1.0,
+                marker_color: Color::BLACK,
+                line_color: Color::BLACK,
+                line_width: 1.0,
+                end_error_size: 2.0,
+            },
+        );
+        f.clip((-1.0, 0.2), (2.0, 0.7));
+        pad::clip((-1.0, 0.2), (2.0, 0.7), (low, low, high, high));
+    }
+}
+
+#[test]
+fn hatches_of_odd_boxes() {
+    for pattern in ["x", "+", "..O"] {
+        for v in ODD {
+            soon(&format!("hatch {pattern} at {v}"), move || {
+                let mut c = canvas();
+                let pen = Color::BLACK;
+                c.hatch_rect(v, 10.0, 50.0, 40.0, pattern, pen, 1.0, 8.0, 1.0);
+                c.hatch_rect(10.0, v, 50.0, 40.0, pattern, pen, 1.0, 8.0, 0.5);
+                c.hatch_rect(10.0, 10.0, v, 40.0, pattern, pen, 1.0, 8.0, 1.0);
+                c.hatch_rect(10.0, 10.0, 50.0, v, pattern, pen, 1.0, 8.0, 1.0);
+                c.hatch_rect(10.0, 10.0, 50.0, 40.0, pattern, pen, v, 8.0, v);
+                c.hatch_rect(10.0, 10.0, 50.0, 40.0, pattern, pen, 1.0, v, 1.0);
+                c.hatch_polygon(
+                    &[(0.0, 0.0), (v, 0.0), (9.0, v)],
+                    pattern,
+                    pen,
+                    1.0,
+                    8.0,
+                    1.0,
+                );
+                assert!(c.svg().len() < 400 << 20);
+            });
+        }
+    }
+}
+
+#[test]
+fn legends_with_odd_swatches() {
+    for hatch in ["/", "xx", "+", "..", "漢"] {
+        for v in ODD {
+            soon(&format!("swatch {hatch} of {v}"), move || {
+                let entry = UnifiedLegendEntry::new("a").with_hatch(hatch, Color::RED, 0.5);
+                let legend = UnifiedLegend::new(vec![entry]);
+                let mut c = canvas();
+                legend.draw_at(&mut c, PAD, v, v);
+                let tall = legend.clone().swatch_h(v).row_height(Some(v));
+                tall.draw_at(&mut c, PAD, 10.0, 10.0);
+                legend.swatch_w(v).draw_at(&mut c, PAD, 10.0, 10.0);
+            });
+        }
+    }
+}
+
+#[test]
+fn pages_without_a_sensible_size_are_errors() {
+    let failed = |width: f64, height: f64, scale: f64, dpi: f64| {
+        soon(
+            &format!("{width} x {height} at {scale}, {dpi} dpi"),
+            move || {
+                let mut c = Canvas::new(width, height, scale);
+                [
+                    c.to_png(dpi).is_err(),
+                    c.to_pdf().is_err(),
+                    c.to_svg_outlined().is_err(),
+                    c.crop_to_ink(1.0).is_err(),
+                ]
+            },
+        )
+    };
+    for dpi in [1e9, 0.0, -5.0, NAN, INF] {
+        assert!(failed(900.0, 700.0, 0.63, dpi)[0], "{dpi} dpi");
+    }
+    for (width, height, scale) in [(0.0, 0.0, 1.0), (-5.0, 10.0, 1.0), (1e-9, 1e-9, 1.0)] {
+        assert_eq!(
+            failed(width, height, scale, 72.0),
+            [true; 4],
+            "{width} x {height} at {scale}"
+        );
+    }
+    // no use, but no panic either
+    for v in ODD {
+        failed(v, 10.0, 1.0, 72.0);
+        failed(10.0, 10.0, v, 72.0);
     }
 }

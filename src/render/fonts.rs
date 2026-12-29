@@ -411,6 +411,9 @@ pub struct Extent {
     pub descent: f64,
 }
 
+/// Text is measured at no more pixels than this either way, so that the fixed-point products stay in 64 bits.
+const LARGEST: f64 = 1e12;
+
 /// The extent of `text` in `face` at `px` pixels: the ink box of the laid-out glyphs, grown to whole pixels.
 pub fn extent(text: &str, face: Face, px: f64) -> Extent {
     if text.is_empty() {
@@ -428,7 +431,8 @@ pub fn extent(text: &str, face: Face, px: f64) -> Extent {
             r
         }
     };
-    let scale = ((px.round() as i64 * 64) * 65536 + upm / 2) / upm;
+    let px = px.round().clamp(-LARGEST, LARGEST) as i64;
+    let scale = (px * 64 * 65536 + upm / 2) / upm;
     let units = |em: f64| (em * upm as f64).round() as i64;
     let glyph = |c: char| -> Glyph {
         l.glyphs.get(&c).copied().unwrap_or_else(|| {

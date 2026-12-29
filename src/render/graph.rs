@@ -92,14 +92,12 @@ pub fn markers(c: &mut Canvas, f: &Frame, points: &[Point], look: &Look) {
 /// One filled box per point whose centre is inside the frame, [x - exl, x + exh] x [y - eyl, y + eyh] cut to the
 /// frame, in `color` at opacity `alpha`.
 pub fn error_boxes(c: &mut Canvas, f: &Frame, points: &[Point], color: Color, alpha: f64) {
-    let cx = |x: f64| f.px(f.ux(x).clamp(f.ux_min(), f.ux_max()));
-    let cy = |y: f64| f.py(f.uy(y).clamp(f.uy_min(), f.uy_max()));
     for p in points {
         if place(f, p).is_none() {
             continue;
         }
-        let (x1, x2) = (cx(p.x - p.exl), cx(p.x + p.exh));
-        let (y1, y2) = (cy(p.y - p.eyl), cy(p.y + p.eyh));
+        let (x1, x2) = (f.px_inside(p.x - p.exl), f.px_inside(p.x + p.exh));
+        let (y1, y2) = (f.py_inside(p.y - p.eyl), f.py_inside(p.y + p.eyh));
         if x1 != x2 && y1 != y2 {
             c.root_box(x1, y2, x2, y1, color, alpha);
         }

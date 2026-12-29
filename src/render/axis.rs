@@ -17,7 +17,11 @@ const INSIDE: f64 = 1e-4;
 
 /// The round step for an interval of about `want`: the smallest 1, 2 or 5 times a power of ten not below it.
 fn round_step(want: f64) -> f64 {
-    let mut decade = 10f64.powf(want.log10().floor());
+    if want.is_nan() {
+        return want;
+    }
+    // the power underflows for the smallest numbers
+    let mut decade = 10f64.powf(want.log10().floor()).max(f64::from_bits(1));
     loop {
         for m in [1.0, 2.0, 5.0] {
             if m * decade >= want * (1.0 - 1e-10) {
@@ -128,16 +132,17 @@ fn label_text(v: f64, decimals: usize) -> String {
     }
 }
 
-/// The decimal places a step of `step` needs.
+/// The decimal places a step of `step` needs (no number has more than 324 before its first digit).
 fn decimals_for(step: f64) -> usize {
-    (-(step.log10() + 1e-9).floor()).max(0.0) as usize
+    (-(step.log10() + 1e-9).floor()).clamp(0.0, 324.0) as usize
 }
 
 /// A linear axis over [wmin, wmax] with divisions `ndiv` (e.g. 510): labels at round values, major ticks at the
 /// labels and shorter ticks between them and out to the ends.
 pub fn linear(wmin: f64, wmax: f64, ndiv: i32) -> Divisions {
     let (n1, n2, n3) = unpack(ndiv);
-    if n1 <= 1 || wmax.partial_cmp(&wmin) != Some(std::cmp::Ordering::Greater) {
+    let span = wmax - wmin;
+    if n1 <= 1 || !(span > 0.0 && span.is_finite()) {
         return Divisions::default();
     }
     let (_, _, _, step) = optimize(wmin, wmax, n1);
@@ -145,7 +150,6 @@ pub fn linear(wmin: f64, wmax: f64, ndiv: i32) -> Divisions {
     if count < 0 {
         return Divisions::default();
     }
-    let span = wmax - wmin;
     let at = |v: f64| (v - wmin) / span;
 
     // ticks: walk the finest spacing over the whole axis, ranking each by what it divides
@@ -1318,7 +1322,8 @@ pub fn pixel(v: f64) -> f64 {
 
 /// The text of a number as C's `printf("%.<prec>g")` writes it.
 pub fn format_g(v: f64, prec: usize) -> String {
-    let p = prec.max(1);
+    // no number has more digits than this, and trailing zeros are dropped
+    let p = prec.clamp(1, 1100);
     if v == 0.0 {
         return if v.is_sign_negative() {
             "-0".into()

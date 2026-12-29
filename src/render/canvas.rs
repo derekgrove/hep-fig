@@ -6,6 +6,7 @@
 //! The save path follows combine-fit's plot engine (combine-fit/src/plots/canvas.rs, `Canvas::save`), copied here because
 //! those modules are private to combine-fit.
 
+use std::f64::consts::SQRT_2;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -24,26 +25,25 @@ impl Color {
 
     /// From `#rrggbb` or `#rgb`.
     pub fn hex(s: &str) -> Option<Color> {
-        let s = s.trim().trim_start_matches('#');
-        match s.len() {
-            6 => {
-                let c = |i: usize| {
-                    u8::from_str_radix(&s[i..i + 2], 16)
-                        .ok()
-                        .map(|v| v as f64 / 255.0)
-                };
-                Some(Color(c(0)?, c(2)?, c(4)?))
-            }
-            3 => {
-                let c = |i: usize| {
-                    u8::from_str_radix(&s[i..i + 1], 16)
-                        .ok()
-                        .map(|v| (v * 17) as f64 / 255.0)
-                };
-                Some(Color(c(0)?, c(1)?, c(2)?))
+        let digits: Option<Vec<u8>> = s
+            .trim()
+            .trim_start_matches('#')
+            .chars()
+            .map(|c| c.to_digit(16).map(|d| d as u8))
+            .collect();
+        match digits?[..] {
+            [r, g, b] => Some(Color::bytes([17 * r, 17 * g, 17 * b])),
+            [r1, r0, g1, g0, b1, b0] => {
+                Some(Color::bytes([16 * r1 + r0, 16 * g1 + g0, 16 * b1 + b0]))
             }
             _ => None,
         }
+    }
+
+    /// From components in 0..=255.
+    pub(super) fn bytes(rgb: [u8; 3]) -> Color {
+        let [r, g, b] = rgb.map(|v| v as f64 / 255.0);
+        Color(r, g, b)
     }
 
     fn svg(self) -> String {
@@ -232,6 +232,9 @@ impl StrokeStyle {
     }
 }
 
+/// The largest image made, in pixels: 4 GiB of memory.
+const MOST_PIXELS: u64 = 1 << 30;
+
 /// The figure being drawn.
 pub struct Canvas {
     width: f64,
@@ -363,6 +366,11 @@ impl HatchCounts {
     }
 }
 
+/// `from`, `from + step`, ... for as long as adding a step still makes a larger number.
+pub(super) fn steps(from: f64, step: f64) -> impl Iterator<Item = f64> {
+    std::iter::successors(Some(from), move |v| Some(v + step).filter(|next| next > v))
+}
+
 impl Canvas {
     /// A white figure `width` x `height` pixels, each pixel `pt_per_px` points on the page.
     pub fn new(width: f64, height: f64, pt_per_px: f64) -> Canvas {
@@ -394,20 +402,7 @@ impl Canvas {
         let (w_pt, h_pt) = (self.width * self.pt_per_px, self.height * self.pt_per_px);
         self.set_page(w_pt, h_pt);
         let per_pt = 4.0;
-        let tree = self.tree()?;
-        let scale = (per_pt * self.pt_per_px) as f32;
-        let size = tree
-            .size()
-            .to_int_size()
-            .scale_by(scale)
-            .ok_or("the figure has no area")?;
-        let mut pixmap =
-            tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the figure has no area")?;
-        resvg::render(
-            &tree,
-            tiny_skia::Transform::from_scale(scale, scale),
-            &mut pixmap.as_mut(),
-        );
+        let pixmap = self.raster(per_pt * self.pt_per_px)?;
         let (pw, ph) = (pixmap.width() as usize, pixmap.height() as usize);
         let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
         for (i, px) in pixmap.pixels().iter().enumerate() {
@@ -1052,7 +1047,10 @@ impl Canvas {
         alpha: f64,
     ) {
         let pad = line_width + 1.0;
-        let (x0, y0, x1, y1) = (xmin - pad, ymin - pad, xmax + pad, ymax + pad);
+        // what lies a hundred canvases away is not worth hatching
+        let far = 100.0 * (self.width + self.height);
+        let (x0, y0) = ((xmin - pad).max(-far), (ymin - pad).max(-far));
+        let (x1, y1) = ((xmax + pad).min(far), (ymax + pad).min(far));
         let diag = (x1 - x0).hypot(y1 - y0);
         let min_step = (diag / 2000.0).max(0.5);
         let col_svg = color.svg();
@@ -1062,63 +1060,39 @@ impl Canvas {
             String::new()
         };
 
+        // each family of lines at the spacing its count asks for, none finer than `min_step`
+        let step = |count: usize| (spacing / count as f64).max(min_step);
+        // the multiples of a step from the one at or below `from` up to `to`
+        let multiples = |from: f64, to: f64, step: f64| {
+            steps((from / step).floor() * step, step).take_while(move |&v| v <= to + 1e-9)
+        };
         let mut lines_d = String::new();
-
-        // 45 deg up-right ("/"): x + y = c (in y-down screen coordinates)
         if counts.slash > 0 {
-            let step = (spacing / counts.slash as f64).max(min_step);
-            let dc = step * std::f64::consts::SQRT_2;
-            let c_min = x0 + y0;
-            let c_max = x1 + y1;
-            let mut c = (c_min / dc).floor() * dc;
-            while c <= c_max + 1e-9 {
-                let xa = x0.max(c - y1);
-                let xb = x1.min(c - y0);
+            // up to the right: x + y = c
+            for c in multiples(x0 + y0, x1 + y1, step(counts.slash) * SQRT_2) {
+                let (xa, xb) = (x0.max(c - y1), x1.min(c - y0));
                 if xb > xa + 1e-6 {
                     let _ = write!(lines_d, "M{xa:.4} {:.4}L{xb:.4} {:.4}", c - xa, c - xb);
                 }
-                c += dc;
             }
         }
-
-        // 45 deg down-right ("\"): y - x = c (in y-down screen coordinates)
         if counts.bslash > 0 {
-            let step = (spacing / counts.bslash as f64).max(min_step);
-            let dc = step * std::f64::consts::SQRT_2;
-            let c_min = y0 - x1;
-            let c_max = y1 - x0;
-            let mut c = (c_min / dc).floor() * dc;
-            while c <= c_max + 1e-9 {
-                let xa = x0.max(y0 - c);
-                let xb = x1.min(y1 - c);
+            // down to the right: y - x = c
+            for c in multiples(y0 - x1, y1 - x0, step(counts.bslash) * SQRT_2) {
+                let (xa, xb) = (x0.max(y0 - c), x1.min(y1 - c));
                 if xb > xa + 1e-6 {
                     let _ = write!(lines_d, "M{xa:.4} {:.4}L{xb:.4} {:.4}", xa + c, xb + c);
                 }
-                c += dc;
             }
         }
-
-        // Vertical ("|"): x = c
         if counts.vert > 0 {
-            let step = (spacing / counts.vert as f64).max(min_step);
-            let mut x = (x0 / step).floor() * step;
-            while x <= x1 + 1e-9 {
-                if x >= x0 - 1e-6 {
-                    let _ = write!(lines_d, "M{x:.4} {y0:.4}L{x:.4} {y1:.4}");
-                }
-                x += step;
+            for x in multiples(x0, x1, step(counts.vert)).filter(|&x| x >= x0 - 1e-6) {
+                let _ = write!(lines_d, "M{x:.4} {y0:.4}L{x:.4} {y1:.4}");
             }
         }
-
-        // Horizontal ("-"): y = c
         if counts.horiz > 0 {
-            let step = (spacing / counts.horiz as f64).max(min_step);
-            let mut y = (y0 / step).floor() * step;
-            while y <= y1 + 1e-9 {
-                if y >= y0 - 1e-6 {
-                    let _ = write!(lines_d, "M{x0:.4} {y:.4}L{x1:.4} {y:.4}");
-                }
-                y += step;
+            for y in multiples(y0, y1, step(counts.horiz)).filter(|&y| y >= y0 - 1e-6) {
+                let _ = write!(lines_d, "M{x0:.4} {y:.4}L{x1:.4} {y:.4}");
             }
         }
 
@@ -1129,9 +1103,10 @@ impl Canvas {
             );
         }
 
-        // Stipple dots (".") on a staggered lattice
+        // at most about a million dots
+        let lattice = ((x1 - x0) * (y1 - y0) / 1e6).sqrt();
         if counts.dot > 0 {
-            let step = (spacing / counts.dot as f64).max(min_step);
+            let step = step(counts.dot).max(lattice);
             let r = (line_width * 0.9).max(0.9).min(0.32 * step);
             let fill_op = if alpha < 1.0 {
                 format!(" fill-opacity=\"{:.4}\"", alpha.clamp(0.0, 1.0))
@@ -1139,68 +1114,49 @@ impl Canvas {
                 String::new()
             };
             let _ = writeln!(self.body, "<g fill=\"{col_svg}\"{fill_op} stroke=\"none\">");
-            let j0 = (y0 / step).floor() as i64 - 1;
-            let j1 = (y1 / step).ceil() as i64 + 1;
-            let i0 = (x0 / step).floor() as i64 - 1;
-            let i1 = (x1 / step).ceil() as i64 + 1;
-            for j in j0..=j1 {
-                let y = j as f64 * step;
-                if y < y0 - r || y > y1 + r {
-                    continue;
-                }
-                let x_off = if j.rem_euclid(2) == 1 {
-                    0.5 * step
-                } else {
-                    0.0
-                };
-                for i in i0..=i1 {
-                    let x = i as f64 * step + x_off;
-                    if x >= x0 - r && x <= x1 + r {
-                        let _ = writeln!(
-                            self.body,
-                            "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>"
-                        );
-                    }
-                }
-            }
-            self.body.push_str("</g>\n");
+            self.stipple((x0, y0, x1, y1), step, r);
         }
-
-        // Open stipple circles ("o" / "O") on a staggered lattice
         if counts.circle > 0 {
-            let step = (spacing / counts.circle as f64).max(min_step);
+            let step = step(counts.circle).max(lattice);
             let scale = if counts.large_circle { 0.28 } else { 0.20 };
             let r = (step * scale).max(line_width * 1.1).min(0.40 * step);
             let _ = writeln!(
                 self.body,
                 "<g fill=\"none\" stroke=\"{col_svg}\" stroke-width=\"{line_width:.4}\"{stroke_op}>"
             );
-            let j0 = (y0 / step).floor() as i64 - 1;
-            let j1 = (y1 / step).ceil() as i64 + 1;
-            let i0 = (x0 / step).floor() as i64 - 1;
-            let i1 = (x1 / step).ceil() as i64 + 1;
-            for j in j0..=j1 {
-                let y = j as f64 * step;
-                if y < y0 - r || y > y1 + r {
-                    continue;
-                }
-                let x_off = if j.rem_euclid(2) == 1 {
-                    0.5 * step
-                } else {
-                    0.0
-                };
-                for i in i0..=i1 {
-                    let x = i as f64 * step + x_off;
-                    if x >= x0 - r && x <= x1 + r {
-                        let _ = writeln!(
-                            self.body,
-                            "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>"
-                        );
-                    }
+            self.stipple((x0, y0, x1, y1), step, r);
+        }
+    }
+
+    /// Circles of radius `r` that reach into the box (x0, y0, x1, y1), on a lattice of spacing `step` with every
+    /// other row moved half a step; closes the group they are in.
+    fn stipple(&mut self, (x0, y0, x1, y1): (f64, f64, f64, f64), step: f64, r: f64) {
+        // the lattice lines around lo..hi
+        let around = |lo: f64, hi: f64| {
+            let (first, last) = ((lo / step).floor() as i64, (hi / step).ceil() as i64);
+            first.saturating_sub(1)..=last.saturating_add(1)
+        };
+        for j in around(y0, y1) {
+            let y = j as f64 * step;
+            if y < y0 - r || y > y1 + r {
+                continue;
+            }
+            let shift = if j.rem_euclid(2) == 1 {
+                0.5 * step
+            } else {
+                0.0
+            };
+            for i in around(x0, x1) {
+                let x = i as f64 * step + shift;
+                if x >= x0 - r && x <= x1 + r {
+                    let _ = writeln!(
+                        self.body,
+                        "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>"
+                    );
                 }
             }
-            self.body.push_str("</g>\n");
         }
+        self.body.push_str("</g>\n");
     }
 
     /// Fill one or more polygon rings with a pure-vector `<clipPath>`-clipped hatch pattern.
@@ -1343,6 +1299,30 @@ impl Canvas {
         usvg::Tree::from_str(&self.svg(), &options).map_err(|e| e.to_string())
     }
 
+    /// The page as an image, `scale` image pixels per canvas pixel.
+    fn raster(&self, scale: f64) -> Result<tiny_skia::Pixmap, String> {
+        let tree = self.tree()?;
+        let scale = scale as f32;
+        let size = tree
+            .size()
+            .to_int_size()
+            .scale_by(scale)
+            .ok_or("the figure has no area")?;
+        let (width, height) = (size.width(), size.height());
+        if width as u64 * height as u64 > MOST_PIXELS {
+            return Err(format!(
+                "an image of {width} x {height} pixels is too large"
+            ));
+        }
+        let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or("the figure has no area")?;
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        Ok(pixmap)
+    }
+
     /// Render this single canvas to PDF bytes.
     pub fn to_pdf(&self) -> Result<Vec<u8>, String> {
         let tree = self.tree()?;
@@ -1358,20 +1338,7 @@ impl Canvas {
 
     /// Render this single canvas to PNG bytes at `dpi` pixels per inch of the page.
     pub fn to_png(&self, dpi: f64) -> Result<Vec<u8>, String> {
-        let tree = self.tree()?;
-        let scale = (self.pt_per_px * dpi / 72.0) as f32;
-        let size = tree
-            .size()
-            .to_int_size()
-            .scale_by(scale)
-            .ok_or("the figure has no area")?;
-        let mut pixmap =
-            tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("the figure has no area")?;
-        resvg::render(
-            &tree,
-            tiny_skia::Transform::from_scale(scale, scale),
-            &mut pixmap.as_mut(),
-        );
+        let pixmap = self.raster(self.pt_per_px * dpi / 72.0)?;
         pixmap.encode_png().map_err(|e| e.to_string())
     }
 

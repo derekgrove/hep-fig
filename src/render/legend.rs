@@ -5,7 +5,7 @@
 //! several columns the room for labels is shared in proportion to each column's widest label.
 
 use super::axis::pixel;
-use super::canvas::{Canvas, Color, Stroke};
+use super::canvas::{steps, Canvas, Color, Stroke};
 use super::latex::{Latex, Pad};
 use super::marker;
 use super::pad::PadRect;
@@ -926,35 +926,30 @@ fn draw_swatch_hatch(
         _ => return,
     };
 
-    let step = (5.6 / (1.0 + 0.45 * (density - 1) as f64)).clamp(2.4, 7.0);
+    // no finer than a couple of thousand lines across, however large the swatch
+    let step = (5.6 / (1.0 + 0.45 * (density - 1) as f64))
+        .clamp(2.4, 7.0)
+        .max(w.hypot(h) / 2000.0);
     let pen = Stroke::solid(color, 0.95 * c.line_unit());
     let (rx, by) = (x + w, y + h);
     c.begin_clip(x, y, w, h);
 
     let diag = |c: &mut Canvas, forward: bool| {
-        let span = w + h;
-        let mut d = -h;
-        while d <= span {
-            if forward {
-                c.line_alpha(x + d, by, x + d + h, y, &pen, alpha);
-            } else {
-                c.line_alpha(x + d, y, x + d + h, by, &pen, alpha);
-            }
-            d += step;
+        for d in steps(-h, step).take_while(|&d| d <= w + h) {
+            let (from, to) = if forward { (by, y) } else { (y, by) };
+            c.line_alpha(x + d, from, x + d + h, to, &pen, alpha);
         }
     };
+    let columns = |from: f64| steps(x + from, step).take_while(move |&px| px < rx);
+    let rows = || steps(y + 0.5 * step, step).take_while(move |&py| py < by);
     let draw_vert = |c: &mut Canvas| {
-        let mut px = x + 0.5 * step;
-        while px < rx {
+        for px in columns(0.5 * step) {
             c.line_alpha(px, y, px, by, &pen, alpha);
-            px += step;
         }
     };
     let draw_horiz = |c: &mut Canvas| {
-        let mut py = y + 0.5 * step;
-        while py < by {
+        for py in rows() {
             c.line_alpha(x, py, rx, py, &pen, alpha);
-            py += step;
         }
     };
 
@@ -973,20 +968,15 @@ fn draw_swatch_hatch(
         }
         "." | "o" => {
             let r = if kind == "o" { 1.35 } else { 0.85 };
-            let mut row_idx = 0usize;
-            let mut py = y + 0.5 * step;
-            while py < by {
-                let mut px = x + if row_idx.is_multiple_of(2) {
+            for (row, py) in rows().enumerate() {
+                let first = if row.is_multiple_of(2) {
                     0.5 * step
                 } else {
                     step
                 };
-                while px < rx {
+                for px in columns(first) {
                     c.circle(px, py, r, color);
-                    px += step;
                 }
-                py += step;
-                row_idx += 1;
             }
         }
         _ => {}

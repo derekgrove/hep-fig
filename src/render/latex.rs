@@ -5,6 +5,8 @@
 //! extent above and below the baseline, holding positioned text runs and lines), and the block is drawn at the
 //! label's anchor. Plain runs are measured with [`fonts::extent`], so sizes and positions are whole-pixel boxes.
 
+use std::collections::HashSet;
+
 use super::canvas::{Canvas, Color, Stroke};
 use super::colors;
 use super::fonts::{self, Face};
@@ -505,11 +507,21 @@ fn command_in(word: &str) -> Option<&'static str> {
         .max_by_key(|n| n.len())
 }
 
+/// How many arguments may sit inside each other, and how many scripts may pile up: more than any label has, and few
+/// enough for the stack. A deeper argument is read as ordinary characters.
+const DEEPEST: usize = 100;
+
 /// Reads markup into nodes. Braces and brackets that open no argument, and closing braces that close nothing, are
 /// ordinary characters.
 struct Reader {
     s: Vec<char>,
     i: usize,
+    /// How many arguments are open at the reading position.
+    depth: usize,
+    /// How many scripts went into another script because both places of a pair were taken.
+    stacked: usize,
+    /// The `#` that start no command. The text around one may be read again, but it is not tried again.
+    plain: HashSet<usize>,
 }
 
 impl Reader {
@@ -517,6 +529,9 @@ impl Reader {
         Reader {
             s: text.chars().collect(),
             i: 0,
+            depth: 0,
+            stacked: 0,
+            plain: HashSet::new(),
         }
     }
 
@@ -544,13 +559,13 @@ impl Reader {
                     self.i += 2;
                     out.push(Node::Empty);
                 }
-                '^' | '_' if self.peek(1) == Some('{') => {
+                '^' | '_' if self.peek(1) == Some('{') && self.depth < DEEPEST => {
                     flush(&mut text, &mut out);
-                    self.i += 2;
-                    let arg = self.list(true);
-                    attach(&mut out, c == '^', arg);
+                    self.i += 1;
+                    let arg = self.argument().unwrap_or_default();
+                    self.attach(&mut out, c == '^', arg);
                 }
-                '#' => {
+                '#' if !self.plain.contains(&self.i) => {
                     let start = self.i;
                     match self.command() {
                         Some(node) => {
@@ -558,6 +573,7 @@ impl Reader {
                             out.push(node);
                         }
                         None => {
+                            self.plain.insert(start);
                             self.i = start + 1;
                             text.push('#');
                         }
@@ -573,13 +589,54 @@ impl Reader {
         out
     }
 
+    /// Attach a script to the last node of `list`: it becomes the base of a new script pair, or fills the free slot
+    /// of a pair; when the pair has both, the script goes to the one written last.
+    fn attach(&mut self, list: &mut Vec<Node>, sup: bool, arg: Vec<Node>) {
+        if let Some(Node::Scripts {
+            sup: up,
+            sub: down,
+            sup_last,
+            ..
+        }) = list.last_mut()
+        {
+            let slot = if sup { &mut *up } else { &mut *down };
+            if slot.is_none() {
+                *slot = Some(arg);
+                *sup_last = sup;
+            } else if let Some(last) = if *sup_last { up } else { down } {
+                if self.stacked < DEEPEST {
+                    self.stacked += 1;
+                    self.attach(last, sup, arg);
+                } else {
+                    last.extend(arg);
+                }
+            }
+            return;
+        }
+        let base = list.pop().map(Box::new);
+        let (up, down) = if sup {
+            (Some(arg), None)
+        } else {
+            (None, Some(arg))
+        };
+        list.push(Node::Scripts {
+            base,
+            sup: up,
+            sub: down,
+            sup_last: sup,
+        });
+    }
+
     /// A `{...}` argument at the reading position.
     fn argument(&mut self) -> Option<Vec<Node>> {
-        if self.peek(0) != Some('{') {
+        if self.peek(0) != Some('{') || self.depth >= DEEPEST {
             return None;
         }
         self.i += 1;
-        Some(self.list(true))
+        self.depth += 1;
+        let nodes = self.list(true);
+        self.depth -= 1;
+        Some(nodes)
     }
 
     /// A `[...]` value at the reading position.
@@ -587,7 +644,9 @@ impl Reader {
         if self.peek(0) != Some('[') {
             return None;
         }
-        let close = self.s[self.i..].iter().position(|&c| c == ']')? + self.i;
+        // no colour or number is longer than this
+        let mut rest = self.s[self.i..].iter().take(100);
+        let close = self.i + rest.position(|&c| c == ']')?;
         let v = self.s[self.i + 1..close].iter().collect();
         self.i = close + 1;
         Some(v)
@@ -662,43 +721,6 @@ impl Reader {
             },
         })
     }
-}
-
-/// Attach a script to the last node of `list`: it becomes the base of a new script pair, or fills the free slot of
-/// a pair; when the pair has both, the script goes to the one written last.
-fn attach(list: &mut Vec<Node>, sup: bool, arg: Vec<Node>) {
-    if let Some(Node::Scripts {
-        sup: up,
-        sub: down,
-        sup_last,
-        ..
-    }) = list.last_mut()
-    {
-        let slot = if sup { &mut *up } else { &mut *down };
-        if slot.is_none() {
-            *slot = Some(arg);
-            *sup_last = sup;
-        } else if let Some(last) = if *sup_last {
-            up.as_mut()
-        } else {
-            down.as_mut()
-        } {
-            attach(last, sup, arg);
-        }
-        return;
-    }
-    let base = list.pop().map(Box::new);
-    let (up, down) = if sup {
-        (Some(arg), None)
-    } else {
-        (None, Some(arg))
-    };
-    list.push(Node::Scripts {
-        base,
-        sup: up,
-        sub: down,
-        sup_last: sup,
-    });
 }
 
 // ---------------------------------------------------------------------------------------------------------------

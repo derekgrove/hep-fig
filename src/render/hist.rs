@@ -173,10 +173,9 @@ pub fn errors_e1(c: &mut Canvas, f: &Frame, bins: &[Bin], look: &ErrorLook) {
 pub fn outline(c: &mut Canvas, f: &Frame, bins: &[Bin], stroke: &Stroke) {
     let mut pts = Vec::with_capacity(2 * bins.len());
     for b in bins {
-        let y = f.py(f.uy(b.content).clamp(f.uy_min(), f.uy_max()));
-        let x = |e: f64| f.px(f.ux(e).clamp(f.ux_min(), f.ux_max()));
-        pts.push((x(b.low), y));
-        pts.push((x(b.high), y));
+        let y = f.py_inside(b.content);
+        pts.push((f.px_inside(b.low), y));
+        pts.push((f.px_inside(b.high), y));
     }
     c.polyline(&pts, stroke);
 }
