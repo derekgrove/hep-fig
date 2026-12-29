@@ -9,8 +9,6 @@ use crate::render::{Canvas, Color, Latex, Pad, Stroke};
 
 use super::Preset;
 
-/// The width of ROOT's PDF pages (20 cm) in points.
-pub(super) const PAGE_WIDTH: f64 = 566.929_133_858_267_7;
 /// TH1's default line colour (ROOT 602).
 pub(super) const HIST_LINE: Color = Color(0.0, 0.0, 0.6);
 /// ROOT draws the names of bins at this share of the axis's label size.

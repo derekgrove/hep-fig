@@ -38,20 +38,21 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::plots::{Experiment, Theme};
+use crate::files;
+use crate::plots::{Experiment, Theme, PAPER_WIDTH};
 use crate::render::axis::{linear, pixel as pix};
 use crate::render::latex::LINE_UNIT;
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Stroke};
 
-use super::painter::{self, PAGE_WIDTH};
-use super::{read, Figure, ImpactsOptions, LimitsOptions, Preset, StackFigure, Style};
+use super::painter;
+use super::{Figure, ImpactsOptions, LimitsOptions, Preset, StackFigure, Style};
 
 /// Canvas size in pixels (ROOT's drawing area of a 1200x700 TCanvas).
 const W: f64 = 1196.0;
 const H: f64 = 672.0;
 /// Points per pixel: ROOT's PDF is 20 cm wide.
-const PT: f64 = PAGE_WIDTH / W;
+const PT: f64 = PAPER_WIDTH / W;
 /// Left and right pad margins, as fractions of the canvas width: 0.07 and 0.12.
 const LEFT: f64 = 0.07;
 const RIGHT: f64 = 0.12;
@@ -429,7 +430,7 @@ impl Style for Ku {
     }
 
     fn add_processes(&mut self, path: &Path) -> Result<(), String> {
-        self.user.extend(read(path, Table::parse)?);
+        self.user.extend(files::read(path, Table::parse)?);
         Ok(())
     }
 

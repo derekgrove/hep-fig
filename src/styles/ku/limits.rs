@@ -13,7 +13,7 @@ use std::ops::Range;
 use super::xsec::XsecTable;
 use super::Ku;
 use crate::limits::{Limits, Point};
-use crate::plots::{RasterMode, Theme};
+use crate::plots::{RasterMode, Theme, PAPER_WIDTH};
 use crate::render::axis::{linear, HorizontalAxis, VerticalAxis};
 use crate::render::colors;
 use crate::render::curve::smooth_curve;
@@ -22,13 +22,13 @@ use crate::render::hist;
 use crate::render::pad::PadRect;
 use crate::render::zaxis::{self, PaletteAxis};
 use crate::render::{Canvas, Color, Stroke};
-use crate::styles::painter::{f32v, page, span, theme, Painter, PAGE_WIDTH};
+use crate::styles::painter::{f32v, page, span, theme, Painter};
 use crate::styles::{palette_named, Figure, LimitsOptions, Preset};
 
 /// The drawn canvas of `TCanvas(700, 600)`.
 const W: f64 = 696.0;
 const H: f64 = 572.0;
-const PT: f64 = PAGE_WIDTH / W;
+const PT: f64 = PAPER_WIDTH / W;
 const LEFT: f64 = 0.15;
 const RIGHT: f64 = 0.2;
 const BOTTOM: f64 = 0.15;

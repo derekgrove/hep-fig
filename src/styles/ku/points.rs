@@ -14,19 +14,19 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::plots::Experiment;
+use crate::plots::{Experiment, PAPER_WIDTH};
 use crate::render::axis;
 use crate::render::legend::{Entry, Legend};
 use crate::render::pad::PadRect;
 use crate::render::{colors, marker};
 use crate::render::{Canvas, Color};
-use crate::styles::painter::{drawable, label, theme, Painter, BIN_LABEL, PAGE_WIDTH, TILTED};
+use crate::styles::painter::{drawable, label, theme, Painter, BIN_LABEL, TILTED};
 use crate::styles::Preset;
 
 /// The drawing area of a 1600x700 TCanvas, and points per pixel.
 const W: f64 = 1596.0;
 const H: f64 = 672.0;
-const PT: f64 = PAGE_WIDTH / W;
+const PT: f64 = PAPER_WIDTH / W;
 const LEFT: f64 = 0.07;
 const RIGHT: f64 = 0.02;
 const BOTTOM: f64 = 0.20;

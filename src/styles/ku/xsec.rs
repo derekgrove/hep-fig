@@ -11,7 +11,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::styles::read;
+use crate::files;
+use crate::json;
 
 /// Sorted `(mass, cross_section)` table interpolated exponentially (log-linearly) in cross section.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,9 +23,8 @@ pub struct XsecTable {
 impl XsecTable {
     /// Load a cross-section table from a CSV, TSV, TXT, JSON, or TOML file.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let ext = ext.to_ascii_lowercase();
-        read(path, |text| Self::parse(text, &ext))
+        let ext = files::extension(path);
+        files::read(path, |text| Self::parse(text, &ext))
     }
 
     /// Parse a cross-section table given file text and extension (`json`, `toml`, or delimited text).
@@ -106,7 +106,7 @@ fn keyed(mass: &str, xsec: Option<f64>) -> Result<(f64, f64), String> {
 }
 
 fn parse_json(text: &str) -> Result<Vec<(f64, f64)>, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    let v = json::parse(text)?;
     let pair = |item: &Value| match item.as_array().map(Vec::as_slice) {
         Some([m, s, ..]) => {
             let m = m.as_f64().ok_or("mass is not a number")?;

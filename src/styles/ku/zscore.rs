@@ -18,20 +18,21 @@
 use std::f64::consts::PI;
 
 use super::Ku;
+use crate::plots::PAPER_WIDTH;
 use crate::render::axis::{linear, HorizontalAxis, VerticalAxis};
 use crate::render::graph::{self, Look, Point};
 use crate::render::hist::{self, Bin, ErrorLook};
 use crate::render::legend::{Entry, Legend};
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Stroke};
-use crate::styles::painter::{f32v, Painter, HIST_LINE, PAGE_WIDTH};
+use crate::styles::painter::{f32v, Painter, HIST_LINE};
 use crate::styles::{Figure, Preset};
 use crate::zscore::Histogram;
 
 /// The drawn canvas of `TCanvas(900, 800)`.
 const W: f64 = 896.0;
 const H: f64 = 772.0;
-const PT: f64 = PAGE_WIDTH / W;
+const PT: f64 = PAPER_WIDTH / W;
 /// Axis label and title sizes: upper pad, then lower pad.
 const UPPER_LABEL: f64 = 0.04;
 const UPPER_TITLE: f64 = 0.045;

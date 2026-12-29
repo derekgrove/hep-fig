@@ -20,13 +20,14 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::cutflow::{self, Mode, SumRow, Summation, Table, Yields};
+use crate::files;
 use crate::groups::Groups;
 use crate::json::Fields as _;
 use crate::plots::{Experiment, NamedPalette};
 use crate::render::axis::format_g;
 use crate::render::{Canvas, Color, Stroke};
 use crate::styles::painter::{f32v, text_width, theme};
-use crate::styles::{palette_named, read, Figure, Preset};
+use crate::styles::{palette_named, Figure, Preset};
 
 use super::bins::{leading_digits, risr_of, tagged};
 use super::cutflow2d::{fit_text_size, frame_width, paint, x_label_bounds, x_label_layout, Look};
@@ -95,7 +96,7 @@ impl TableLabels {
     }
 
     pub fn load(path: &Path) -> Result<TableLabels, String> {
-        read(path, TableLabels::from_json)
+        files::read(path, TableLabels::from_json)
     }
 }
 

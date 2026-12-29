@@ -21,15 +21,15 @@
 
 use std::collections::HashMap;
 
+use crate::files;
 use crate::impacts::{Impacts, Param};
+use crate::plots::PAPER_WIDTH;
 use crate::render::axis::{linear, VerticalAxis};
 use crate::render::graph::{self, Look, Point};
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Stroke};
-use crate::styles::painter::{
-    drawable, f32v, label, span, theme, Painter, BIN_LABEL, PAGE_WIDTH, VERTICAL,
-};
-use crate::styles::{read, Figure, ImpactsOptions, Preset};
+use crate::styles::painter::{drawable, f32v, label, span, theme, Painter, BIN_LABEL, VERTICAL};
+use crate::styles::{Figure, ImpactsOptions, Preset};
 
 /// The nuisance groups, one figure each in this order: name, the substrings that select a parameter (none: every
 /// parameter but `prop_*`), and whether the points go by name (otherwise by impact on r).
@@ -353,7 +353,7 @@ pub(super) fn draw(impacts: &Impacts, o: &ImpactsOptions) -> Result<Vec<Figure>,
     // scale factors need the datacard's lnN values; without a datacard every Gaussian parameter is a pull
     let absolute = !o.pulls && o.datacard.is_some();
     let (lnn, shape) = match &o.datacard {
-        Some(card) if absolute => read(card, |text| Ok(parse_datacard(text)))?,
+        Some(card) if absolute => files::read(card, |text| Ok(parse_datacard(text)))?,
         _ => Default::default(),
     };
     let wanted =
@@ -382,7 +382,7 @@ fn draw_group(entries: &[Plotted], options: &ImpactsOptions) -> Canvas {
     // the canvas is 4 x 28 pixels smaller than the window
     let (ww, wh) = canvas_request(n);
     let (cw, ch) = (ww - 4.0, wh - 28.0);
-    let pt = PAGE_WIDTH / cw;
+    let pt = PAPER_WIDTH / cw;
     let mut canvas = Canvas::new(cw, ch, pt);
     canvas.set_page((cw * pt).round(), (ch * pt).round());
     let pad = PadRect::canvas(cw, ch);

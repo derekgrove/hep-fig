@@ -3,7 +3,7 @@
 //! brackets, secondary axes, colorbars, suptitles, headers, and footnotes.
 
 use crate::plots::theme::LabelLoc;
-use crate::plots::LegendPlacement;
+use crate::plots::{LegendPlacement, PAPER_WIDTH};
 use crate::render::axis::{
     bracket_tiers_height_with_font, format_g, pixel, CategoricalAxis, TickDir,
 };
@@ -638,7 +638,7 @@ pub fn solve_layout(spec: &FigureSpec) -> SolvedLayout {
     SolvedLayout {
         width,
         height,
-        pt_per_px: 566.929_133_858_267_7 / width.max(800.0),
+        pt_per_px: PAPER_WIDTH / width.max(800.0),
         fig_pad: text.pad,
         suptitle_pos,
         fig_header_y: top.header_y,

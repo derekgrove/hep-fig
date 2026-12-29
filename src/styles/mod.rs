@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::files;
 use crate::groups::Pattern;
 use crate::json::Fields;
 use crate::plots::{Experiment, NamedPalette};
@@ -167,14 +168,8 @@ impl StackLabels {
     }
 
     pub fn load(path: &Path) -> Result<Vec<(String, StackLabels)>, String> {
-        read(path, StackLabels::from_json)
+        files::read(path, StackLabels::from_json)
     }
-}
-
-/// What `parse` makes of a text file; errors name the file.
-fn read<T>(path: &Path, parse: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The colours of a `--palette`.

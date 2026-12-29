@@ -81,6 +81,7 @@ const CASES: &[Case] = &[
     ("impacts impacts.json", &[("impacts.json", r#"{"POIs": [{"name": "r"}], "params": 3}"#)]),
     // limits: too few points for a surface, all in one place or on one line, limits nobody has
     ("limits limits.json", &[("limits.json", r#"{"sig_300_200": {"exp0": 1}}"#)]),
+    ("limits limits.json", &[("limits.json", r#"{"1e300": {"exp0": 1}, "-5": {"exp0": 2}, "0": {}}"#)]),
     ("limits limits.json", &[("limits.json", r#"{"a_300_200": {"exp0": 1}, "b_300_200": {"exp0": 2}, "c_300_200": {"exp0": null}}"#)]),
     ("limits limits.json", &[("limits.json", r#"{"a_100_100": {"exp0": 1}, "a_200_200": {"exp0": 2}, "a_300_300": {"exp0": 3}, "a_400_400": {"exp0": 0.5}}"#)]),
     ("limits limits.json", &[("limits.json", r#"{"a_300_100": {"exp0": 0, "obs": -1}, "a_300_200": {"exp0": 1e300, "obs": 1e-300}, "a_400_100": {"exp0": 1e-300, "obs": 1e300}, "a_400_250": {"exp0": -1, "obs": 0}}"#)]),
