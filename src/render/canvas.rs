@@ -45,11 +45,6 @@ impl Color {
         let [r, g, b] = rgb.map(|v| v as f64 / 255.0);
         Color(r, g, b)
     }
-
-    fn svg(self) -> String {
-        let c = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        format!("#{:02x}{:02x}{:02x}", c(self.0), c(self.1), c(self.2))
-    }
 }
 
 /// Line end-cap style for stroked paths.
@@ -137,19 +132,6 @@ impl Stroke {
     pub fn round(&self) -> StrokeStyle {
         StrokeStyle::from(self).round()
     }
-
-    fn svg(&self) -> String {
-        let mut s = format!(
-            "fill=\"none\" stroke=\"{}\" stroke-width=\"{:.4}\" stroke-linecap=\"butt\" stroke-linejoin=\"miter\"",
-            self.color.svg(),
-            self.width
-        );
-        if let Some(d) = &self.dash {
-            let d: Vec<String> = d.iter().map(|v| format!("{v:.4}")).collect();
-            let _ = write!(s, " stroke-dasharray=\"{}\"", d.join(" "));
-        }
-        s
-    }
 }
 
 /// Extended stroke specification adding configurable [`LineCap`], [`LineJoin`], and stroke opacity.
@@ -177,12 +159,7 @@ impl From<Stroke> for StrokeStyle {
 
 impl From<&Stroke> for StrokeStyle {
     fn from(stroke: &Stroke) -> StrokeStyle {
-        StrokeStyle {
-            stroke: stroke.clone(),
-            cap: LineCap::Butt,
-            join: LineJoin::Miter,
-            alpha: 1.0,
-        }
+        StrokeStyle::from(stroke.clone())
     }
 }
 
@@ -207,46 +184,47 @@ impl StrokeStyle {
     }
 
     /// Set both `LineCap::Round` and `LineJoin::Round`.
-    pub fn round(mut self) -> Self {
-        self.cap = LineCap::Round;
-        self.join = LineJoin::Round;
-        self
-    }
-
-    fn svg(&self) -> String {
-        let mut s = format!(
-            "fill=\"none\" stroke=\"{}\" stroke-width=\"{:.4}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"",
-            self.stroke.color.svg(),
-            self.stroke.width,
-            self.cap.svg(),
-            self.join.svg(),
-        );
-        if let Some(d) = &self.stroke.dash {
-            let d: Vec<String> = d.iter().map(|v| format!("{v:.4}")).collect();
-            let _ = write!(s, " stroke-dasharray=\"{}\"", d.join(" "));
-        }
-        if self.alpha < 1.0 {
-            let _ = write!(s, " stroke-opacity=\"{:.4}\"", self.alpha.clamp(0.0, 1.0));
-        }
-        s
+    pub fn round(self) -> Self {
+        self.with_cap(LineCap::Round).with_join(LineJoin::Round)
     }
 }
 
-/// The largest image made, in pixels: 4 GiB of memory.
-const MOST_PIXELS: u64 = 1 << 30;
-
-/// The figure being drawn.
-pub struct Canvas {
-    width: f64,
-    height: f64,
-    pt_per_px: f64,
-    /// Page size in points (at least the drawing's); the drawing sits in its lower-left corner.
-    page: (f64, f64),
-    /// The page's top-left corner in drawing pixels, when the page is a crop of the drawing.
-    view: Option<(f64, f64)>,
-    body: String,
-    clips: String,
-    next_id: usize,
+/// Append the text of `{v:.4}`. Nearly every number of a figure goes through here; for one of ordinary size, exact
+/// arithmetic in 64 bits is several times faster than the general formatter.
+fn push_number(out: &mut String, v: f64) {
+    if v.is_nan() || v.abs() >= 1e12 {
+        let _ = write!(out, "{v:.4}");
+        return;
+    }
+    // |v| in ten-thousandths is its mantissa times 625, over 2 to the power `shift`
+    let bits = v.to_bits();
+    let scaled = ((bits & ((1 << 52) - 1)) | (1 << 52)) * 625;
+    let shift = 1071 - ((bits >> 52) & 0x7ff);
+    let mut units = 0;
+    if shift < 64 {
+        units = scaled >> shift;
+        let (rest, half) = (scaled & ((1 << shift) - 1), 1 << (shift - 1));
+        // a tie goes to the even digit
+        if rest > half || (rest == half && units % 2 == 1) {
+            units += 1;
+        }
+    }
+    if v.is_sign_negative() {
+        out.push('-');
+    }
+    // the digits from the last to the first, at least one of them before the point
+    let mut text = [0u8; 20];
+    let mut start = text.len();
+    while units > 0 || text.len() - start < 6 {
+        if text.len() - start == 4 {
+            start -= 1;
+            text[start] = b'.';
+        }
+        start -= 1;
+        text[start] = b'0' + (units % 10) as u8;
+        units /= 10;
+    }
+    out.extend(text[start..].iter().map(|&b| b as char));
 }
 
 /// Whether an XML document may hold `c` at all.
@@ -274,47 +252,190 @@ fn is_joining(c: char) -> bool {
             | '↚' | '↛' | '↮' | '⇎' | '≉' | '≮'..='≱')
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+/// Append `c`, escaped when XML gives it a meaning.
+fn push_escaped(out: &mut String, c: char) {
+    match c {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        '"' => out.push_str("&quot;"),
+        c => out.push(c),
+    }
+}
+
+/// An SVG element being written: the attributes one after the other, then [`Element::end`].
+struct Element<'a>(&'a mut String);
+
+impl<'a> Element<'a> {
+    fn new(out: &'a mut String, tag: &str) -> Element<'a> {
+        out.push('<');
+        out.push_str(tag);
+        Element(out)
+    }
+
+    /// Close the element, with nothing inside it.
+    fn end(self) {
+        self.0.push_str("/>\n");
+    }
+
+    /// Text as it is.
+    fn raw(self, text: &str) -> Self {
+        self.0.push_str(text);
+        self
+    }
+
+    fn number(self, name: &str, value: f64) -> Self {
+        let e = self.raw(" ").raw(name).raw("=\"");
+        push_number(e.0, value);
+        e.raw("\"")
+    }
+
+    /// The corner and size of a rectangle.
+    fn place(self, x: f64, y: f64, w: f64, h: f64) -> Self {
+        self.number("x", x)
+            .number("y", y)
+            .number("width", w)
+            .number("height", h)
+    }
+
+    /// A turn of `angle` degrees counter-clockwise about (x, y).
+    fn rotate(self, angle: f64, x: f64, y: f64) -> Self {
+        let e = self.raw(" transform=\"rotate(");
+        push_number(e.0, -angle);
+        for v in [x, y] {
+            e.0.push(' ');
+            push_number(e.0, v);
+        }
+        e.raw(")\"")
+    }
+
+    fn points(self, pts: &[(f64, f64)]) -> Self {
+        let e = self.raw(" points=\"");
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            if i > 0 {
+                e.0.push(' ');
+            }
+            push_number(e.0, x);
+            e.0.push(',');
+            push_number(e.0, y);
+        }
+        e.raw("\"")
+    }
+
+    fn color(self, name: &str, color: Color) -> Self {
+        let e = self.raw(" ").raw(name).raw("=\"#");
+        for v in [color.0, color.1, color.2] {
+            let byte = (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+            let digits = [byte / 16, byte % 16];
+            e.0.extend(digits.map(|d| char::from_digit(d, 16).unwrap_or('0')));
+        }
+        e.raw("\"")
+    }
+
+    fn fill(self, fill: Option<Color>) -> Self {
+        match fill {
+            Some(color) => self.color("fill", color),
+            None => self.raw(" fill=\"none\""),
+        }
+    }
+
+    /// A fill of the given opacity: none at 0, no opacity written from 1 on.
+    fn fill_alpha(self, fill: Option<(Color, f64)>) -> Self {
+        match fill {
+            Some((color, alpha)) if alpha >= 1.0 => self.fill(Some(color)),
+            Some((_, alpha)) if alpha <= 0.0 => self.fill(None),
+            Some((color, alpha)) => self.fill(Some(color)).number("fill-opacity", alpha),
+            None => self.fill(None),
+        }
+    }
+
+    fn pen(self, stroke: &Stroke, cap: LineCap, join: LineJoin) -> Self {
+        let mut e = self
+            .color("stroke", stroke.color)
+            .number("stroke-width", stroke.width)
+            .raw(" stroke-linecap=\"")
+            .raw(cap.svg())
+            .raw("\" stroke-linejoin=\"")
+            .raw(join.svg())
+            .raw("\"");
+        if let Some(dash) = &stroke.dash {
+            e = e.raw(" stroke-dasharray=\"");
+            for (i, &v) in dash.iter().enumerate() {
+                if i > 0 {
+                    e.0.push(' ');
+                }
+                push_number(e.0, v);
+            }
+            e = e.raw("\"");
+        }
+        e
+    }
+
+    /// The outline of a shape, if it has one.
+    fn outline(self, stroke: Option<&Stroke>) -> Self {
+        match stroke {
+            Some(stroke) => self.pen(stroke, LineCap::Butt, LineJoin::Miter),
+            None => self.raw(" stroke=\"none\""),
+        }
+    }
+
+    /// A line without a fill.
+    fn stroke(self, stroke: &Stroke) -> Self {
+        self.fill(None).outline(Some(stroke))
+    }
+
+    fn style(self, style: &StrokeStyle) -> Self {
+        self.fill(None)
+            .pen(&style.stroke, style.cap, style.join)
+            .opacity("stroke-opacity", style.alpha)
+    }
+
+    /// An opacity, written when it is below 1.
+    fn opacity(self, name: &str, alpha: f64) -> Self {
+        if alpha < 1.0 {
+            self.number(name, alpha)
+        } else {
+            self
+        }
+    }
+}
+
+/// The largest image made, in pixels: 4 GiB of memory.
+const MOST_PIXELS: u64 = 1 << 30;
+
+/// The figure being drawn.
+pub struct Canvas {
+    width: f64,
+    height: f64,
+    pt_per_px: f64,
+    /// Page size in points (at least the drawing's); the drawing sits in its lower-left corner.
+    page: (f64, f64),
+    /// The page's top-left corner in drawing pixels, when the page is a crop of the drawing.
+    view: Option<(f64, f64)>,
+    body: String,
+    clips: String,
+    next_id: usize,
 }
 
 pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
+        let byte = |i: usize| chunk.get(i).copied().unwrap_or(0) as usize;
+        let bits = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            out.push(if i <= chunk.len() {
+                TABLE[(bits >> shift) & 63] as char
+            } else {
+                '='
+            });
+        }
     }
     out
 }
 
-fn points(pts: &[(f64, f64)]) -> String {
-    let mut s = String::new();
-    for (i, (x, y)) in pts.iter().enumerate() {
-        let _ = write!(s, "{}{:.4},{:.4}", if i == 0 { "" } else { " " }, x, y);
-    }
-    s
-}
-
-/// Build an SVG closed-ring subpath (`M ... L ... Z`) from a polygon ring with at least 3 vertices.
-fn append_ring_path(out: &mut String, pts: &[(f64, f64)]) {
+/// Append a closed subpath (`M ... L ... Z`) through the vertices of a ring; nothing when it has fewer than 3.
+fn push_ring(out: &mut String, pts: &[(f64, f64)]) {
     if pts.len() < 3 {
         return;
     }
@@ -322,78 +443,44 @@ fn append_ring_path(out: &mut String, pts: &[(f64, f64)]) {
         out.push(' ');
     }
     for (i, &(x, y)) in pts.iter().enumerate() {
-        if i == 0 {
-            let _ = write!(out, "M{x:.4} {y:.4}");
-        } else {
-            let _ = write!(out, " L{x:.4} {y:.4}");
-        }
+        out.push_str(if i == 0 { "M" } else { " L" });
+        push_number(out, x);
+        out.push(' ');
+        push_number(out, y);
     }
     out.push('Z');
-}
-
-/// Build an SVG path `d` combining one or more closed polygon rings.
-fn polygons_path(rings: &[Vec<(f64, f64)>]) -> String {
-    let mut d = String::new();
-    for ring in rings {
-        append_ring_path(&mut d, ring);
-    }
-    d
-}
-
-/// Parsed hatch pattern counts (repeated characters scale spacing cleanly by count).
-#[derive(Default)]
-struct HatchCounts {
-    slash: usize,
-    bslash: usize,
-    vert: usize,
-    horiz: usize,
-    dot: usize,
-    circle: usize,
-    large_circle: bool,
-}
-
-impl HatchCounts {
-    fn parse(pattern: &str) -> HatchCounts {
-        let mut h = HatchCounts::default();
-        for ch in pattern.chars() {
-            match ch {
-                '/' => h.slash += 1,
-                '\\' => h.bslash += 1,
-                'x' | 'X' => {
-                    h.slash += 1;
-                    h.bslash += 1;
-                }
-                '|' => h.vert += 1,
-                '-' => h.horiz += 1,
-                '+' => {
-                    h.vert += 1;
-                    h.horiz += 1;
-                }
-                '.' => h.dot += 1,
-                'o' => h.circle += 1,
-                'O' => {
-                    h.circle += 1;
-                    h.large_circle = true;
-                }
-                _ => {}
-            }
-        }
-        h
-    }
-
-    fn is_empty(&self) -> bool {
-        self.slash == 0
-            && self.bslash == 0
-            && self.vert == 0
-            && self.horiz == 0
-            && self.dot == 0
-            && self.circle == 0
-    }
 }
 
 /// `from`, `from + step`, ... for as long as adding a step still makes a larger number.
 pub(super) fn steps(from: f64, step: f64) -> impl Iterator<Item = f64> {
     std::iter::successors(Some(from), move |v| Some(v + step).filter(|next| next > v))
+}
+
+/// How often a hatch pattern names each kind of line and dot: a mark repeated is set that much denser.
+struct Hatch {
+    slash: usize,
+    backslash: usize,
+    vertical: usize,
+    horizontal: usize,
+    dot: usize,
+    circle: usize,
+    large_circle: bool,
+}
+
+impl Hatch {
+    /// The pattern's marks, if it has any.
+    fn parse(pattern: &str) -> Option<Hatch> {
+        let count = |marks: &str| pattern.chars().filter(|&c| marks.contains(c)).count();
+        (count("/\\xX|-+.oO") > 0).then(|| Hatch {
+            slash: count("/xX"),
+            backslash: count("\\xX"),
+            vertical: count("|+"),
+            horizontal: count("-+"),
+            dot: count("."),
+            circle: count("oO"),
+            large_circle: count("O") > 0,
+        })
+    }
 }
 
 impl Canvas {
@@ -475,28 +562,34 @@ impl Canvas {
         0.75 / self.pt_per_px
     }
 
+    fn element(&mut self, tag: &str) -> Element<'_> {
+        Element::new(&mut self.body, tag)
+    }
+
+    fn line_element(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Element<'_> {
+        self.element("line")
+            .number("x1", x1)
+            .number("y1", y1)
+            .number("x2", x2)
+            .number("y2", y2)
+    }
+
     pub fn line(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, stroke: &Stroke) {
-        let _ = writeln!(
-            self.body,
-            "<line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\" {}/>",
-            stroke.svg()
-        );
+        self.line_element(x1, y1, x2, y2).stroke(stroke).end();
     }
 
     /// A line drawn with stroke opacity `alpha` (`0..1`).
     pub fn line_alpha(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, stroke: &Stroke, alpha: f64) {
         if alpha >= 1.0 {
-            self.line(x1, y1, x2, y2, stroke);
-            return;
+            return self.line(x1, y1, x2, y2, stroke);
         }
         if alpha <= 0.0 {
             return;
         }
-        let _ = writeln!(
-            self.body,
-            "<line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\" {} stroke-opacity=\"{alpha:.4}\"/>",
-            stroke.svg()
-        );
+        self.line_element(x1, y1, x2, y2)
+            .stroke(stroke)
+            .number("stroke-opacity", alpha)
+            .end();
     }
 
     /// A line drawn with extended [`StrokeStyle`] (configurable cap, join, and opacity).
@@ -512,40 +605,29 @@ impl Canvas {
         if style.alpha <= 0.0 {
             return;
         }
-        let _ = writeln!(
-            self.body,
-            "<line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\" {}/>",
-            style.svg()
-        );
+        self.line_element(x1, y1, x2, y2).style(&style).end();
     }
 
     pub fn polyline(&mut self, pts: &[(f64, f64)], stroke: &Stroke) {
         if pts.len() < 2 {
             return;
         }
-        let _ = writeln!(
-            self.body,
-            "<polyline points=\"{}\" {}/>",
-            points(pts),
-            stroke.svg()
-        );
+        self.element("polyline").points(pts).stroke(stroke).end();
     }
 
     /// A polyline drawn with stroke opacity `alpha` (`0..1`).
     pub fn polyline_alpha(&mut self, pts: &[(f64, f64)], stroke: &Stroke, alpha: f64) {
+        if alpha >= 1.0 {
+            return self.polyline(pts, stroke);
+        }
         if pts.len() < 2 || alpha <= 0.0 {
             return;
         }
-        if alpha >= 1.0 {
-            self.polyline(pts, stroke);
-            return;
-        }
-        let _ = writeln!(
-            self.body,
-            "<polyline points=\"{}\" {} stroke-opacity=\"{alpha:.4}\"/>",
-            points(pts),
-            stroke.svg()
-        );
+        self.element("polyline")
+            .points(pts)
+            .stroke(stroke)
+            .number("stroke-opacity", alpha)
+            .end();
     }
 
     /// A polyline drawn with extended [`StrokeStyle`] (configurable cap, join, and opacity).
@@ -554,12 +636,7 @@ impl Canvas {
         if pts.len() < 2 || style.alpha <= 0.0 {
             return;
         }
-        let _ = writeln!(
-            self.body,
-            "<polyline points=\"{}\" {}/>",
-            points(pts),
-            style.svg()
-        );
+        self.element("polyline").points(pts).style(&style).end();
     }
 
     /// A filled polygon (even-odd rule, no outline).
@@ -567,12 +644,11 @@ impl Canvas {
         if pts.len() < 3 {
             return;
         }
-        let _ = writeln!(
-            self.body,
-            "<polygon points=\"{}\" fill=\"{}\" fill-rule=\"evenodd\" stroke=\"none\"/>",
-            points(pts),
-            color.svg()
-        );
+        self.element("polygon")
+            .points(pts)
+            .fill(Some(color))
+            .raw(" fill-rule=\"evenodd\" stroke=\"none\"")
+            .end();
     }
 
     /// A filled polygon drawn with opacity `alpha` (ROOT's transparent colours, `TColor::GetColorTransparent`).
@@ -580,12 +656,12 @@ impl Canvas {
         if pts.len() < 3 {
             return;
         }
-        let _ = writeln!(
-            self.body,
-            "<polygon points=\"{}\" fill=\"{}\" fill-opacity=\"{alpha:.4}\" fill-rule=\"evenodd\" stroke=\"none\"/>",
-            points(pts),
-            color.svg()
-        );
+        self.element("polygon")
+            .points(pts)
+            .fill(Some(color))
+            .number("fill-opacity", alpha)
+            .raw(" fill-rule=\"evenodd\" stroke=\"none\"")
+            .end();
     }
 
     /// A closed outline (ROOT's `PaintPolyLine` of a closed shape, e.g. a marker).
@@ -593,12 +669,7 @@ impl Canvas {
         if pts.len() < 2 {
             return;
         }
-        let _ = writeln!(
-            self.body,
-            "<polygon points=\"{}\" {}/>",
-            points(pts),
-            stroke.svg()
-        );
+        self.element("polygon").points(pts).stroke(stroke).end();
     }
 
     /// A closed outline drawn with extended [`StrokeStyle`] (configurable cap, join, and opacity).
@@ -607,12 +678,7 @@ impl Canvas {
         if pts.len() < 2 || style.alpha <= 0.0 {
             return;
         }
-        let _ = writeln!(
-            self.body,
-            "<polygon points=\"{}\" {}/>",
-            points(pts),
-            style.svg()
-        );
+        self.element("polygon").points(pts).style(&style).end();
     }
 
     /// A rectangle (x, y is the top-left corner), filled and/or outlined.
@@ -625,14 +691,11 @@ impl Canvas {
         fill: Option<Color>,
         stroke: Option<&Stroke>,
     ) {
-        let fill = fill.map_or("none".to_string(), |c| c.svg());
-        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| {
-            s.svg().replacen("fill=\"none\" ", "", 1)
-        });
-        let _ = writeln!(
-            self.body,
-            "<rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\" fill=\"{fill}\" {stroke}/>"
-        );
+        self.element("rect")
+            .place(x, y, w, h)
+            .fill(fill)
+            .outline(stroke)
+            .end();
     }
 
     /// A rectangle with optional translucent fill `(color, alpha)` and optional outline.
@@ -645,19 +708,11 @@ impl Canvas {
         fill: Option<(Color, f64)>,
         stroke: Option<&Stroke>,
     ) {
-        let fill_attr = match fill {
-            None => "fill=\"none\"".to_string(),
-            Some((c, a)) if a >= 1.0 => format!("fill=\"{}\"", c.svg()),
-            Some((_, a)) if a <= 0.0 => "fill=\"none\"".to_string(),
-            Some((c, a)) => format!("fill=\"{}\" fill-opacity=\"{a:.4}\"", c.svg()),
-        };
-        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| {
-            s.svg().replacen("fill=\"none\" ", "", 1)
-        });
-        let _ = writeln!(
-            self.body,
-            "<rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\" {fill_attr} {stroke}/>"
-        );
+        self.element("rect")
+            .place(x, y, w, h)
+            .fill_alpha(fill)
+            .outline(stroke)
+            .end();
     }
 
     /// A rounded rectangle (`rx` corner radius in pixels) with optional translucent fill and
@@ -678,19 +733,13 @@ impl Canvas {
             return;
         }
         let r = rx.max(0.0).min(0.5 * w).min(0.5 * h);
-        let fill_attr = match fill {
-            None => "fill=\"none\"".to_string(),
-            Some(_) if fill_alpha <= 0.0 => "fill=\"none\"".to_string(),
-            Some(c) if fill_alpha >= 1.0 => format!("fill=\"{}\"", c.svg()),
-            Some(c) => format!("fill=\"{}\" fill-opacity=\"{fill_alpha:.4}\"", c.svg()),
-        };
-        let stroke_attr = stroke.map_or("stroke=\"none\"".to_string(), |s| {
-            s.svg().replacen("fill=\"none\" ", "", 1)
-        });
-        let _ = writeln!(
-            self.body,
-            "<rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\" rx=\"{r:.4}\" ry=\"{r:.4}\" {fill_attr} {stroke_attr}/>"
-        );
+        self.element("rect")
+            .place(x, y, w, h)
+            .number("rx", r)
+            .number("ry", r)
+            .fill_alpha(fill.map(|color| (color, fill_alpha)))
+            .outline(stroke)
+            .end();
     }
 
     /// Draw an arrow from `(x1, y1)` to `(x2, y2)` with filled triangular arrowhead(s) of length
@@ -718,7 +767,6 @@ impl Canvas {
             return;
         }
         let (ux, uy) = (dx / len, dy / len);
-        let (nx, ny) = (-uy, ux);
         let max_hl = if both_ends { 0.45 * len } else { 0.90 * len };
         let hl = head_len.max(0.0).min(max_hl);
         let hw = 0.5 * head_w.max(0.0);
@@ -734,45 +782,34 @@ impl Canvas {
         } else {
             0.0
         };
-        let total_trim = if both_ends { 2.0 * trim } else { trim };
-        if len > total_trim + 1e-6 {
-            let (sx1, sy1) = if both_ends && hl > 0.0 {
-                (x1 + ux * trim, y1 + uy * trim)
-            } else {
-                (x1, y1)
-            };
-            let (sx2, sy2) = if hl > 0.0 {
-                (x2 - ux * trim, y2 - uy * trim)
-            } else {
-                (x2, y2)
-            };
-            self.line_styled(sx1, sy1, sx2, sy2, style.clone());
+        let (xa, ya, start_trim) = if both_ends {
+            (x1 + ux * trim, y1 + uy * trim, trim)
+        } else {
+            (x1, y1, 0.0)
+        };
+        if len > trim + start_trim + 1e-6 {
+            self.line_element(xa, ya, x2 - ux * trim, y2 - uy * trim)
+                .style(&style)
+                .end();
         }
-
         if hl > 0.0 && hw > 0.0 {
-            let col = style.stroke.color;
-            let alpha = style.alpha;
-            let end_head = [
-                (x2, y2),
-                (x2 - ux * hl + nx * hw, y2 - uy * hl + ny * hw),
-                (x2 - ux * hl - nx * hw, y2 - uy * hl - ny * hw),
-            ];
-            if alpha >= 1.0 {
-                self.fill(&end_head, col);
-            } else {
-                self.fill_alpha(&end_head, col, alpha);
-            }
-            if both_ends {
-                let start_head = [
-                    (x1, y1),
-                    (x1 + ux * hl + nx * hw, y1 + uy * hl + ny * hw),
-                    (x1 + ux * hl - nx * hw, y1 + uy * hl - ny * hw),
+            let (color, alpha) = (style.stroke.color, style.alpha);
+            // a tip and the way back from it along the shaft
+            let mut head = |x: f64, y: f64, bx: f64, by: f64| {
+                let points = [
+                    (x, y),
+                    (x + bx * hl - uy * hw, y + by * hl + ux * hw),
+                    (x + bx * hl + uy * hw, y + by * hl - ux * hw),
                 ];
                 if alpha >= 1.0 {
-                    self.fill(&start_head, col);
+                    self.fill(&points, color);
                 } else {
-                    self.fill_alpha(&start_head, col, alpha);
+                    self.fill_alpha(&points, color, alpha);
                 }
+            };
+            head(x2, y2, -ux, -uy);
+            if both_ends {
+                head(x1, y1, ux, uy);
             }
         }
     }
@@ -799,35 +836,21 @@ impl Canvas {
         let (px, py) = (-fy, fx);
         let half_len = 0.5 * size;
         let half_w = 0.42 * size;
-        let pts = [
-            (cx + half_len * fx, cy + half_len * fy),
-            (
-                cx - half_len * fx + half_w * px,
-                cy - half_len * fy + half_w * py,
-            ),
-            (
-                cx - half_len * fx - half_w * px,
-                cy - half_len * fy - half_w * py,
-            ),
-        ];
-        let fill_attr = fill.map_or("none".to_string(), |c| c.svg());
-        let stroke_attr = stroke.map_or("stroke=\"none\"".to_string(), |s| {
-            s.svg().replacen("fill=\"none\" ", "", 1)
-        });
-        let _ = writeln!(
-            self.body,
-            "<polygon points=\"{}\" fill=\"{fill_attr}\" {stroke_attr}/>",
-            points(&pts)
-        );
+        let (back_x, back_y) = (cx - half_len * fx, cy - half_len * fy);
+        self.element("polygon")
+            .points(&[
+                (cx + half_len * fx, cy + half_len * fy),
+                (back_x + half_w * px, back_y + half_w * py),
+                (back_x - half_w * px, back_y - half_w * py),
+            ])
+            .fill(fill)
+            .outline(stroke)
+            .end();
     }
 
     /// An SVG path (`d` in canvas pixels), filled and/or stroked: ROOT's markers and curves.
     pub fn path(&mut self, d: &str, fill: Option<Color>, stroke: Option<&Stroke>) {
-        let fill = fill.map_or("none".to_string(), |c| c.svg());
-        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| {
-            s.svg().replacen("fill=\"none\" ", "", 1)
-        });
-        let _ = writeln!(self.body, "<path d=\"{d}\" fill=\"{fill}\" {stroke}/>");
+        self.path_element(d).fill(fill).outline(stroke).end();
     }
 
     /// An SVG path with optional translucent fill `(color, alpha)`, optional even-odd fill rule
@@ -839,21 +862,20 @@ impl Canvas {
         stroke: Option<&Stroke>,
         even_odd: bool,
     ) {
-        let fill_attr = match fill {
-            None => "fill=\"none\"".to_string(),
-            Some((c, a)) if a >= 1.0 => format!("fill=\"{}\"", c.svg()),
-            Some((_, a)) if a <= 0.0 => "fill=\"none\"".to_string(),
-            Some((c, a)) => format!("fill=\"{}\" fill-opacity=\"{a:.4}\"", c.svg()),
-        };
         let rule = if even_odd {
             " fill-rule=\"evenodd\""
         } else {
             ""
         };
-        let stroke = stroke.map_or("stroke=\"none\"".to_string(), |s| {
-            s.svg().replacen("fill=\"none\" ", "", 1)
-        });
-        let _ = writeln!(self.body, "<path d=\"{d}\" {fill_attr}{rule} {stroke}/>");
+        self.path_element(d)
+            .fill_alpha(fill)
+            .raw(rule)
+            .outline(stroke)
+            .end();
+    }
+
+    fn path_element(&mut self, d: &str) -> Element<'_> {
+        self.element("path").raw(" d=\"").raw(d).raw("\"")
     }
 
     /// Embed a lossless zlib-compressed PNG image inside the SVG/PDF at `(x, y, w, h)` canvas pixels.
@@ -883,14 +905,16 @@ impl Canvas {
         let mut pixmap =
             tiny_skia::Pixmap::new(px_w, px_h).ok_or("failed to allocate raster pixmap")?;
         pixmap.data_mut().copy_from_slice(rgba);
-        let png_bytes = pixmap
+        let png = pixmap
             .encode_png()
             .map_err(|e| format!("raster PNG encode failed: {e}"))?;
-        let b64 = base64_encode(&png_bytes);
-        let _ = writeln!(
-            self.body,
-            "<image x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\" preserveAspectRatio=\"none\" image-rendering=\"pixelated\" href=\"data:image/png;base64,{b64}\"/>"
-        );
+        self.element("image")
+            .place(x, y, w, h)
+            .raw(" preserveAspectRatio=\"none\" image-rendering=\"pixelated\"")
+            .raw(" href=\"data:image/png;base64,")
+            .raw(&base64_encode(&png))
+            .raw("\"")
+            .end();
         Ok(())
     }
 
@@ -910,12 +934,18 @@ impl Canvas {
         }
     }
 
+    fn circle_element(&mut self, cx: f64, cy: f64, r: f64) -> Element<'_> {
+        self.element("circle")
+            .number("cx", cx)
+            .number("cy", cy)
+            .number("r", r)
+    }
+
     pub fn circle(&mut self, cx: f64, cy: f64, r: f64, color: Color) {
-        let _ = writeln!(
-            self.body,
-            "<circle cx=\"{cx:.4}\" cy=\"{cy:.4}\" r=\"{r:.4}\" fill=\"{}\" stroke=\"none\"/>",
-            color.svg()
-        );
+        self.circle_element(cx, cy, r)
+            .fill(Some(color))
+            .outline(None)
+            .end();
     }
 
     /// Text with its baseline starting at (x, y), turned `angle` degrees counter-clockwise about that point.
@@ -935,82 +965,62 @@ impl Canvas {
         if text.trim().is_empty() {
             return;
         }
-        let rotate = if angle != 0.0 {
-            format!(" transform=\"rotate({:.4} {x:.4} {y:.4})\"", -angle)
-        } else {
-            String::new()
-        };
-        let needs_liberation = |c: char| -> bool {
+        // Liberation Sans has the characters the face lacks, and angle brackets shaped like Helvetica's
+        let borrowed = |c: char| {
             (face.is_sans() && matches!(c, '<' | '>'))
                 || (!fonts::has_glyph(c, face) && fonts::has_liberation_glyph(c))
         };
         // usvg loses letters, or panics, when a span after the first has a cluster of several glyphs. A text that
         // may have one there is a single span, for which usvg picks the fonts itself.
         let in_spans = text
-            .find(needs_liberation)
+            .find(borrowed)
             .is_some_and(|start| !text[start..].contains(is_joining));
-        let body = if in_spans {
-            let reset_style = matches!(
-                face,
-                Face::SansBold | Face::SansItalic | Face::SansBoldItalic
-            );
-            let tspan_open = if reset_style {
-                "<tspan font-family=\"Liberation Sans\" font-weight=\"normal\" font-style=\"normal\">"
-            } else {
-                "<tspan font-family=\"Liberation Sans\">"
-            };
-            let mut out = String::with_capacity(text.len() + 32);
-            let mut buf = String::new();
-            let mut in_lib = false;
-            for ch in text.chars() {
-                let lib = needs_liberation(ch);
-                if lib != in_lib && !buf.is_empty() {
-                    if in_lib {
-                        out.push_str(tspan_open);
-                        out.push_str(&escape(&buf));
-                        out.push_str("</tspan>");
-                    } else {
-                        out.push_str(&escape(&buf));
-                    }
-                    buf.clear();
-                }
-                in_lib = lib;
-                buf.push(ch);
-            }
-            if !buf.is_empty() {
-                if in_lib {
-                    out.push_str(tspan_open);
-                    out.push_str(&escape(&buf));
-                    out.push_str("</tspan>");
-                } else {
-                    out.push_str(&escape(&buf));
-                }
-            }
-            out
-        } else {
-            escape(&text)
-        };
+
+        let mut e = self
+            .element("text")
+            .number("x", x)
+            .number("y", y)
+            .raw(" ")
+            .raw(face.svg_attributes())
+            .number("font-size", size);
         // rustybuzz leaves a right-to-left run in the wrong order when it must not kern, and usvg then panics
-        let kerning = if text.contains(is_right_to_left) {
-            ""
-        } else {
-            " style=\"font-kerning:none\""
+        if !text.contains(is_right_to_left) {
+            e = e.raw(" style=\"font-kerning:none\"");
+        }
+        e = e.color("fill", color);
+        if angle != 0.0 {
+            e = e.rotate(angle, x, y);
+        }
+        let out = e.raw(">").0;
+        let upright = match face {
+            Face::SansBold | Face::SansItalic | Face::SansBoldItalic => {
+                " font-weight=\"normal\" font-style=\"normal\""
+            }
+            _ => "",
         };
-        let _ = writeln!(
-            self.body,
-            "<text x=\"{x:.4}\" y=\"{y:.4}\" {} font-size=\"{size:.4}\"{kerning} fill=\"{}\"{rotate}>{body}</text>",
-            face.svg_attributes(),
-            color.svg(),
-        );
+        let mut inside = false;
+        for c in text.chars() {
+            if in_spans && borrowed(c) != inside {
+                inside = !inside;
+                if inside {
+                    out.push_str("<tspan font-family=\"Liberation Sans\"");
+                    out.push_str(upright);
+                    out.push('>');
+                } else {
+                    out.push_str("</tspan>");
+                }
+            }
+            push_escaped(out, c);
+        }
+        if inside {
+            out.push_str("</tspan>");
+        }
+        out.push_str("</text>\n");
     }
 
     /// Begin an SVG group rotated `angle` degrees counter-clockwise about `(cx, cy)`.
     pub fn begin_rotate(&mut self, angle: f64, cx: f64, cy: f64) {
-        let _ = writeln!(
-            self.body,
-            "<g transform=\"rotate({:.4} {cx:.4} {cy:.4})\">",
-            -angle
-        );
+        self.element("g").rotate(angle, cx, cy).raw(">\n");
     }
 
     /// Close the innermost SVG `<g>` group.
@@ -1018,15 +1028,21 @@ impl Canvas {
         self.body.push_str("</g>\n");
     }
 
+    /// Clip what follows to the shape `write` adds to the clip path, until `end_clip`.
+    fn begin_clip_to(&mut self, write: impl FnOnce(&mut String)) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let _ = write!(self.clips, "<clipPath id=\"c{id}\">");
+        write(&mut self.clips);
+        self.clips.push_str("/></clipPath>\n");
+        let _ = writeln!(self.body, "<g clip-path=\"url(#c{id})\">");
+    }
+
     /// Clip what follows to a rectangle until `end_clip`.
     pub fn begin_clip(&mut self, x: f64, y: f64, w: f64, h: f64) {
-        let id = format!("c{}", self.next_id);
-        self.next_id += 1;
-        let _ = writeln!(
-            self.clips,
-            "<clipPath id=\"{id}\"><rect x=\"{x:.4}\" y=\"{y:.4}\" width=\"{w:.4}\" height=\"{h:.4}\"/></clipPath>"
-        );
-        let _ = writeln!(self.body, "<g clip-path=\"url(#{id})\">");
+        self.begin_clip_to(|out| {
+            Element::new(out, "rect").place(x, y, w, h);
+        });
     }
 
     /// Clip what follows to an arbitrary SVG path `d` until `end_clip`.
@@ -1034,51 +1050,46 @@ impl Canvas {
     /// Sets both `fill-rule` and `clip-rule` (`evenodd` or `nonzero`) so `resvg`, `svg2pdf`, and
     /// all standalone SVG viewers respect multi-ring holes identically.
     pub fn begin_clip_path(&mut self, d: &str, even_odd: bool) {
-        let id = format!("c{}", self.next_id);
-        self.next_id += 1;
         let rule = if even_odd { "evenodd" } else { "nonzero" };
-        if d.trim().is_empty() {
-            let _ = writeln!(
-                self.clips,
-                "<clipPath id=\"{id}\"><rect x=\"0\" y=\"0\" width=\"0\" height=\"0\"/></clipPath>"
-            );
-        } else {
-            let _ = writeln!(
-                self.clips,
-                "<clipPath id=\"{id}\"><path d=\"{d}\" fill-rule=\"{rule}\" clip-rule=\"{rule}\"/></clipPath>"
-            );
-        }
-        let _ = writeln!(self.body, "<g clip-path=\"url(#{id})\">");
+        self.begin_clip_to(|out| {
+            let _ = if d.trim().is_empty() {
+                write!(out, "<rect x=\"0\" y=\"0\" width=\"0\" height=\"0\"")
+            } else {
+                write!(
+                    out,
+                    "<path d=\"{d}\" fill-rule=\"{rule}\" clip-rule=\"{rule}\""
+                )
+            };
+        });
     }
 
     /// Clip what follows to a single polygon ring until `end_clip`.
     pub fn begin_clip_polygon(&mut self, pts: &[(f64, f64)]) {
         let mut d = String::new();
-        append_ring_path(&mut d, pts);
+        push_ring(&mut d, pts);
         self.begin_clip_path(&d, false);
     }
 
     /// Clip what follows to one or more polygon rings (e.g., an annulus or exclusion band with
     /// holes when `even_odd == true`) until `end_clip`.
     pub fn begin_clip_polygons(&mut self, rings: &[Vec<(f64, f64)>], even_odd: bool) {
-        let d = polygons_path(rings);
+        let mut d = String::new();
+        for ring in rings {
+            push_ring(&mut d, ring);
+        }
         self.begin_clip_path(&d, even_odd);
     }
 
     pub fn end_clip(&mut self) {
-        self.body.push_str("</g>\n");
+        self.end_group();
     }
 
-    /// Emit pure-vector hatch strokes and/or stipple dots covering bounding box
-    /// `[xmin, xmax] × [ymin, ymax]` (intended to run inside an active clip group).
-    #[allow(clippy::too_many_arguments)]
-    fn draw_hatch_in_bbox(
+    /// Emit pure-vector hatch strokes and/or stipple dots covering the box (x0, y0, x1, y1)
+    /// (intended to run inside an active clip group).
+    fn draw_hatch(
         &mut self,
-        xmin: f64,
-        ymin: f64,
-        xmax: f64,
-        ymax: f64,
-        counts: &HatchCounts,
+        (x0, y0, x1, y1): (f64, f64, f64, f64),
+        hatch: &Hatch,
         color: Color,
         line_width: f64,
         spacing: f64,
@@ -1087,81 +1098,81 @@ impl Canvas {
         let pad = line_width + 1.0;
         // what lies a hundred canvases away is not worth hatching
         let far = 100.0 * (self.width + self.height);
-        let (x0, y0) = ((xmin - pad).max(-far), (ymin - pad).max(-far));
-        let (x1, y1) = ((xmax + pad).min(far), (ymax + pad).min(far));
-        let diag = (x1 - x0).hypot(y1 - y0);
-        let min_step = (diag / 2000.0).max(0.5);
-        let col_svg = color.svg();
-        let stroke_op = if alpha < 1.0 {
-            format!(" stroke-opacity=\"{:.4}\"", alpha.clamp(0.0, 1.0))
-        } else {
-            String::new()
-        };
-
-        // each family of lines at the spacing its count asks for, none finer than `min_step`
+        let (x0, y0) = ((x0 - pad).max(-far), (y0 - pad).max(-far));
+        let (x1, y1) = ((x1 + pad).min(far), (y1 + pad).min(far));
+        // each kind of mark at the spacing its count asks for, but no more than about 2000 lines or a million dots
+        let min_step = ((x1 - x0).hypot(y1 - y0) / 2000.0).max(0.5);
         let step = |count: usize| (spacing / count as f64).max(min_step);
+        let min_lattice = ((x1 - x0) * (y1 - y0) / 1e6).sqrt();
         // the multiples of a step from the one at or below `from` up to `to`
         let multiples = |from: f64, to: f64, step: f64| {
             steps((from / step).floor() * step, step).take_while(move |&v| v <= to + 1e-9)
         };
-        let mut lines_d = String::new();
-        if counts.slash > 0 {
+
+        let mut lines = String::new();
+        let mut segment = |xa: f64, ya: f64, xb: f64, yb: f64| {
+            for (mark, v) in [('M', xa), (' ', ya), ('L', xb), (' ', yb)] {
+                lines.push(mark);
+                push_number(&mut lines, v);
+            }
+        };
+        if hatch.slash > 0 {
             // up to the right: x + y = c
-            for c in multiples(x0 + y0, x1 + y1, step(counts.slash) * SQRT_2) {
+            for c in multiples(x0 + y0, x1 + y1, step(hatch.slash) * SQRT_2) {
                 let (xa, xb) = (x0.max(c - y1), x1.min(c - y0));
                 if xb > xa + 1e-6 {
-                    let _ = write!(lines_d, "M{xa:.4} {:.4}L{xb:.4} {:.4}", c - xa, c - xb);
+                    segment(xa, c - xa, xb, c - xb);
                 }
             }
         }
-        if counts.bslash > 0 {
+        if hatch.backslash > 0 {
             // down to the right: y - x = c
-            for c in multiples(y0 - x1, y1 - x0, step(counts.bslash) * SQRT_2) {
+            for c in multiples(y0 - x1, y1 - x0, step(hatch.backslash) * SQRT_2) {
                 let (xa, xb) = (x0.max(y0 - c), x1.min(y1 - c));
                 if xb > xa + 1e-6 {
-                    let _ = write!(lines_d, "M{xa:.4} {:.4}L{xb:.4} {:.4}", xa + c, xb + c);
+                    segment(xa, xa + c, xb, xb + c);
                 }
             }
         }
-        if counts.vert > 0 {
-            for x in multiples(x0, x1, step(counts.vert)).filter(|&x| x >= x0 - 1e-6) {
-                let _ = write!(lines_d, "M{x:.4} {y0:.4}L{x:.4} {y1:.4}");
+        if hatch.vertical > 0 {
+            for x in multiples(x0, x1, step(hatch.vertical)).filter(|&x| x >= x0 - 1e-6) {
+                segment(x, y0, x, y1);
             }
         }
-        if counts.horiz > 0 {
-            for y in multiples(y0, y1, step(counts.horiz)).filter(|&y| y >= y0 - 1e-6) {
-                let _ = write!(lines_d, "M{x0:.4} {y:.4}L{x1:.4} {y:.4}");
+        if hatch.horizontal > 0 {
+            for y in multiples(y0, y1, step(hatch.horizontal)).filter(|&y| y >= y0 - 1e-6) {
+                segment(x0, y, x1, y);
             }
         }
-
-        if !lines_d.is_empty() {
-            let _ = writeln!(
-                self.body,
-                "<path d=\"{lines_d}\" fill=\"none\" stroke=\"{col_svg}\" stroke-width=\"{line_width:.4}\" stroke-linecap=\"butt\"{stroke_op}/>"
-            );
+        if !lines.is_empty() {
+            self.path_element(&lines)
+                .fill(None)
+                .color("stroke", color)
+                .number("stroke-width", line_width)
+                .raw(" stroke-linecap=\"butt\"")
+                .opacity("stroke-opacity", alpha)
+                .end();
         }
 
-        // at most about a million dots
-        let lattice = ((x1 - x0) * (y1 - y0) / 1e6).sqrt();
-        if counts.dot > 0 {
-            let step = step(counts.dot).max(lattice);
+        if hatch.dot > 0 {
+            let step = step(hatch.dot).max(min_lattice);
             let r = (line_width * 0.9).max(0.9).min(0.32 * step);
-            let fill_op = if alpha < 1.0 {
-                format!(" fill-opacity=\"{:.4}\"", alpha.clamp(0.0, 1.0))
-            } else {
-                String::new()
-            };
-            let _ = writeln!(self.body, "<g fill=\"{col_svg}\"{fill_op} stroke=\"none\">");
+            self.element("g")
+                .fill(Some(color))
+                .opacity("fill-opacity", alpha)
+                .raw(" stroke=\"none\">\n");
             self.stipple((x0, y0, x1, y1), step, r);
         }
-        if counts.circle > 0 {
-            let step = step(counts.circle).max(lattice);
-            let scale = if counts.large_circle { 0.28 } else { 0.20 };
+        if hatch.circle > 0 {
+            let step = step(hatch.circle).max(min_lattice);
+            let scale = if hatch.large_circle { 0.28 } else { 0.20 };
             let r = (step * scale).max(line_width * 1.1).min(0.40 * step);
-            let _ = writeln!(
-                self.body,
-                "<g fill=\"none\" stroke=\"{col_svg}\" stroke-width=\"{line_width:.4}\"{stroke_op}>"
-            );
+            self.element("g")
+                .fill(None)
+                .color("stroke", color)
+                .number("stroke-width", line_width)
+                .opacity("stroke-opacity", alpha)
+                .raw(">\n");
             self.stipple((x0, y0, x1, y1), step, r);
         }
     }
@@ -1179,22 +1190,15 @@ impl Canvas {
             if y < y0 - r || y > y1 + r {
                 continue;
             }
-            let shift = if j.rem_euclid(2) == 1 {
-                0.5 * step
-            } else {
-                0.0
-            };
+            let shift = if j % 2 == 0 { 0.0 } else { 0.5 * step };
             for i in around(x0, x1) {
                 let x = i as f64 * step + shift;
                 if x >= x0 - r && x <= x1 + r {
-                    let _ = writeln!(
-                        self.body,
-                        "<circle cx=\"{x:.4}\" cy=\"{y:.4}\" r=\"{r:.4}\"/>"
-                    );
+                    self.circle_element(x, y, r).end();
                 }
             }
         }
-        self.body.push_str("</g>\n");
+        self.end_group();
     }
 
     /// Fill one or more polygon rings with a pure-vector `<clipPath>`-clipped hatch pattern.
@@ -1225,35 +1229,20 @@ impl Canvas {
         if alpha <= 0.0 || spacing <= 0.0 || line_width <= 0.0 {
             return;
         }
-        let counts = HatchCounts::parse(pattern);
-        if counts.is_empty() {
+        let Some(hatch) = Hatch::parse(pattern) else {
             return;
-        }
-        let (mut xmin, mut ymin) = (f64::INFINITY, f64::INFINITY);
-        let (mut xmax, mut ymax) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        let mut any_ring = false;
-        for ring in rings {
-            if ring.len() < 3 {
-                continue;
-            }
-            any_ring = true;
-            for &(x, y) in ring {
-                if x.is_finite() && y.is_finite() {
-                    xmin = xmin.min(x);
-                    ymin = ymin.min(y);
-                    xmax = xmax.max(x);
-                    ymax = ymax.max(y);
-                }
+        };
+        let mut bbox = (f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY);
+        for &(x, y) in rings.iter().filter(|ring| ring.len() >= 3).flatten() {
+            if x.is_finite() && y.is_finite() {
+                bbox = (bbox.0.min(x), bbox.1.min(y), bbox.2.max(x), bbox.3.max(y));
             }
         }
-        if !(any_ring && xmin < xmax && ymin < ymax) {
-            return;
+        if bbox.0 < bbox.2 && bbox.1 < bbox.3 {
+            self.begin_clip_polygons(rings, even_odd);
+            self.draw_hatch(bbox, &hatch, color, line_width, spacing, alpha);
+            self.end_clip();
         }
-        self.begin_clip_polygons(rings, even_odd);
-        self.draw_hatch_in_bbox(
-            xmin, ymin, xmax, ymax, &counts, color, line_width, spacing, alpha,
-        );
-        self.end_clip();
     }
 
     /// Fill a single polygon with a pure-vector `<clipPath>`-clipped hatch pattern.
@@ -1267,18 +1256,8 @@ impl Canvas {
         spacing: f64,
         alpha: f64,
     ) {
-        if pts.len() < 3 {
-            return;
-        }
-        self.hatch_polygons(
-            &[pts.to_vec()],
-            false,
-            pattern,
-            color,
-            line_width,
-            spacing,
-            alpha,
-        );
+        let ring = [pts.to_vec()];
+        self.hatch_polygons(&ring, false, pattern, color, line_width, spacing, alpha);
     }
 
     /// Fill a rectangle `(x, y, w, h)` with a pure-vector `<clipPath>`-clipped hatch pattern.
@@ -1298,23 +1277,12 @@ impl Canvas {
         if w <= 0.0 || h <= 0.0 || alpha <= 0.0 || spacing <= 0.0 || line_width <= 0.0 {
             return;
         }
-        let counts = HatchCounts::parse(pattern);
-        if counts.is_empty() {
-            return;
+        if let Some(hatch) = Hatch::parse(pattern) {
+            self.begin_clip(x, y, w, h);
+            let bbox = (x, y, x + w, y + h);
+            self.draw_hatch(bbox, &hatch, color, line_width, spacing, alpha);
+            self.end_clip();
         }
-        self.begin_clip(x, y, w, h);
-        self.draw_hatch_in_bbox(
-            x,
-            y,
-            x + w,
-            y + h,
-            &counts,
-            color,
-            line_width,
-            spacing,
-            alpha,
-        );
-        self.end_clip();
     }
 
     /// The figure as an SVG document (text as text), sized to the page in pixels.
@@ -1363,15 +1331,11 @@ impl Canvas {
 
     /// Render this single canvas to PDF bytes.
     pub fn to_pdf(&self) -> Result<Vec<u8>, String> {
-        let tree = self.tree()?;
-        svg2pdf::to_pdf(
-            &tree,
-            svg2pdf::ConversionOptions::default(),
-            svg2pdf::PageOptions {
-                dpi: (72.0 / self.pt_per_px) as f32,
-            },
-        )
-        .map_err(|e| format!("{e:?}"))
+        let page = svg2pdf::PageOptions {
+            dpi: (72.0 / self.pt_per_px) as f32,
+        };
+        svg2pdf::to_pdf(&self.tree()?, svg2pdf::ConversionOptions::default(), page)
+            .map_err(|e| format!("{e:?}"))
     }
 
     /// Render this single canvas to PNG bytes at `dpi` pixels per inch of the page.
@@ -1390,31 +1354,34 @@ impl Canvas {
             coordinates_precision: 3,
             ..usvg::WriteOptions::default()
         };
+        let s = tree.to_string(&options);
         // The page size in points (so viewers show it at the PDF's size), with a viewBox
         // mapping the pixel coordinates onto that page.
-        let s = tree.to_string(&options);
-        let size = tree.size();
-        let header = svg_header(size.width() as f64, size.height() as f64, self.page);
+        let (size, page) = (tree.size(), self.page);
+        let mut out = format!(
+            "<svg width=\"{:.3}pt\" height=\"{:.3}pt\" viewBox=\"0 0 {} {}\"",
+            page.0,
+            page.1,
+            size.width() as f64,
+            size.height() as f64
+        );
         let end = s.find('>').ok_or("usvg wrote no SVG element")?;
-        let keep: String = s[..end]
-            .split(' ')
-            .skip(1)
-            .filter(|a| {
-                !a.starts_with("width=") && !a.starts_with("height=") && !a.starts_with("viewBox=")
-            })
-            .map(|a| format!(" {a}"))
-            .collect();
-        Ok(format!("{header}{keep}{}", &s[end..]))
+        for attribute in s[..end].split(' ').skip(1) {
+            if !["width=", "height=", "viewBox="]
+                .iter()
+                .any(|name| attribute.starts_with(name))
+            {
+                out.push(' ');
+                out.push_str(attribute);
+            }
+        }
+        out.push_str(&s[end..]);
+        Ok(out)
     }
 
     /// Save as PDF, PNG (`dpi` pixels per inch of the page) or SVG, by the file extension.
     pub fn save(&self, path: &Path, dpi: f64) -> Result<(), String> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let bytes = match ext.as_str() {
+        let bytes = match extension(path).as_str() {
             "pdf" => self.to_pdf()?,
             "png" => self.to_png(dpi)?,
             "svg" => self.to_svg_outlined()?.into_bytes(),
@@ -1475,6 +1442,12 @@ pub fn pages_to_pdf(pages: &[Canvas]) -> Result<Vec<u8>, String> {
     Ok(pdf.finish())
 }
 
+/// The file extension in small letters, empty when there is none.
+fn extension(path: &Path) -> String {
+    let extension = path.extension().and_then(|e| e.to_str());
+    extension.unwrap_or("").to_ascii_lowercase()
+}
+
 /// Create the parent directory and write the file.
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -1491,15 +1464,11 @@ pub fn save_pages(
     path: &Path,
     dpi: f64,
 ) -> Result<Vec<std::path::PathBuf>, String> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
     if pages.len() == 1 {
         pages[0].save(path, dpi)?;
         return Ok(vec![path.to_path_buf()]);
     }
+    let ext = extension(path);
     if ext != "pdf" {
         let stem = path
             .file_stem()
@@ -1517,14 +1486,6 @@ pub fn save_pages(
     Ok(vec![path.to_path_buf()])
 }
 
-/// The opening of an SVG element `w` x `h` user units shown at `page` points.
-fn svg_header(w: f64, h: f64, page: (f64, f64)) -> String {
-    format!(
-        "<svg width=\"{:.3}pt\" height=\"{:.3}pt\" viewBox=\"0 0 {w} {h}\"",
-        page.0, page.1
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1533,6 +1494,49 @@ mod tests {
     fn base64_fills_up_with_equal_signs() {
         let texts = ["", "M", "Ma", "Man", "Many"].map(|text| base64_encode(text.as_bytes()));
         assert_eq!(texts, ["", "TQ==", "TWE=", "TWFu", "TWFueQ=="]);
+    }
+
+    #[test]
+    fn numbers_as_the_formatter_writes_them() {
+        let same = |v: f64| {
+            let mut text = String::new();
+            push_number(&mut text, v);
+            assert_eq!(text, format!("{v:.4}"), "{v:e}");
+        };
+        // every kind of bit pattern, and numbers of the size figures have: smooth, near ties and on them
+        let mut bits = 1u64;
+        for i in 0..200_000u64 {
+            bits = bits
+                .wrapping_mul(0x5851_f42d_4c95_7f2d)
+                .wrapping_add(0x1405_7b7e_f767_814f);
+            same(f64::from_bits(bits));
+            let v = (bits >> 11) as f64 / (1u64 << 53) as f64 * 2000.0 - 1000.0;
+            same(v);
+            same((v * 1e4).round() / 1e4);
+            same((v * 1e5).round() / 1e5);
+            same((v * 32.0).round() / 32.0);
+            same(i as f64 / 32.0 * 1e-3);
+            same(v * 1e9);
+        }
+        for v in [
+            0.0,
+            5e-5,
+            0.03125,
+            0.09375,
+            1e12,
+            999_999_999_999.999_9,
+            f64::MIN_POSITIVE,
+            5e-324,
+        ] {
+            for v in [v, v.next_up(), v.next_down()] {
+                same(v);
+                same(-v);
+            }
+        }
+        for v in [f64::MAX, f64::INFINITY, f64::NAN] {
+            same(v);
+            same(-v);
+        }
     }
 
     #[test]
@@ -1671,7 +1675,15 @@ mod tests {
     #[test]
     fn stroke_style_caps_joins_and_polyline_alpha() {
         let base = Stroke::solid(Color::BLACK, 2.5);
-        assert_eq!(StrokeStyle::from(&base).svg(), base.svg());
+        let line = |draw: &dyn Fn(&mut Canvas)| {
+            let mut c = Canvas::new(100.0, 100.0, 1.0);
+            draw(&mut c);
+            c.svg()
+        };
+        assert_eq!(
+            line(&|c| c.line_styled(1.0, 2.0, 3.0, 4.0, StrokeStyle::from(&base))),
+            line(&|c| c.line(1.0, 2.0, 3.0, 4.0, &base))
+        );
 
         let rounded = base.round().with_alpha(0.6);
         let mut c = Canvas::new(100.0, 100.0, 1.0);
