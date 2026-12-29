@@ -370,6 +370,8 @@ pub struct Interpolator {
     pts: Vec<[f64; 2]>,
     z: Vec<f64>,
     tris: Vec<[usize; 3]>,
+    /// Where a point may be inside each triangle: its extent along x and y, widened by [`BOX`].
+    boxes: Vec<[(f64, f64); 2]>,
     sx: Scale,
     sy: Scale,
 }
@@ -392,10 +394,15 @@ impl Interpolator {
         } else {
             triangulate(&pts)
         };
-        let z = z.to_vec();
+        let extent = |t: &[usize; 3], axis: usize| {
+            let (lo, hi) = bounds(t.iter().map(|&k| pts[k][axis]));
+            (lo - BOX, hi + BOX)
+        };
+        let boxes = tris.iter().map(|t| [extent(t, 0), extent(t, 1)]);
         Interpolator {
+            boxes: boxes.collect(),
             pts,
-            z,
+            z: z.to_vec(),
             tris,
             sx,
             sy,
@@ -413,16 +420,11 @@ impl Interpolator {
     /// from the lowest. A point on an edge or a corner takes the first triangle (in sorted order) that holds it.
     pub fn interpolate(&self, x: f64, y: f64) -> f64 {
         let q = [self.sx.apply(x), self.sy.apply(y)];
-        for t in &self.tris {
-            let corners = t.map(|k| self.pts[k]);
-            let outside = |i: usize| {
-                let (lo, hi) = bounds(corners.iter().map(|p| p[i]));
-                q[i] < lo - BOX || q[i] > hi + BOX
-            };
-            if outside(0) || outside(1) {
+        for (t, [(left, right), (low, high)]) in self.tris.iter().zip(&self.boxes) {
+            if q[0] < *left || q[0] > *right || q[1] < *low || q[1] > *high {
                 continue;
             }
-            let w = weights(q, corners);
+            let w = weights(q, t.map(|k| self.pts[k]));
             if w.iter().all(|&w| w > INSIDE) {
                 return w[0] * self.z[t[0]] + w[1] * self.z[t[1]] + w[2] * self.z[t[2]];
             }
