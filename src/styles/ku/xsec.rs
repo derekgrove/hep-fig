@@ -11,6 +11,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::styles::read;
+
 /// Sorted `(mass, cross_section)` table interpolated exponentially (log-linearly) in cross section.
 #[derive(Debug, Clone, PartialEq)]
 pub struct XsecTable {
@@ -20,13 +22,9 @@ pub struct XsecTable {
 impl XsecTable {
     /// Load a cross-section table from a CSV, TSV, TXT, JSON, or TOML file.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        Self::parse(&text, &ext).map_err(|e| format!("{}: {e}", path.display()))
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let ext = ext.to_ascii_lowercase();
+        read(path, |text| Self::parse(text, &ext))
     }
 
     /// Parse a cross-section table given file text and extension (`json`, `toml`, or delimited text).
@@ -48,22 +46,18 @@ impl XsecTable {
     /// Interpolated cross section at `mass`: exponential (straight in log) between neighbouring points, 0 outside
     /// the table's mass range or on non-finite input.
     pub fn at(&self, mass: f64) -> f64 {
-        if !mass.is_finite() || self.points.is_empty() {
+        let (Some(&(low, sigma)), Some(&(high, _))) = (self.points.first(), self.points.last())
+        else {
+            return 0.0;
+        };
+        if !(low..=high).contains(&mass) {
             return 0.0;
         }
-        let first = self.points[0].0;
-        let last = self.points[self.points.len() - 1].0;
-        if !(first..=last).contains(&mass) {
-            return 0.0;
+        let k = self.points.partition_point(|&(m, _)| m < mass);
+        if k == 0 {
+            return sigma;
         }
-        if self.points.len() == 1 {
-            return self.points[0].1;
-        }
-        let k = self.points.partition_point(|&(m, _)| m < mass).max(1);
         let ((m0, s0), (m1, s1)) = (self.points[k - 1], self.points[k]);
-        if (m1 - m0).abs() <= 1e-12 {
-            return s0;
-        }
         let falloff = (s0 / s1).ln() / (m1 - m0);
         s0 * (-(falloff * (mass - m0))).exp()
     }
@@ -102,65 +96,48 @@ fn parse_delimited(text: &str) -> Result<Vec<(f64, f64)>, String> {
     Ok(out)
 }
 
+/// The entry of a map from mass to cross section.
+fn keyed(mass: &str, xsec: Option<f64>) -> Result<(f64, f64), String> {
+    let m = mass
+        .parse()
+        .map_err(|_| format!("mass key `{mass}` is not a number"))?;
+    let s = xsec.ok_or(format!("xsec for mass `{mass}` is not a number"))?;
+    Ok((m, s))
+}
+
 fn parse_json(text: &str) -> Result<Vec<(f64, f64)>, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-    let mut out = Vec::new();
-    if let Some(obj) = v.as_object() {
-        for (k, val) in obj {
-            let m: f64 = k
-                .parse()
-                .map_err(|_| format!("mass key `{k}` is not a number"))?;
-            let s = val
-                .as_f64()
-                .ok_or_else(|| format!("xsec for mass `{k}` is not a number"))?;
-            out.push((m, s));
+    let pair = |item: &Value| match item.as_array().map(Vec::as_slice) {
+        Some([m, s, ..]) => {
+            let m = m.as_f64().ok_or("mass is not a number")?;
+            Ok((m, s.as_f64().ok_or("xsec is not a number")?))
         }
-    } else if let Some(arr) = v.as_array() {
-        for item in arr {
-            let pair = item
-                .as_array()
-                .filter(|a| a.len() >= 2)
-                .ok_or("expected [mass, xsec] pairs")?;
-            let m = pair[0].as_f64().ok_or("mass is not a number")?;
-            let s = pair[1].as_f64().ok_or("xsec is not a number")?;
-            out.push((m, s));
-        }
-    } else {
-        return Err("expected JSON object {\"mass\": xsec} or array [[mass, xsec], ...]".into());
+        _ => Err("expected [mass, xsec] pairs".to_string()),
+    };
+    match &v {
+        Value::Object(map) => map.iter().map(|(m, s)| keyed(m, s.as_f64())).collect(),
+        Value::Array(list) => list.iter().map(pair).collect(),
+        _ => Err("expected JSON object {\"mass\": xsec} or array [[mass, xsec], ...]".into()),
     }
-    Ok(out)
 }
 
 fn parse_toml(text: &str) -> Result<Vec<(f64, f64)>, String> {
     let v: toml::Value = text.parse().map_err(|e| format!("not valid TOML: {e}"))?;
-    let mut out = Vec::new();
     let num = |val: &toml::Value| {
-        val.as_float()
-            .or_else(|| val.as_integer().map(|i| i as f64))
+        let whole = val.as_integer().map(|i| i as f64);
+        val.as_float().or(whole)
     };
-    if let Some(table) = v.get("xsec").and_then(toml::Value::as_table) {
-        for (k, val) in table {
-            let m: f64 = k
-                .parse()
-                .map_err(|_| format!("mass key `{k}` is not a number"))?;
-            let s = num(val).ok_or_else(|| format!("xsec for mass `{k}` is not a number"))?;
-            out.push((m, s));
-        }
-    }
-    if let Some(points) = v.get("point").and_then(toml::Value::as_array) {
-        for item in points {
-            let m = item
-                .get("mass")
-                .and_then(num)
-                .ok_or("[[point]] missing numeric `mass`")?;
-            let s = item
-                .get("xsec")
-                .and_then(num)
-                .ok_or("[[point]] missing numeric `xsec`")?;
-            out.push((m, s));
-        }
-    }
-    Ok(out)
+    let map = v.get("xsec").and_then(toml::Value::as_table);
+    let map = map.into_iter().flatten();
+    let list = v.get("point").and_then(toml::Value::as_array);
+    let list = list.into_iter().flatten().map(|item| {
+        let field = |key: &str| {
+            let value = item.get(key).and_then(num);
+            value.ok_or(format!("[[point]] missing numeric `{key}`"))
+        };
+        Ok((field("mass")?, field("xsec")?))
+    });
+    map.map(|(m, s)| keyed(m, num(s))).chain(list).collect()
 }
 
 #[cfg(test)]
