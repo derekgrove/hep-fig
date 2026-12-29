@@ -24,7 +24,7 @@ use crate::render::hist::{self, Bin, ErrorLook};
 use crate::render::legend::{Entry, Legend};
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Stroke};
-use crate::styles::painter::{drawable, f32v, Painter, HIST_LINE, PAGE_WIDTH};
+use crate::styles::painter::{f32v, Painter, HIST_LINE, PAGE_WIDTH};
 use crate::styles::{Figure, Preset};
 use crate::zscore::Histogram;
 
@@ -45,10 +45,10 @@ pub(super) fn draw(ku: &Ku, h: &Histogram) -> Result<Vec<Figure>, String> {
     if h.bins() == 0 {
         return Err(format!("{}: no bins", h.name));
     }
-    // a bin that no axis can show counts as empty
+    // a bin that holds no number, or one the axis cannot reach beyond, counts as empty
     let mut h = h.clone();
     for v in h.contents.iter_mut().chain(&mut h.sumw2) {
-        if !drawable(*v) {
+        if !(1.25 * *v).is_finite() {
             *v = 0.0;
         }
     }
