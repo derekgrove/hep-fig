@@ -889,14 +889,6 @@ impl Block {
     }
 }
 
-/// Width, height above and depth below the baseline of a plain run (`fonts::extent` reports the distance of the
-/// ink's bottom from the baseline either way; a leading blank, whose box is empty, pins it to the baseline).
-fn ink(text: &str, face: Face, px: f64) -> (f64, f64, f64) {
-    let e = fonts::extent(text, face, px);
-    let pinned = fonts::extent(&format!(" {text}"), face, px);
-    (e.width, e.ascent.max(0.0), pinned.descent)
-}
-
 /// What an ASCII character stands for in the Symbol font's encoding (Adobe's standard Symbol encoding: letters are
 /// Greek, a few signs are mathematical ones); other characters are themselves.
 fn symbol_encoded(c: char) -> char {
@@ -930,7 +922,7 @@ impl Typesetter<'_> {
 
     fn text(&self, text: &str, face: Face, st: &Style, x: f64, turned: bool) -> Block {
         let px = self.pad.px(st.size);
-        let (width, over, under) = ink(text, face, px);
+        let (width, over, under) = fonts::ink(text, face, px);
         let piece = Piece::Text {
             x,
             y: 0.0,
@@ -972,7 +964,7 @@ impl Typesetter<'_> {
                 Some(b)
             }
             '∼' => {
-                let (w, over, _) = ink("~", Face::Sans, px);
+                let (w, over, _) = fonts::ink("~", Face::Sans, px);
                 let piece = Piece::Text {
                     x: 0.0,
                     y: 0.04 * px,
@@ -991,7 +983,7 @@ impl Typesetter<'_> {
             }
             '≃' => {
                 let px_t = (0.92 * px).max(1.0);
-                let (tw, _, _) = ink("~", Face::Sans, px_t);
+                let (tw, _, _) = fonts::ink("~", Face::Sans, px_t);
                 let w = tw.max(0.58 * px);
                 let mut b = Block {
                     width: w,
@@ -1015,8 +1007,8 @@ impl Typesetter<'_> {
                 let angle_ch = if c == '≲' { "<" } else { ">" };
                 let px_a = (0.80 * px).max(1.0);
                 let px_t = (0.84 * px).max(1.0);
-                let (aw, _, _) = ink(angle_ch, Face::Sans, px_a);
-                let (tw, _, _) = ink("~", Face::Sans, px_t);
+                let (aw, _, _) = fonts::ink(angle_ch, Face::Sans, px_a);
+                let (tw, _, _) = fonts::ink("~", Face::Sans, px_t);
                 let w = aw.max(tw).max(0.58 * px);
                 let pieces = vec![
                     Piece::Text {
@@ -1047,7 +1039,7 @@ impl Typesetter<'_> {
             }
             '≪' | '≫' => {
                 let angle_ch = if c == '≪' { "<" } else { ">" };
-                let (aw, over, under) = ink(angle_ch, Face::Sans, px);
+                let (aw, over, under) = fonts::ink(angle_ch, Face::Sans, px);
                 let step = 0.36 * px;
                 let pieces = vec![
                     Piece::Text {
@@ -1390,7 +1382,7 @@ impl Typesetter<'_> {
                     st.font.face()
                 };
                 let px = self.pad.px(st.size);
-                let (tw, _, below) = ink("~", face, px);
+                let (tw, _, below) = fonts::ink("~", face, px);
                 // Measure unrounded ink bounds so small script sizes don't accumulate whole-pixel
                 // floor/ceil drift that detaches `~` above glyphs like `χ`.
                 let bottom = if below > 0.0 {
