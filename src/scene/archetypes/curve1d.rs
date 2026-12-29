@@ -6,14 +6,15 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::json::Fields as _;
 use crate::plots::clopper_pearson;
 use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 
 use super::{
     build_legend_value, copy_figure_meta, copy_if_present, f64_slice_to_json, parse_f64_vec,
-    parse_opt_f64_vec, parse_range, parse_root_object, push_annotations, push_arrows, push_hlines,
-    push_hspans, push_vlines, push_vspans, resolve_sym_or_asym,
+    parse_opt_f64_vec, parse_root_object, push_annotations, push_arrows, push_hlines, push_hspans,
+    push_vlines, push_vspans, resolve_sym_or_asym,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema curve1d`.
@@ -190,7 +191,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     }
 
     // 2. General bands (vertical `(x, y_lo, y_hi)`, horizontal `(y, x_lo, x_hi)`, or `polygons`)
-    if let Some(arr) = obj.get("bands").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("bands") {
         for (bi, bv) in arr.iter().enumerate() {
             let b_obj = bv
                 .as_object()
@@ -209,7 +210,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     }
 
     // 3. Curves
-    if let Some(arr) = obj.get("curves").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("curves") {
         for (ci, cv) in arr.iter().enumerate() {
             let c_obj = cv
                 .as_object()
@@ -217,7 +218,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             let mut layer = c_obj.clone();
             layer.insert("kind".into(), json!("curve"));
             layer.entry("zorder").or_insert_with(|| json!(8.0));
-            let is_y2 = c_obj.get("axis").and_then(Value::as_str).is_some_and(|a| {
+            let is_y2 = c_obj.str_at("axis").is_some_and(|a| {
                 matches!(
                     a.trim().to_ascii_lowercase().as_str(),
                     "y2" | "right" | "secondary"
@@ -241,11 +242,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     style: c_obj.get("style").cloned(),
                     width: c_obj.get("width").cloned(),
                     marker: c_obj.get("marker").cloned(),
-                    label: c_obj
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    label: c_obj.string_at("label"),
                     is_y2,
                 });
             }
@@ -254,7 +251,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     }
 
     // 4. Points (data / spectrum / efficiency w/ stat error bars, syst boxes, & Clopper-Pearson)
-    if let Some(arr) = obj.get("points").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("points") {
         for (pi, pv) in arr.iter().enumerate() {
             let p_obj = pv
                 .as_object()
@@ -271,85 +268,78 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 .and_then(|m| m.get("total"))
                 .or_else(|| p_obj.get("total"));
 
-            let (values, err_lo, err_hi, error_mode_str) = if let (Some(pv_a), Some(tv_a)) =
-                (passed_v, total_v)
-            {
-                let passed = parse_f64_vec(pv_a, &format!("points[{pi}].passed"))?;
-                let total = parse_f64_vec(tv_a, &format!("points[{pi}].total"))?;
-                if passed.len() != total.len() {
-                    return Err(format!(
-                        "points[{pi}]: passed length ({}) != total length ({})",
-                        passed.len(),
-                        total.len()
-                    ));
-                }
-                let mut effs = Vec::with_capacity(passed.len());
-                let mut el = Vec::with_capacity(passed.len());
-                let mut eh = Vec::with_capacity(passed.len());
-                for (&k, &n) in passed.iter().zip(&total) {
-                    let (e, lo, hi) = clopper_pearson(k, n);
-                    effs.push(e);
-                    el.push(lo);
-                    eh.push(hi);
-                }
-                (effs, el, eh, "explicit".to_string())
-            } else {
-                let raw_vals = p_obj
-                    .get("values")
-                    .or_else(|| p_obj.get("y"))
-                    .ok_or_else(|| {
+            let (values, err_lo, err_hi, error_mode_str) =
+                if let (Some(pv_a), Some(tv_a)) = (passed_v, total_v) {
+                    let passed = parse_f64_vec(pv_a, &format!("points[{pi}].passed"))?;
+                    let total = parse_f64_vec(tv_a, &format!("points[{pi}].total"))?;
+                    if passed.len() != total.len() {
+                        return Err(format!(
+                            "points[{pi}]: passed length ({}) != total length ({})",
+                            passed.len(),
+                            total.len()
+                        ));
+                    }
+                    let mut effs = Vec::with_capacity(passed.len());
+                    let mut el = Vec::with_capacity(passed.len());
+                    let mut eh = Vec::with_capacity(passed.len());
+                    for (&k, &n) in passed.iter().zip(&total) {
+                        let (e, lo, hi) = clopper_pearson(k, n);
+                        effs.push(e);
+                        el.push(lo);
+                        eh.push(hi);
+                    }
+                    (effs, el, eh, "explicit".to_string())
+                } else {
+                    let raw_vals = p_obj.first_of(&["values", "y"]).ok_or_else(|| {
                         format!("points[{pi}] missing \"values\" (or \"y\" / \"clopper_pearson\")")
                     })?;
-                let vals = parse_f64_vec(raw_vals, &format!("points[{pi}].values"))?;
-                let n = vals.len();
-                let explicit = resolve_sym_or_asym(
-                    pv,
-                    n,
-                    "errors",
-                    "errors_lo",
-                    "errors_hi",
-                    &format!("points[{pi}]"),
-                )?
-                .or(resolve_sym_or_asym(
-                    pv,
-                    n,
-                    "stat",
-                    "stat_lo",
-                    "stat_hi",
-                    &format!("points[{pi}]"),
-                )?)
-                .or(resolve_sym_or_asym(
-                    pv,
-                    n,
-                    "err",
-                    "err_lo",
-                    "err_hi",
-                    &format!("points[{pi}]"),
-                )?);
-                let req_mode = p_obj
-                    .get("error_mode")
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().to_ascii_lowercase());
-                if let Some((lo, hi)) = explicit {
-                    (vals, lo, hi, req_mode.unwrap_or_else(|| "explicit".into()))
-                } else {
-                    let mode = req_mode.unwrap_or_else(|| "none".into());
-                    let (lo, hi) = match mode.as_str() {
-                        "garwood" | "poisson" => {
-                            vals.iter().map(|&x| crate::shapes::garwood(x)).unzip()
-                        }
-                        "sqrt" | "symmetric" => {
-                            let e: Vec<f64> = vals
-                                .iter()
-                                .map(|&x| if x > 0.0 { x.sqrt() } else { 0.0 })
-                                .collect();
-                            (e.clone(), e)
-                        }
-                        _ => (vec![0.0; n], vec![0.0; n]),
-                    };
-                    (vals, lo, hi, mode)
-                }
-            };
+                    let vals = parse_f64_vec(raw_vals, &format!("points[{pi}].values"))?;
+                    let n = vals.len();
+                    let explicit = resolve_sym_or_asym(
+                        pv,
+                        n,
+                        "errors",
+                        "errors_lo",
+                        "errors_hi",
+                        &format!("points[{pi}]"),
+                    )?
+                    .or(resolve_sym_or_asym(
+                        pv,
+                        n,
+                        "stat",
+                        "stat_lo",
+                        "stat_hi",
+                        &format!("points[{pi}]"),
+                    )?)
+                    .or(resolve_sym_or_asym(
+                        pv,
+                        n,
+                        "err",
+                        "err_lo",
+                        "err_hi",
+                        &format!("points[{pi}]"),
+                    )?);
+                    let req_mode = p_obj.word_at("error_mode");
+                    if let Some((lo, hi)) = explicit {
+                        (vals, lo, hi, req_mode.unwrap_or_else(|| "explicit".into()))
+                    } else {
+                        let mode = req_mode.unwrap_or_else(|| "none".into());
+                        let (lo, hi) = match mode.as_str() {
+                            "garwood" | "poisson" => {
+                                vals.iter().map(|&x| crate::shapes::garwood(x)).unzip()
+                            }
+                            "sqrt" | "symmetric" => {
+                                let e: Vec<f64> = vals
+                                    .iter()
+                                    .map(|&x| if x > 0.0 { x.sqrt() } else { 0.0 })
+                                    .collect();
+                                (e.clone(), e)
+                            }
+                            _ => (vec![0.0; n], vec![0.0; n]),
+                        };
+                        (vals, lo, hi, mode)
+                    }
+                };
 
             let n = values.len();
             let xs: Vec<f64> = if let Some(ref e) = edges {
@@ -445,7 +435,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 ],
             );
 
-            let is_y2 = p_obj.get("axis").and_then(Value::as_str).is_some_and(|a| {
+            let is_y2 = p_obj.str_at("axis").is_some_and(|a| {
                 matches!(
                     a.trim().to_ascii_lowercase().as_str(),
                     "y2" | "right" | "secondary"
@@ -461,11 +451,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 color: Some(color_val),
                 marker: Some(marker_val),
                 marker_size: p_obj.get("marker_size").cloned(),
-                label: p_obj
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
+                label: p_obj.string_at("label"),
                 is_y2,
             });
             top_layers.push(Value::Object(layer));
@@ -494,24 +480,20 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         _ => None,
     };
 
-    let log_x = obj.get("log_x").and_then(Value::as_bool).unwrap_or(false);
-    let log_y = obj.get("log_y").and_then(Value::as_bool).unwrap_or(false);
-    let x_range = parse_range(obj.get("x_range"));
-    let y_range = parse_range(obj.get("y_range"));
+    let log_x = obj.bool_at("log_x").unwrap_or(false);
+    let log_y = obj.bool_at("log_y").unwrap_or(false);
+    let x_range = obj.range_at("x_range");
+    let y_range = obj.range_at("y_range");
 
     let mut top_panel = Map::new();
     top_panel.insert("id".into(), json!("main"));
-    if let Some(title) = obj
-        .get("title")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(title) = obj.str_at("title").filter(|s| !s.is_empty()) {
         top_panel.insert("title".into(), json!(title));
     }
 
     let mut top_x = Map::new();
     if ratio_cfg.is_none() {
-        if let Some(xt) = obj.get("x_title").and_then(Value::as_str) {
+        if let Some(xt) = obj.str_at("x_title") {
             top_x.insert("title".into(), json!(xt));
         }
     }
@@ -524,7 +506,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     top_panel.insert("x_axis".into(), Value::Object(top_x));
 
     let mut top_y = Map::new();
-    if let Some(yt) = obj.get("y_title").and_then(Value::as_str) {
+    if let Some(yt) = obj.str_at("y_title") {
         top_y.insert("title".into(), json!(yt));
     }
     if let Some((lo, hi)) = y_range {
@@ -547,11 +529,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     if let Some(rc) = ratio_cfg {
         let ratio_panel =
             build_ratio_pad(&rc, obj, &point_records, &curve_records, x_range, log_x)?;
-        let rh = rc
-            .get("height")
-            .and_then(Value::as_f64)
-            .filter(|&h| h > 0.0)
-            .unwrap_or(1.0);
+        let rh = rc.f64_at("height").filter(|&h| h > 0.0).unwrap_or(1.0);
         panels.push(ratio_panel);
         heights.push(rh);
     }
@@ -583,15 +561,13 @@ fn compile_brazil(bv: &Value, layers: &mut Vec<Value>) -> Result<(), String> {
         .as_object()
         .ok_or_else(|| "curve1d \"brazil\" must be a JSON object".to_string())?;
     let orient = b
-        .get("orientation")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
+        .word_at("orientation")
         .unwrap_or_else(|| "vertical".into());
     let horizontal = matches!(orient.as_str(), "horizontal" | "horiz" | "transposed" | "h");
 
     // In horizontal mode, accept `y` OR fallback to `x` as the independent vertical coordinate.
     let coord_v = if horizontal {
-        b.get("y").or_else(|| b.get("x")).ok_or_else(|| {
+        b.first_of(&["y", "x"]).ok_or_else(|| {
             "brazil (horizontal) missing \"y\" (or \"x\") coordinate array".to_string()
         })?
     } else {
@@ -672,26 +648,11 @@ fn compile_brazil(bv: &Value, layers: &mut Vec<Value>) -> Result<(), String> {
         .cloned()
         .unwrap_or_else(|| json!("#F49C93"));
 
-    let lbl_1s = b
-        .get("band_1s_label")
-        .and_then(Value::as_str)
-        .unwrap_or("68% expected");
-    let lbl_2s = b
-        .get("band_2s_label")
-        .and_then(Value::as_str)
-        .unwrap_or("95% expected");
-    let lbl_exp = b
-        .get("exp_label")
-        .and_then(Value::as_str)
-        .unwrap_or("Median expected");
-    let lbl_obs = b
-        .get("obs_label")
-        .and_then(Value::as_str)
-        .unwrap_or("Observed");
-    let lbl_th = b
-        .get("theory_label")
-        .and_then(Value::as_str)
-        .unwrap_or("Theory");
+    let lbl_1s = b.str_at("band_1s_label").unwrap_or("68% expected");
+    let lbl_2s = b.str_at("band_2s_label").unwrap_or("95% expected");
+    let lbl_exp = b.str_at("exp_label").unwrap_or("Median expected");
+    let lbl_obs = b.str_at("obs_label").unwrap_or("Observed");
+    let lbl_th = b.str_at("theory_label").unwrap_or("Theory");
 
     let make_band =
         |lo: &[f64], hi: &[f64], col: Value, alpha: f64, label: &str, z: f64| -> Value {
@@ -787,11 +748,7 @@ fn compile_brazil(bv: &Value, layers: &mut Vec<Value>) -> Result<(), String> {
             .or_else(|| Some(json!("circle")));
         layers.push(make_curve(o, c_obs, json!("solid"), 2.4, lbl_obs, mk, 9.0));
     }
-    if let Some(rl) = b
-        .get("ref_line")
-        .and_then(Value::as_f64)
-        .filter(|x| x.is_finite())
-    {
+    if let Some(rl) = b.f64_at("ref_line").filter(|x| x.is_finite()) {
         if horizontal {
             layers.push(json!({
                 "kind": "vline",
@@ -858,10 +815,10 @@ fn build_ratio_pad(
 
     let has_explicit =
         rc.contains_key("curves") || rc.contains_key("points") || rc.contains_key("layers");
-    if let Some(arr) = rc.get("layers").and_then(Value::as_array) {
+    if let Some(arr) = rc.array_at("layers") {
         pad_layers.extend(arr.iter().cloned());
     }
-    if let Some(arr) = rc.get("curves").and_then(Value::as_array) {
+    if let Some(arr) = rc.array_at("curves") {
         for (i, cv) in arr.iter().enumerate() {
             let mut m = cv
                 .as_object()
@@ -872,7 +829,7 @@ fn build_ratio_pad(
             pad_layers.push(Value::Object(m));
         }
     }
-    if let Some(arr) = rc.get("points").and_then(Value::as_array) {
+    if let Some(arr) = rc.array_at("points") {
         for (i, pv) in arr.iter().enumerate() {
             let mut m = pv
                 .as_object()
@@ -1039,7 +996,7 @@ fn build_ratio_pad(
     pad_panel.insert("id".into(), json!("ratio"));
 
     let mut rx_axis = Map::new();
-    if let Some(xt) = root.get("x_title").and_then(Value::as_str) {
+    if let Some(xt) = root.str_at("x_title") {
         rx_axis.insert("title".into(), json!(xt));
     }
     if let Some((lo, hi)) = x_range {
@@ -1053,9 +1010,9 @@ fn build_ratio_pad(
     let mut ry_axis = Map::new();
     ry_axis.insert(
         "title".into(),
-        json!(rc.get("y_title").and_then(Value::as_str).unwrap_or("Ratio")),
+        json!(rc.str_at("y_title").unwrap_or("Ratio")),
     );
-    if let Some((lo, hi)) = parse_range(rc.get("y_range")) {
+    if let Some((lo, hi)) = rc.range_at("y_range") {
         ry_axis.insert("range".into(), json!([lo, hi]));
     } else {
         ry_axis.insert("range".into(), json!([0.5, 1.5]));

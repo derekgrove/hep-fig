@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::pixel as pix;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex};
@@ -62,10 +63,7 @@ impl NllSpec {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         let meta = Meta::from_json(&v, "#mu", "#minus2 #Delta ln L", false);
         let theme = meta.theme;
-        let arr = v
-            .get("curves")
-            .and_then(Value::as_array)
-            .ok_or("missing \"curves\" array")?;
+        let arr = v.array_at("curves").ok_or("missing \"curves\" array")?;
         if arr.is_empty() {
             return Err("\"curves\" must contain at least one curve".into());
         }
@@ -77,11 +75,7 @@ impl NllSpec {
         ];
         let mut curves = Vec::new();
         for (i, item) in arr.iter().enumerate() {
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("Scan")
-                .to_string();
+            let label = item.str_at("label").unwrap_or("Scan").to_string();
             let x = json_f64_vec(item, "x")?;
             let y = json_f64_vec(item, "y")?;
             if x.len() < 2 || x.len() != y.len() {
@@ -92,13 +86,10 @@ impl NllSpec {
             let color = if i == 0 && item.get("color").is_none() {
                 Color::BLACK
             } else {
-                theme.parse_color(
-                    item.get("color").and_then(Value::as_str),
-                    i.saturating_sub(1),
-                )
+                theme.parse_color(item.str_at("color"), i.saturating_sub(1))
             };
             let style = LineStyle::parse(
-                item.get("style").and_then(Value::as_str),
+                item.str_at("style"),
                 default_styles[i % default_styles.len()],
             );
             curves.push(NllCurve {
@@ -109,18 +100,9 @@ impl NllSpec {
                 style,
             });
         }
-        let show_cl_lines = v
-            .get("show_cl_lines")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let best_fit_label = v
-            .get("best_fit_label")
-            .and_then(Value::as_str)
-            .map(String::from);
-        let legend_pos = LegendPos::parse(
-            v.get("legend_pos").and_then(Value::as_str),
-            LegendPos::TopCenter,
-        );
+        let show_cl_lines = v.bool_at("show_cl_lines").unwrap_or(true);
+        let best_fit_label = v.str_at("best_fit_label").map(String::from);
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopCenter);
         Ok(NllSpec {
             meta,
             curves,

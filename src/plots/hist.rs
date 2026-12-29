@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::{format_g, pixel as pix};
 use crate::render::pad::{Frame, PadRect};
 use crate::render::{Canvas, Color, Latex, Pad, Stroke};
@@ -501,7 +502,7 @@ impl HistSpec {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         let normalize = NormMode::parse(v.get("normalize"));
         let cumulative = CumulativeMode::parse(v.get("cumulative"));
-        let stacked = v.get("stacked").and_then(Value::as_bool).unwrap_or(false);
+        let stacked = v.bool_at("stacked").unwrap_or(false);
         let default_y = match normalize {
             NormMode::Unit => "Normalized events",
             NormMode::Density => "Probability density",
@@ -512,17 +513,13 @@ impl HistSpec {
         let meta = Meta::from_json(&v, "x", default_y, false);
         let theme = meta.theme;
         let clamp_flow = matches!(
-            v.get("flow")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-                .as_deref(),
+            v.str_at("flow").map(str::to_ascii_lowercase).as_deref(),
             Some("clamp" | "fold" | "include")
         );
 
         // Determine raw list of histogram entries: either `histograms` / `series` array or single root object
         let items: Vec<&Value> = if let Some(arr) = v
-            .get("histograms")
-            .or_else(|| v.get("series"))
+            .first_of(&["histograms", "series"])
             .and_then(Value::as_array)
         {
             if arr.is_empty() {
@@ -541,8 +538,7 @@ impl HistSpec {
             let mut any_samples = false;
             for item in &items {
                 if let Some(arr) = item
-                    .get("samples")
-                    .or_else(|| item.get("data"))
+                    .first_of(&["samples", "data"])
                     .and_then(Value::as_array)
                 {
                     any_samples = true;
@@ -561,11 +557,7 @@ impl HistSpec {
 
         let mut series = Vec::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let label = item.string_at("label");
             let error_mode = ErrorMode::parse(item, &v);
 
             let (edges, values, mut err_lo, mut err_hi, stats) = if let Some(samples) =
@@ -658,13 +650,12 @@ impl HistSpec {
             };
 
             let item_stacked = if items.len() > 1 {
-                item.get("stacked").and_then(Value::as_bool)
+                item.bool_at("stacked")
             } else {
                 None
             };
             let raw_stack_group = item
-                .get("stack_group")
-                .and_then(Value::as_str)
+                .str_at("stack_group")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             let wants_stack = match (item_stacked, &raw_stack_group) {
@@ -674,11 +665,10 @@ impl HistSpec {
             };
 
             let raw_fill_alpha = item
-                .get("fill_alpha")
-                .or_else(|| item.get("alpha"))
+                .first_of(&["fill_alpha", "alpha"])
                 .or_else(|| {
                     if items.len() == 1 {
-                        v.get("fill_alpha").or_else(|| v.get("alpha"))
+                        v.first_of(&["fill_alpha", "alpha"])
                     } else {
                         None
                     }
@@ -760,11 +750,10 @@ impl HistSpec {
                 _ => LineStyle::Solid,
             };
             let style = LineStyle::parse(
-                item.get("style")
-                    .or_else(|| item.get("line_style"))
+                item.first_of(&["style", "line_style"])
                     .or_else(|| {
                         if items.len() == 1 {
-                            v.get("style").or_else(|| v.get("line_style"))
+                            v.first_of(&["style", "line_style"])
                         } else {
                             None
                         }
@@ -822,7 +811,7 @@ impl HistSpec {
                 })
                 .and_then(Value::as_str)
                 .and_then(|s| resolve_color(s, Some(theme)));
-            let clip_markers = item.get("clip_markers").and_then(Value::as_bool);
+            let clip_markers = item.bool_at("clip_markers");
             let bar_width = item
                 .get("bar_width")
                 .or_else(|| {
@@ -956,11 +945,8 @@ impl HistSpec {
             }
         }
 
-        let stats_box = v.get("stats_box").and_then(Value::as_bool).unwrap_or(false);
-        let legend_pos = LegendPos::parse(
-            v.get("legend_pos").and_then(Value::as_str),
-            LegendPos::TopRight,
-        );
+        let stats_box = v.bool_at("stats_box").unwrap_or(false);
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
         let vlines = RefLine::parse_list(&v, "vlines", "x", theme)?;
         let hlines = RefLine::parse_list(&v, "hlines", "y", theme)?;
 

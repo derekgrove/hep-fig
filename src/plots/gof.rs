@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Stroke};
 use crate::stats::ln_gamma;
@@ -55,17 +56,10 @@ pub struct GofSpec {
 impl GofSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-        let observed = v
-            .get("observed")
-            .and_then(Value::as_f64)
-            .ok_or("missing numeric \"observed\"")?;
-        let explicit_p = v.get("p_value").and_then(Value::as_f64);
-        let ndof = v.get("ndof").and_then(Value::as_f64).filter(|&d| d > 0.0);
-        let stat_label = v
-            .get("stat_label")
-            .and_then(Value::as_str)
-            .unwrap_or("t_{obs}")
-            .to_string();
+        let observed = v.f64_at("observed").ok_or("missing numeric \"observed\"")?;
+        let explicit_p = v.f64_at("p_value");
+        let ndof = v.f64_at("ndof").filter(|&d| d > 0.0);
+        let stat_label = v.str_at("stat_label").unwrap_or("t_{obs}").to_string();
         let meta = Meta::from_json(&v, "Test statistic t", "Toy experiments", false);
 
         let (edges, counts, computed_p, n_toys) = if let Some(toys) = json_opt_f64_vec(&v, "toys")?
@@ -117,10 +111,7 @@ impl GofSpec {
         };
 
         let p_value = explicit_p.unwrap_or(computed_p).clamp(0.0, 1.0);
-        let legend_pos = LegendPos::parse(
-            v.get("legend_pos").and_then(Value::as_str),
-            LegendPos::TopRight,
-        );
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
         Ok(GofSpec {
             meta,
             edges,

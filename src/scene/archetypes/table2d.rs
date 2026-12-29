@@ -6,12 +6,13 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::json::Fields as _;
 use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 
 use super::{
-    copy_figure_meta, copy_if_present, parse_range, parse_root_object, push_annotations,
-    push_hlines, push_vlines,
+    copy_figure_meta, copy_if_present, parse_root_object, push_annotations, push_hlines,
+    push_vlines,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema table2d`.
@@ -118,8 +119,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
     let parse_strings = |key: &str| -> Result<Vec<String>, String> {
         let arr = obj
-            .get(key)
-            .and_then(Value::as_array)
+            .array_at(key)
             .ok_or_else(|| format!("table2d missing string array \"{key}\""))?;
         arr.iter()
             .enumerate()
@@ -147,8 +147,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     let ny = y_labels.len();
 
     let rows_v = obj
-        .get("values")
-        .and_then(Value::as_array)
+        .array_at("values")
         .ok_or_else(|| "table2d missing 2D array \"values\"".to_string())?;
     if rows_v.len() != ny {
         return Err(format!(
@@ -199,36 +198,30 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         .map(|s| s.chars().count())
         .max()
         .unwrap_or(0);
-    let x_angle = obj
-        .get("x_label_angle")
-        .and_then(Value::as_f64)
-        .unwrap_or_else(|| {
-            if nx >= 12 || (nx >= 8 && max_x_chars >= 10) {
-                -90.0
-            } else if nx >= 5 || max_x_chars >= 6 {
-                -45.0
-            } else {
-                0.0
-            }
-        });
+    let x_angle = obj.f64_at("x_label_angle").unwrap_or_else(|| {
+        if nx >= 12 || (nx >= 8 && max_x_chars >= 10) {
+            -90.0
+        } else if nx >= 5 || max_x_chars >= 6 {
+            -45.0
+        } else {
+            0.0
+        }
+    });
     let x_label_size = obj
-        .get("x_label_size")
-        .and_then(Value::as_f64)
+        .f64_at("x_label_size")
         .unwrap_or_else(|| (0.032 * (8.0 / nx.max(8) as f64).sqrt()).clamp(0.015, 0.032));
     let y_label_size = obj
-        .get("y_label_size")
-        .and_then(Value::as_f64)
+        .f64_at("y_label_size")
         .unwrap_or_else(|| (0.032 * (10.0 / ny.max(10) as f64).sqrt()).clamp(0.015, 0.032));
 
     let x_edges: Vec<f64> = (0..=nx).map(|i| i as f64).collect();
     let y_edges: Vec<f64> = (0..=ny).map(|j| j as f64).collect();
 
     let annotate = obj
-        .get("annotate")
-        .or_else(|| obj.get("show_values"))
+        .first_of(&["annotate", "show_values"])
         .and_then(Value::as_bool)
         .unwrap_or(nx.saturating_mul(ny) <= 400);
-    let fmt = obj.get("fmt").and_then(Value::as_str).unwrap_or(".2f");
+    let fmt = obj.str_at("fmt").unwrap_or(".2f");
 
     let mut hm = Map::new();
     hm.insert("kind".into(), json!("heatmap"));
@@ -251,7 +244,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     let mut layers: Vec<Value> = vec![Value::Object(hm)];
 
     // Thick block dividers between SR groups or before summary `Total Bkg` / `Sum` rows/columns.
-    if let Some(arr) = obj.get("dividers_x").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("dividers_x") {
         for (i, dv) in arr.iter().enumerate() {
             let mut vl = Map::new();
             vl.insert("kind".into(), json!("vline"));
@@ -263,8 +256,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 vl.insert("x".into(), json!(x));
             } else if let Some(m) = dv.as_object() {
                 let x = m
-                    .get("x")
-                    .or_else(|| m.get("pos"))
+                    .first_of(&["x", "pos"])
                     .and_then(Value::as_f64)
                     .ok_or_else(|| {
                         format!("table2d dividers_x[{i}] missing numeric \"x\"/\"pos\"")
@@ -280,7 +272,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         }
     }
 
-    if let Some(arr) = obj.get("dividers_y").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("dividers_y") {
         for (i, dv) in arr.iter().enumerate() {
             let mut hl = Map::new();
             hl.insert("kind".into(), json!("hline"));
@@ -292,8 +284,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 hl.insert("y".into(), json!(ny as f64 - row_from_top));
             } else if let Some(m) = dv.as_object() {
                 let row_from_top = m
-                    .get("y")
-                    .or_else(|| m.get("pos"))
+                    .first_of(&["y", "pos"])
                     .and_then(Value::as_f64)
                     .ok_or_else(|| {
                         format!("table2d dividers_y[{i}] missing numeric \"y\"/\"pos\"")
@@ -314,17 +305,14 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     push_annotations(&mut layers, obj.get("annotations"), 14.0)?;
 
     // Colorbar specification
-    let z_range = parse_range(obj.get("z_range"));
+    let z_range = obj.range_at("z_range");
     let range_has_neg = z_range.is_some_and(|(lo, hi)| lo < 0.0 && hi > 0.0);
     let default_palette = if has_negative || range_has_neg {
         "rdbu"
     } else {
         "viridis"
     };
-    let show_colorbar = obj
-        .get("show_colorbar")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let show_colorbar = obj.bool_at("show_colorbar").unwrap_or(true);
 
     let mut cb = Map::new();
     cb.insert("show".into(), json!(show_colorbar));
@@ -334,7 +322,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             .cloned()
             .unwrap_or_else(|| json!(default_palette)),
     );
-    if let Some(zt) = obj.get("z_title").and_then(Value::as_str) {
+    if let Some(zt) = obj.str_at("z_title") {
         cb.insert("title".into(), json!(zt));
     }
     if let Some((lo, hi)) = z_range {
@@ -358,7 +346,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     x_axis.insert("categories".into(), json!(x_labels));
     x_axis.insert("label_angle".into(), json!(x_angle));
     x_axis.insert("label_size".into(), json!(x_label_size));
-    if let Some(xt) = obj.get("x_title").and_then(Value::as_str) {
+    if let Some(xt) = obj.str_at("x_title") {
         x_axis.insert("title".into(), json!(xt));
     }
     if let Some(br) = obj.get("brackets").filter(|x| !x.is_null()) {
@@ -368,17 +356,13 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     let mut y_axis = Map::new();
     y_axis.insert("categories".into(), json!(scene_y_cats));
     y_axis.insert("label_size".into(), json!(y_label_size));
-    if let Some(yt) = obj.get("y_title").and_then(Value::as_str) {
+    if let Some(yt) = obj.str_at("y_title") {
         y_axis.insert("title".into(), json!(yt));
     }
 
     let mut panel = Map::new();
     panel.insert("id".into(), json!("table"));
-    if let Some(title) = obj
-        .get("title")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(title) = obj.str_at("title").filter(|s| !s.is_empty()) {
         panel.insert("title".into(), json!(title));
     }
     panel.insert("x_axis".into(), Value::Object(x_axis));

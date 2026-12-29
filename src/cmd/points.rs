@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::plots::Experiment;
 use crate::render::Canvas;
 use crate::styles::ku::{points_with_theme, Series};
@@ -48,7 +49,7 @@ pub fn draw_json_with_preset(
     preset_override: Option<Preset>,
 ) -> Result<(Canvas, Option<PathBuf>), String> {
     let spec: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-    let title = spec.get("title").and_then(Value::as_str).unwrap_or("");
+    let title = spec.str_at("title").unwrap_or("");
     let strings = |v: Option<&Value>| -> Vec<String> {
         v.and_then(Value::as_array)
             .map(|a| {
@@ -60,11 +61,7 @@ pub fn draw_json_with_preset(
     };
     let signals = strings(spec.get("signals"));
     let mut series = Vec::new();
-    for s in spec
-        .get("series")
-        .and_then(Value::as_array)
-        .ok_or("no \"series\" list")?
-    {
+    for s in spec.array_at("series").ok_or("no \"series\" list")? {
         let (Some(legend), Some(z)) = (
             s.get(0).and_then(Value::as_str),
             s.get(1).and_then(Value::as_object),
@@ -86,21 +83,13 @@ pub fn draw_json_with_preset(
                 .collect()
         })
         .unwrap_or_default();
-    let default_path = spec.get("path").and_then(Value::as_str).map(PathBuf::from);
-    let parsed_exp = spec
-        .get("experiment")
-        .and_then(Value::as_str)
-        .and_then(Experiment::parse);
-    let explicit_preset = preset_override.or_else(|| {
-        spec.get("preset")
-            .and_then(Value::as_str)
-            .and_then(Preset::parse)
-    });
+    let default_path = spec.str_at("path").map(PathBuf::from);
+    let parsed_exp = spec.str_at("experiment").and_then(Experiment::parse);
+    let explicit_preset = preset_override.or_else(|| spec.str_at("preset").and_then(Preset::parse));
     let preset = Preset::resolve(explicit_preset, parsed_exp);
     let exp_label = spec
-        .get("exp_label")
-        .and_then(Value::as_str)
-        .or_else(|| spec.get("cms_label").and_then(Value::as_str))
+        .str_at("exp_label")
+        .or_else(|| spec.str_at("cms_label"))
         .map(String::from)
         .unwrap_or_else(|| {
             let exp = parsed_exp.unwrap_or(Experiment::Cms);
@@ -109,10 +98,7 @@ pub fn draw_json_with_preset(
             } else {
                 "Simulation"
             };
-            let status = spec
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or(def_status);
+            let status = spec.str_at("status").unwrap_or(def_status);
             exp.format_stamp(status)
         });
     let canvas = points_with_theme(

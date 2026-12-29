@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
@@ -77,7 +78,7 @@ pub struct OverlaySpec {
 impl OverlaySpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-        let normalize = v.get("normalize").and_then(Value::as_bool).unwrap_or(false);
+        let normalize = v.bool_at("normalize").unwrap_or(false);
         let default_y = if normalize {
             "Normalized events"
         } else {
@@ -96,20 +97,13 @@ impl OverlaySpec {
             return Err("\"edges\" must be strictly increasing".into());
         }
         let n = edges.len() - 1;
-        let arr = v
-            .get("series")
-            .and_then(Value::as_array)
-            .ok_or("missing array \"series\"")?;
+        let arr = v.array_at("series").ok_or("missing array \"series\"")?;
         if arr.is_empty() {
             return Err("\"series\" cannot be empty".into());
         }
         let mut series = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("Series")
-                .to_string();
+            let label = item.str_at("label").unwrap_or("Series").to_string();
             let values = json_f64_vec(item, "values")?;
             if values.len() != n {
                 return Err(format!(
@@ -126,13 +120,9 @@ impl OverlaySpec {
                     ));
                 }
             }
-            let color = theme.parse_color(item.get("color").and_then(Value::as_str), i);
-            let style =
-                LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
-            let fill_alpha = item
-                .get("fill_alpha")
-                .and_then(Value::as_f64)
-                .map(|a| a.clamp(0.0, 1.0));
+            let color = theme.parse_color(item.str_at("color"), i);
+            let style = LineStyle::parse(item.str_at("style"), LineStyle::Solid);
+            let fill_alpha = item.f64_at("fill_alpha").map(|a| a.clamp(0.0, 1.0));
             series.push(OverlaySeries {
                 label,
                 values,
@@ -142,11 +132,7 @@ impl OverlaySpec {
                 fill_alpha,
             });
         }
-        let ratio = v
-            .get("ratio")
-            .and_then(Value::as_bool)
-            .unwrap_or(series.len() >= 2)
-            && series.len() >= 2;
+        let ratio = v.bool_at("ratio").unwrap_or(series.len() >= 2) && series.len() >= 2;
         let ratio_ref = v.get("ratio_ref").and_then(Value::as_u64).unwrap_or(0) as usize;
         if ratio && ratio_ref >= series.len() {
             return Err(format!(
@@ -154,22 +140,12 @@ impl OverlaySpec {
                 series.len()
             ));
         }
-        let ratio_title = v
-            .get("ratio_title")
-            .and_then(Value::as_str)
-            .unwrap_or("Ratio")
-            .to_string();
-        let ratio_range = v
-            .get("ratio_range")
-            .and_then(Value::as_array)
-            .and_then(|a| {
-                let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
-                (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
-            });
-        let legend_pos = LegendPos::parse(
-            v.get("legend_pos").and_then(Value::as_str),
-            LegendPos::TopRight,
-        );
+        let ratio_title = v.str_at("ratio_title").unwrap_or("Ratio").to_string();
+        let ratio_range = v.array_at("ratio_range").and_then(|a| {
+            let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
+            (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+        });
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
         Ok(OverlaySpec {
             meta,
             edges,

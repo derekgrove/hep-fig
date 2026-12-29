@@ -26,6 +26,7 @@ pub mod cutflow;
 pub mod groups;
 pub mod impacts;
 pub mod input;
+mod json;
 pub mod limits;
 pub mod plots;
 #[cfg(feature = "python")]

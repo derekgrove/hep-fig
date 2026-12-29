@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::cutflow::{self, Mode, SumRow, Summation, Table, Yields};
 use crate::groups::Groups;
+use crate::json::Fields as _;
 use crate::plots::{Experiment, NamedPalette, Theme};
 use crate::render::axis::format_g;
 use crate::render::{Canvas, Color, Latex, Stroke};
@@ -83,7 +84,7 @@ impl TableLabels {
             })
             .collect::<Result<_, _>>()?;
         let mut sum_rows = Vec::new();
-        if let Some(arr) = v.get("sum_rows").and_then(Value::as_array) {
+        if let Some(arr) = v.array_at("sum_rows") {
             for (i, item) in arr.iter().enumerate() {
                 if let Some(spec) = item.as_str() {
                     sum_rows.push(SumRow::parse(spec)?);
@@ -93,20 +94,18 @@ impl TableLabels {
                     .as_object()
                     .ok_or(format!("sum_rows[{i}]: expected object or string"))?;
                 let name = obj
-                    .get("name")
-                    .and_then(Value::as_str)
+                    .str_at("name")
                     .ok_or(format!("sum_rows[{i}]: missing string \"name\""))?
                     .to_string();
                 let include: Vec<String> = obj
-                    .get("include")
-                    .and_then(Value::as_array)
+                    .array_at("include")
                     .map(|a| {
                         a.iter()
                             .filter_map(|x| x.as_str().map(String::from))
                             .collect()
                     })
                     .unwrap_or_default();
-                let after = obj.get("after").and_then(Value::as_str).map(String::from);
+                let after = obj.str_at("after").map(String::from);
                 sum_rows.push(SumRow {
                     name,
                     include,

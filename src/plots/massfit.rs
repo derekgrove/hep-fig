@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
@@ -165,22 +166,16 @@ impl MassFitSpec {
             }
             None => counts.iter().map(|&c| c.max(1.0).sqrt()).collect(),
         };
-        let data_label = v
-            .get("data_label")
-            .and_then(Value::as_str)
-            .unwrap_or("Data")
-            .to_string();
+        let data_label = v.str_at("data_label").unwrap_or("Data").to_string();
         let data_marker =
-            parse_marker(v.get("data_marker").or_else(|| v.get("marker")), Some(20)).unwrap_or(20);
+            parse_marker(v.first_of(&["data_marker", "marker"]), Some(20)).unwrap_or(20);
         let data_marker_size = v
-            .get("data_marker_size")
-            .or_else(|| v.get("marker_size"))
+            .first_of(&["data_marker_size", "marker_size"])
             .and_then(Value::as_f64)
             .unwrap_or(0.95)
             .clamp(0.2, 4.0);
         let data_marker_edge_color = v
-            .get("data_marker_edge_color")
-            .or_else(|| v.get("marker_edge_color"))
+            .first_of(&["data_marker_edge_color", "marker_edge_color"])
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)));
 
@@ -189,33 +184,21 @@ impl MassFitSpec {
         if fit_x.len() < 2 || fit_x.len() != fit_y.len() {
             return Err("\"fit_x\" and \"fit_y\" must have equal length >= 2".into());
         }
-        let fit_label = v
-            .get("fit_label")
-            .and_then(Value::as_str)
-            .unwrap_or("Total fit")
-            .to_string();
-        let fit_color = theme.parse_color(v.get("fit_color").and_then(Value::as_str), 0);
+        let fit_label = v.str_at("fit_label").unwrap_or("Total fit").to_string();
+        let fit_color = theme.parse_color(v.str_at("fit_color"), 0);
 
         let mut components = Vec::new();
-        if let Some(arr) = v.get("components").and_then(Value::as_array) {
+        if let Some(arr) = v.array_at("components") {
             for (i, item) in arr.iter().enumerate() {
-                let label = item
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Component")
-                    .to_string();
+                let label = item.str_at("label").unwrap_or("Component").to_string();
                 let cx = json_opt_f64_vec(item, "x")?.unwrap_or_else(|| fit_x.clone());
                 let cy = json_f64_vec(item, "y")?;
                 if cx.len() != cy.len() || cx.len() < 2 {
                     return Err(format!("components[{i}] x/y length mismatch"));
                 }
-                let color = theme.parse_color(item.get("color").and_then(Value::as_str), i + 1);
-                let style =
-                    LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Dashed);
-                let fill_alpha = item
-                    .get("fill_alpha")
-                    .and_then(Value::as_f64)
-                    .map(|a| a.clamp(0.0, 1.0));
+                let color = theme.parse_color(item.str_at("color"), i + 1);
+                let style = LineStyle::parse(item.str_at("style"), LineStyle::Dashed);
+                let fill_alpha = item.f64_at("fill_alpha").map(|a| a.clamp(0.0, 1.0));
                 components.push(FitComponent {
                     label,
                     x: cx,
@@ -249,11 +232,10 @@ impl MassFitSpec {
                 })
                 .collect(),
         };
-        let show_pulls = v.get("show_pulls").and_then(Value::as_bool).unwrap_or(true);
+        let show_pulls = v.bool_at("show_pulls").unwrap_or(true);
         let default_bars = theme.experiment == Experiment::Lhcb;
         let pull_bars = match v
-            .get("pull_style")
-            .and_then(Value::as_str)
+            .str_at("pull_style")
             .map(str::to_ascii_lowercase)
             .as_deref()
         {
@@ -262,22 +244,14 @@ impl MassFitSpec {
             _ => default_bars,
         };
         let pull_range = v
-            .get("pull_range")
-            .and_then(Value::as_array)
+            .array_at("pull_range")
             .and_then(|a| {
                 let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
                 (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
             })
             .unwrap_or((-4.5, 4.5));
-        let pull_title = v
-            .get("pull_title")
-            .and_then(Value::as_str)
-            .unwrap_or("Pull")
-            .to_string();
-        let legend_pos = LegendPos::parse(
-            v.get("legend_pos").and_then(Value::as_str),
-            LegendPos::TopRight,
-        );
+        let pull_title = v.str_at("pull_title").unwrap_or("Pull").to_string();
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
         Ok(MassFitSpec {
             meta,
             x,

@@ -21,6 +21,7 @@ pub mod theme;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::{self, pixel as pix, Divisions, HorizontalAxis, Side, VerticalAxis};
 use crate::render::marker;
 use crate::render::pad::{Frame, PadRect};
@@ -74,35 +75,18 @@ impl GridConfig {
     }
 
     pub fn from_json(v: &Value, theme: Theme) -> Self {
-        let base_grid = v.get("grid").and_then(Value::as_bool);
-        let gx = v.get("grid_x").and_then(Value::as_bool);
-        let gy = v.get("grid_y").and_then(Value::as_bool);
-        let minor = v
-            .get("minor_grid")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let base_grid = v.bool_at("grid");
+        let gx = v.bool_at("grid_x");
+        let gy = v.bool_at("grid_y");
+        let minor = v.bool_at("minor_grid").unwrap_or(false);
         let explicit = base_grid.is_some() || gx.is_some() || gy.is_some() || minor;
         let def = base_grid.unwrap_or(theme.grid);
         let x = gx.unwrap_or(def);
         let y = gy.unwrap_or(def);
-        let style = LineStyle::parse(
-            v.get("grid_style").and_then(Value::as_str),
-            LineStyle::Dotted,
-        );
-        let color = v
-            .get("grid_color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)));
-        let width = v
-            .get("grid_width")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.9)
-            .clamp(0.2, 6.0);
-        let alpha = v
-            .get("grid_alpha")
-            .and_then(Value::as_f64)
-            .unwrap_or(1.0)
-            .clamp(0.0, 1.0);
+        let style = LineStyle::parse(v.str_at("grid_style"), LineStyle::Dotted);
+        let color = v.color_at("grid_color", theme);
+        let width = v.f64_at("grid_width").unwrap_or(0.9).clamp(0.2, 6.0);
+        let alpha = v.f64_at("grid_alpha").unwrap_or(1.0).clamp(0.0, 1.0);
         Self {
             x,
             y,
@@ -146,35 +130,27 @@ impl RefLine {
             .or_else(|| item.get("value"))
             .and_then(Value::as_f64)
             .filter(|x| x.is_finite())?;
-        let label = item
-            .get("label")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let label = item.string_at("label");
         let color = item
-            .get("color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
+            .color_at("color", theme)
             .unwrap_or(Color(0.25, 0.25, 0.25));
         let style = LineStyle::parse(
-            item.get("style")
-                .or_else(|| item.get("line_style"))
+            item.first_of(&["style", "line_style"])
                 .and_then(Value::as_str),
             LineStyle::Dashed,
         );
         let width = item
-            .get("width")
-            .or_else(|| item.get("line_width"))
+            .first_of(&["width", "line_width"])
             .and_then(Value::as_f64)
             .unwrap_or(1.6)
             .clamp(0.4, 8.0);
-        let label_right = item.get("label_pos").and_then(Value::as_str).and_then(|s| {
-            match s.trim().to_ascii_lowercase().as_str() {
-                "right" => Some(true),
-                "left" => Some(false),
-                _ => None,
-            }
-        });
+        let label_right =
+            item.str_at("label_pos")
+                .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "right" => Some(true),
+                    "left" => Some(false),
+                    _ => None,
+                });
         Some(Self {
             pos,
             label,
@@ -191,7 +167,7 @@ impl RefLine {
         axis_key: &str,
         theme: Theme,
     ) -> Result<Vec<Self>, String> {
-        let Some(arr) = v.get(key).and_then(Value::as_array) else {
+        let Some(arr) = v.array_at(key) else {
             return Ok(Vec::new());
         };
         let mut out = Vec::with_capacity(arr.len());
@@ -205,7 +181,7 @@ impl RefLine {
 
     /// Lenient parser used by [`Meta::from_json`] so every plot supports `vlines` / `hlines`.
     pub fn parse_list_lenient(v: &Value, key: &str, axis_key: &str, theme: Theme) -> Vec<Self> {
-        let Some(arr) = v.get(key).and_then(Value::as_array) else {
+        let Some(arr) = v.array_at(key) else {
             return Vec::new();
         };
         arr.iter()
@@ -304,26 +280,22 @@ fn parse_align(v: Option<&Value>, default: u8) -> u8 {
 
 impl Annotation {
     pub fn parse_list(v: &Value, theme: Theme) -> Vec<Self> {
-        let Some(arr) = v.get("annotations").and_then(Value::as_array) else {
+        let Some(arr) = v.array_at("annotations") else {
             return Vec::new();
         };
         let mut out = Vec::with_capacity(arr.len());
         for item in arr {
-            let Some(text) = item.get("text").and_then(Value::as_str) else {
+            let Some(text) = item.str_at("text") else {
                 continue;
             };
-            let (Some(x), Some(y)) = (
-                item.get("x").and_then(Value::as_f64),
-                item.get("y").and_then(Value::as_f64),
-            ) else {
+            let (Some(x), Some(y)) = (item.f64_at("x"), item.f64_at("y")) else {
                 continue;
             };
             if !x.is_finite() || !y.is_finite() {
                 continue;
             }
             let coords = match item
-                .get("coords")
-                .and_then(Value::as_str)
+                .str_at("coords")
                 .map(str::to_ascii_lowercase)
                 .as_deref()
             {
@@ -331,52 +303,28 @@ impl Annotation {
                 Some("ndc" | "canvas" | "figure") => AnnotationCoords::Ndc,
                 _ => AnnotationCoords::Data,
             };
-            let angle = item
-                .get("angle")
-                .and_then(Value::as_f64)
-                .filter(|a| a.is_finite());
+            let angle = item.f64_at("angle").filter(|a| a.is_finite());
             let angle_data = item
-                .get("angle_data")
-                .and_then(Value::as_array)
+                .array_at("angle_data")
                 .and_then(|a| {
                     let (dx, dy) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
                     (dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0))
                         .then_some((dx, dy))
                 })
                 .or_else(|| {
-                    item.get("slope")
-                        .and_then(Value::as_f64)
+                    item.f64_at("slope")
                         .filter(|s| s.is_finite())
                         .map(|s| (1.0, s))
                 });
-            let color = item
-                .get("color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)))
-                .unwrap_or(Color::BLACK);
-            let size = item
-                .get("size")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.032)
-                .clamp(0.010, 0.12);
+            let color = item.color_at("color", theme).unwrap_or(Color::BLACK);
+            let size = item.f64_at("size").unwrap_or(0.032).clamp(0.010, 0.12);
             let align = parse_align(item.get("align"), 22);
             let default_clip = coords == AnnotationCoords::Data;
-            let clip = item
-                .get("clip")
-                .and_then(Value::as_bool)
-                .unwrap_or(default_clip);
-            let bg = item
-                .get("bg_color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)))
-                .map(|c| {
-                    let a = item
-                        .get("bg_alpha")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.82)
-                        .clamp(0.0, 1.0);
-                    (c, a)
-                });
+            let clip = item.bool_at("clip").unwrap_or(default_clip);
+            let bg = item.color_at("bg_color", theme).map(|c| {
+                let a = item.f64_at("bg_alpha").unwrap_or(0.82).clamp(0.0, 1.0);
+                (c, a)
+            });
             out.push(Self {
                 text: text.to_string(),
                 x,
@@ -548,7 +496,7 @@ pub struct Meta {
 
 impl Meta {
     pub fn from_json(v: &Value, default_x: &str, default_y: &str, default_log_y: bool) -> Meta {
-        let s = |k: &str, def: &str| v.get(k).and_then(Value::as_str).unwrap_or(def).to_string();
+        let s = |k: &str, def: &str| v.str_at(k).unwrap_or(def).to_string();
         let range = |k: &str| -> Option<(f64, f64)> {
             let a = v.get(k)?.as_array()?;
             let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
@@ -562,20 +510,19 @@ impl Meta {
             }
         };
         let experiment = v
-            .get("experiment")
-            .and_then(Value::as_str)
+            .str_at("experiment")
             .and_then(Experiment::parse)
             .unwrap_or(Experiment::Cms);
         let label_loc = LabelLoc::from_json(v.get("label_loc"));
-        let grid_bool = v.get("grid").and_then(Value::as_bool);
-        let legend_frame = v.get("legend_frame").and_then(Value::as_bool);
-        let title_align = v.get("title_align").and_then(Value::as_str).and_then(|t| {
-            match t.trim().to_ascii_lowercase().as_str() {
-                "center" | "centre" | "middle" => Some(TitleAlign::Center),
-                "end" | "right" | "top" => Some(TitleAlign::End),
-                _ => None,
-            }
-        });
+        let grid_bool = v.bool_at("grid");
+        let legend_frame = v.bool_at("legend_frame");
+        let title_align =
+            v.str_at("title_align")
+                .and_then(|t| match t.trim().to_ascii_lowercase().as_str() {
+                    "center" | "centre" | "middle" => Some(TitleAlign::Center),
+                    "end" | "right" | "top" => Some(TitleAlign::End),
+                    _ => None,
+                });
         let theme =
             Theme::for_experiment(experiment, label_loc, grid_bool, legend_frame, title_align);
         let grid = GridConfig::from_json(v, theme);
@@ -584,21 +531,14 @@ impl Meta {
         } else {
             "Preliminary"
         };
-        let status = v
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or(default_status);
-        let explicit_label = v
-            .get("exp_label")
-            .and_then(Value::as_str)
-            .or_else(|| v.get("cms_label").and_then(Value::as_str));
+        let status = v.str_at("status").unwrap_or(default_status);
+        let explicit_label = v.str_at("exp_label").or_else(|| v.str_at("cms_label"));
         let cms_label = match explicit_label {
             Some(lbl) => lbl.to_string(),
             None => experiment.format_stamp(status),
         };
         let extra_lines: Vec<String> = v
-            .get("extra_lines")
-            .and_then(Value::as_array)
+            .array_at("extra_lines")
             .map(|a| {
                 a.iter()
                     .filter_map(|x| x.as_str().map(String::from))
@@ -606,40 +546,24 @@ impl Meta {
             })
             .unwrap_or_default();
         let log_x = v
-            .get("log_x")
-            .and_then(Value::as_bool)
+            .bool_at("log_x")
             .or_else(|| scale_is_log("x_scale"))
             .unwrap_or(false);
         let log_y = v
-            .get("log_y")
-            .and_then(Value::as_bool)
+            .bool_at("log_y")
             .or_else(|| scale_is_log("y_scale"))
             .unwrap_or(default_log_y);
         let width = v
-            .get("width")
-            .and_then(Value::as_f64)
+            .f64_at("width")
             .filter(|&x| x.is_finite() && (400.0..=2400.0).contains(&x));
         let height = v
-            .get("height")
-            .and_then(Value::as_f64)
+            .f64_at("height")
             .filter(|&x| x.is_finite() && (320.0..=2000.0).contains(&x));
-        let legend_alpha = v
-            .get("legend_alpha")
-            .and_then(Value::as_f64)
-            .map(|a| a.clamp(0.0, 1.0));
-        let legend_bg = v
-            .get("legend_bg")
-            .and_then(Value::as_str)
-            .and_then(|c| resolve_color(c, Some(theme)));
-        let legend_size = v
-            .get("legend_size")
-            .and_then(Value::as_f64)
-            .map(|s| s.clamp(0.014, 0.070));
+        let legend_alpha = v.f64_at("legend_alpha").map(|a| a.clamp(0.0, 1.0));
+        let legend_bg = v.color_at("legend_bg", theme);
+        let legend_size = v.f64_at("legend_size").map(|s| s.clamp(0.014, 0.070));
         let legend_entries = parse_explicit_legend_entries(v, theme);
-        let clip_markers = v
-            .get("clip_markers")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let clip_markers = v.bool_at("clip_markers").unwrap_or(true);
         let vlines = RefLine::parse_list_lenient(v, "vlines", "x", theme);
         let hlines = RefLine::parse_list_lenient(v, "hlines", "y", theme);
         let annotations = Annotation::parse_list(v, theme);
@@ -1408,20 +1332,14 @@ pub fn parse_legend_band_lines(
         return b.then_some((fallback_col, 1.5, LineStyle::Dotted));
     }
     if let Some(obj) = val.as_object() {
-        let col = obj
-            .get("color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
-            .unwrap_or(fallback_col);
+        let col = obj.color_at("color", theme).unwrap_or(fallback_col);
         let style = LineStyle::parse(
-            obj.get("style")
-                .or_else(|| obj.get("line_style"))
+            obj.first_of(&["style", "line_style"])
                 .and_then(Value::as_str),
             LineStyle::Dotted,
         );
         let width = obj
-            .get("width")
-            .or_else(|| obj.get("line_width"))
+            .first_of(&["width", "line_width"])
             .and_then(Value::as_f64)
             .unwrap_or(1.5)
             .clamp(0.4, 8.0);
@@ -1432,84 +1350,43 @@ pub fn parse_legend_band_lines(
 
 /// Parse explicit `"legend_entries": [...]` overrides shared across all plots.
 pub fn parse_explicit_legend_entries(v: &Value, theme: Theme) -> Option<Vec<RichLegendItem>> {
-    let arr = v.get("legend_entries").and_then(Value::as_array)?;
+    let arr = v.array_at("legend_entries")?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
-        let label = item
-            .get("label")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let label = item.string_at("label");
         if label.is_empty() {
             continue;
         }
-        let base_col = item
-            .get("color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
-            .unwrap_or(Color::BLACK);
-        let fill = item
-            .get("fill")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
-            .map(|c| {
-                let a = item
-                    .get("fill_alpha")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.30)
-                    .clamp(0.0, 1.0);
-                (c, a)
-            });
+        let base_col = item.color_at("color", theme).unwrap_or(Color::BLACK);
+        let fill = item.color_at("fill", theme).map(|c| {
+            let a = item.f64_at("fill_alpha").unwrap_or(0.30).clamp(0.0, 1.0);
+            (c, a)
+        });
         let line_style = item
-            .get("style")
-            .or_else(|| item.get("line_style"))
+            .first_of(&["style", "line_style"])
             .and_then(Value::as_str)
             .map(|s| LineStyle::parse(Some(s), LineStyle::Solid));
         let line = if let Some(ls) = line_style {
             let lcol = item
-                .get("line")
-                .or_else(|| item.get("line_color"))
+                .first_of(&["line", "line_color"])
                 .and_then(Value::as_str)
                 .and_then(|s| resolve_color(s, Some(theme)))
                 .unwrap_or(base_col);
-            let lw = item
-                .get("line_width")
-                .and_then(Value::as_f64)
-                .unwrap_or(2.2)
-                .clamp(0.4, 10.0);
+            let lw = item.f64_at("line_width").unwrap_or(2.2).clamp(0.4, 10.0);
             (!ls.is_none()).then_some((lcol, lw, ls))
-        } else if let Some(lcol) = item
-            .get("line")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
-        {
-            let lw = item
-                .get("line_width")
-                .and_then(Value::as_f64)
-                .unwrap_or(2.2)
-                .clamp(0.4, 10.0);
+        } else if let Some(lcol) = item.color_at("line", theme) {
+            let lw = item.f64_at("line_width").unwrap_or(2.2).clamp(0.4, 10.0);
             Some((lcol, lw, LineStyle::Solid))
         } else {
             None
         };
         let band_lines = parse_legend_band_lines(item.get("band_lines"), base_col, theme);
         let marker = parse_marker(item.get("marker"), None).map(|m| {
-            let ms = item
-                .get("marker_size")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0)
-                .clamp(0.2, 4.0);
-            let mc = item
-                .get("marker_color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)))
-                .unwrap_or(base_col);
+            let ms = item.f64_at("marker_size").unwrap_or(1.0).clamp(0.2, 4.0);
+            let mc = item.color_at("marker_color", theme).unwrap_or(base_col);
             (m, ms, mc)
         });
-        let marker_edge = item
-            .get("marker_edge_color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)));
+        let marker_edge = item.color_at("marker_edge_color", theme);
         out.push(RichLegendItem {
             label,
             fill,
@@ -2392,8 +2269,7 @@ pub fn place_unified_legend(
 /// Extract a numeric array from JSON field `key`.
 pub fn json_f64_vec(v: &Value, key: &str) -> Result<Vec<f64>, String> {
     let arr = v
-        .get(key)
-        .and_then(Value::as_array)
+        .array_at(key)
         .ok_or_else(|| format!("missing numeric array \"{key}\""))?;
     arr.iter()
         .enumerate()

@@ -7,6 +7,7 @@
 //!   one figure per combination and run);
 //! - Markdown tables (`SIGNIFICANCE.md`: `| Combination | Run | <signal> ... |`, `—` for missing entries).
 
+use crate::json::Fields as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -122,7 +123,7 @@ fn leading_number(s: &str) -> Option<f64> {
 fn z_of(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
-        Value::Object(o) => o.get("significance").and_then(Value::as_f64),
+        Value::Object(o) => o.f64_at("significance"),
         _ => None,
     }
 }

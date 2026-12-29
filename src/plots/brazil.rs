@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color};
 
@@ -155,79 +156,48 @@ impl BrazilSpec {
         let meta = Meta::from_json(&v, "m [GeV]", "95% CL upper limit", true);
         let theme = meta.theme;
         let band_1s_color = v
-            .get("band_1s_color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
+            .color_at("band_1s_color", theme)
             .unwrap_or_else(|| Color::hex("#58C458").unwrap());
         let band_2s_color = v
-            .get("band_2s_color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
+            .color_at("band_2s_color", theme)
             .unwrap_or_else(|| Color::hex("#F7D138").unwrap());
-        let explicit_theory_color = v
-            .get("theory_color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)));
+        let explicit_theory_color = v.color_at("theory_color", theme);
         let theory_color = explicit_theory_color.unwrap_or_else(|| Color::hex("#BD1F01").unwrap());
-        let theory_style = LineStyle::parse(
-            v.get("theory_style").and_then(Value::as_str),
-            LineStyle::Solid,
-        );
-        let theory_band_color = v
-            .get("theory_band_color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)))
-            .unwrap_or_else(|| {
-                explicit_theory_color.unwrap_or_else(|| Color::hex("#F49C93").unwrap())
-            });
-        let obs_label = v
-            .get("obs_label")
-            .and_then(Value::as_str)
-            .unwrap_or("Observed")
-            .to_string();
+        let theory_style = LineStyle::parse(v.str_at("theory_style"), LineStyle::Solid);
+        let theory_band_color = v.color_at("theory_band_color", theme).unwrap_or_else(|| {
+            explicit_theory_color.unwrap_or_else(|| Color::hex("#F49C93").unwrap())
+        });
+        let obs_label = v.str_at("obs_label").unwrap_or("Observed").to_string();
         let exp_label = v
-            .get("exp_label")
-            .and_then(Value::as_str)
+            .str_at("exp_label")
             .unwrap_or("Median expected")
             .to_string();
         let band_1s_label = v
-            .get("band_1s_label")
-            .and_then(Value::as_str)
+            .str_at("band_1s_label")
             .unwrap_or("68% expected")
             .to_string();
         let band_2s_label = v
-            .get("band_2s_label")
-            .and_then(Value::as_str)
+            .str_at("band_2s_label")
             .unwrap_or("95% expected")
             .to_string();
-        let theory_label = v
-            .get("theory_label")
-            .and_then(Value::as_str)
-            .unwrap_or("Theory")
-            .to_string();
+        let theory_label = v.str_at("theory_label").unwrap_or("Theory").to_string();
         let legend_title = v
-            .get("legend_title")
-            .and_then(Value::as_str)
+            .str_at("legend_title")
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
-        let ref_line = v.get("ref_line").and_then(Value::as_f64);
-        let obs_marker = parse_marker(v.get("obs_marker").or_else(|| v.get("marker")), Some(20));
+        let ref_line = v.f64_at("ref_line");
+        let obs_marker = parse_marker(v.first_of(&["obs_marker", "marker"]), Some(20));
         let obs_marker_size = v
-            .get("obs_marker_size")
-            .or_else(|| v.get("marker_size"))
+            .first_of(&["obs_marker_size", "marker_size"])
             .and_then(Value::as_f64)
             .unwrap_or(0.9)
             .clamp(0.2, 4.0);
         let obs_marker_edge_color = v
-            .get("obs_marker_edge_color")
-            .or_else(|| v.get("marker_edge_color"))
+            .first_of(&["obs_marker_edge_color", "marker_edge_color"])
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)));
-        let legend_pos = LegendPos::parse(
-            v.get("legend_pos").and_then(Value::as_str),
-            LegendPos::TopRight,
-        );
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
         Ok(BrazilSpec {
             meta,
             x,

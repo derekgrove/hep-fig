@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::pixel as pix;
 use crate::render::pad::PadRect;
 use crate::render::zaxis::PaletteAxis;
@@ -77,8 +78,7 @@ impl MatrixSpec {
         let meta = Meta::from_json(&v, "", "", false);
         let theme = meta.theme;
         let strings = |key: &str| -> Result<Vec<String>, String> {
-            v.get(key)
-                .and_then(Value::as_array)
+            v.array_at(key)
                 .ok_or_else(|| format!("missing string array \"{key}\""))?
                 .iter()
                 .map(|x| {
@@ -97,10 +97,7 @@ impl MatrixSpec {
         } else {
             x_labels.clone()
         };
-        let rows_v = v
-            .get("values")
-            .and_then(Value::as_array)
-            .ok_or("missing 2D array \"values\"")?;
+        let rows_v = v.array_at("values").ok_or("missing 2D array \"values\"")?;
         if rows_v.len() != y_labels.len() {
             return Err(format!(
                 "\"values\" has {} rows, expected {} to match y_labels",
@@ -131,8 +128,7 @@ impl MatrixSpec {
             values.push(nums?);
         }
         let custom_palette = parse_custom_palette(&v, theme)?;
-        let (pal, palette_reversed) =
-            NamedPalette::parse(v.get("palette").and_then(Value::as_str), NamedPalette::RdBu);
+        let (pal, palette_reversed) = NamedPalette::parse(v.str_at("palette"), NamedPalette::RdBu);
         let n_levels = v
             .get("n_levels")
             .and_then(Value::as_u64)
@@ -155,47 +151,36 @@ impl MatrixSpec {
             }
             None => None,
         };
-        let z_scale_log = v.get("z_scale").and_then(Value::as_str).and_then(|s| {
-            match s.trim().to_ascii_lowercase().as_str() {
-                "log" | "log10" | "logarithmic" => Some(true),
-                "lin" | "linear" => Some(false),
-                _ => None,
-            }
-        });
-        let log_z = v
-            .get("log_z")
-            .and_then(Value::as_bool)
-            .or(z_scale_log)
-            .unwrap_or(false);
-        let z_range = v.get("z_range").and_then(Value::as_array).and_then(|a| {
+        let z_scale_log =
+            v.str_at("z_scale")
+                .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "log" | "log10" | "logarithmic" => Some(true),
+                    "lin" | "linear" => Some(false),
+                    _ => None,
+                });
+        let log_z = v.bool_at("log_z").or(z_scale_log).unwrap_or(false);
+        let z_range = v.array_at("z_range").and_then(|a| {
             let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
             (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
         });
         let x_label_angle = v
-            .get("x_label_angle")
-            .and_then(Value::as_f64)
+            .f64_at("x_label_angle")
             .filter(|a| a.is_finite())
             .map(|a| a.clamp(-90.0, 90.0));
         let x_label_size = v
-            .get("x_label_size")
-            .and_then(Value::as_f64)
+            .f64_at("x_label_size")
             .filter(|s| s.is_finite())
             .map(|s| s.clamp(0.006, 0.06));
         let y_label_size = v
-            .get("y_label_size")
-            .and_then(Value::as_f64)
+            .f64_at("y_label_size")
             .filter(|s| s.is_finite())
             .map(|s| s.clamp(0.006, 0.06));
         let z_title = v
-            .get("z_title")
-            .and_then(Value::as_str)
+            .str_at("z_title")
             .unwrap_or("Correlation coefficient")
             .to_string();
         let precision = v.get("precision").and_then(Value::as_u64).unwrap_or(2) as usize;
-        let show_values = v
-            .get("show_values")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let show_values = v.bool_at("show_values").unwrap_or(true);
         Ok(MatrixSpec {
             meta,
             x_labels,

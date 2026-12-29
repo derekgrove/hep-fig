@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 
+use crate::json::{rising_pair, Fields as _};
 use crate::plots::cmap::{NamedPalette, RasterMode};
 use crate::plots::{
     parse_legend_band_lines, parse_marker, resolve_color, AnnotationCoords, Experiment, LabelLoc,
@@ -690,25 +691,20 @@ impl FigureSpec {
     /// Parse a declarative [`FigureSpec`] from a [`serde_json::Value`].
     pub fn from_value(v: &Value) -> Result<Self, String> {
         let experiment = v
-            .get("experiment")
-            .and_then(Value::as_str)
+            .str_at("experiment")
             .and_then(Experiment::parse)
             .unwrap_or(Experiment::Cms);
-        let status = v
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("Preliminary")
-            .to_string();
+        let status = v.str_at("status").unwrap_or("Preliminary").to_string();
         let label_loc = LabelLoc::from_json(v.get("label_loc"));
-        let grid_override = v.get("grid").and_then(Value::as_bool);
-        let legend_frame = v.get("legend_frame").and_then(Value::as_bool);
-        let title_align = v.get("title_align").and_then(Value::as_str).and_then(|t| {
-            match t.trim().to_ascii_lowercase().as_str() {
-                "center" | "centre" | "middle" => Some(TitleAlign::Center),
-                "end" | "right" | "top" => Some(TitleAlign::End),
-                _ => None,
-            }
-        });
+        let grid_override = v.bool_at("grid");
+        let legend_frame = v.bool_at("legend_frame");
+        let title_align =
+            v.str_at("title_align")
+                .and_then(|t| match t.trim().to_ascii_lowercase().as_str() {
+                    "center" | "centre" | "middle" => Some(TitleAlign::Center),
+                    "end" | "right" | "top" => Some(TitleAlign::End),
+                    _ => None,
+                });
         let theme = Theme::for_experiment(
             experiment,
             label_loc,
@@ -718,16 +714,14 @@ impl FigureSpec {
         );
 
         let cms_label = match v
-            .get("cms_label")
-            .or_else(|| v.get("exp_label"))
+            .first_of(&["cms_label", "exp_label"])
             .and_then(Value::as_str)
         {
             Some(explicit) => explicit.to_string(),
             None => experiment.format_stamp(&status),
         };
         let lumi_label = v
-            .get("lumi_label")
-            .or_else(|| v.get("lumi"))
+            .first_of(&["lumi_label", "lumi"])
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
@@ -736,18 +730,11 @@ impl FigureSpec {
         let extra_lines = parse_string_vec(v.get("extra_lines"));
         let suptitle = opt_nonempty_str(v.get("suptitle"));
         let footnote = opt_nonempty_str(v.get("footnote"));
-        let width = v
-            .get("width")
-            .and_then(Value::as_f64)
-            .filter(|&x| x.is_finite() && x >= 100.0);
-        let height = v
-            .get("height")
-            .and_then(Value::as_f64)
-            .filter(|&x| x.is_finite() && x >= 100.0);
+        let width = v.f64_at("width").filter(|&x| x.is_finite() && x >= 100.0);
+        let height = v.f64_at("height").filter(|&x| x.is_finite() && x >= 100.0);
 
         let panels_arr = v
-            .get("panels")
-            .and_then(Value::as_array)
+            .array_at("panels")
             .ok_or_else(|| "figure spec missing \"panels\" array".to_string())?;
         if panels_arr.is_empty() {
             return Err("figure spec requires at least one panel in \"panels\"".into());
@@ -844,12 +831,6 @@ fn parse_f64_vec_opt(v: Option<&Value>, field: &str) -> Result<Option<Vec<f64>>,
 
 fn parse_f64_vec_or_empty(v: Option<&Value>, field: &str) -> Result<Vec<f64>, String> {
     Ok(parse_f64_vec_opt(v, field)?.unwrap_or_default())
-}
-
-fn parse_range(v: Option<&Value>) -> Option<(f64, f64)> {
-    let arr = v?.as_array()?;
-    let (lo, hi) = (arr.first()?.as_f64()?, arr.get(1)?.as_f64()?);
-    (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
 }
 
 fn parse_tick_dir(v: Option<&Value>, default: TickDir) -> TickDir {
@@ -952,12 +933,7 @@ fn parse_layout(v: Option<&Value>, main_count: usize) -> Result<LayoutSpec, Stri
             row_gap: None,
         });
     };
-    let kind = match obj
-        .get("kind")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .as_deref()
-    {
+    let kind = match obj.word_at("kind").as_deref() {
         Some("single") => LayoutKind::Single,
         Some("stack_v" | "stack" | "vstack" | "vertical") => LayoutKind::StackV,
         Some("grid") => LayoutKind::Grid,
@@ -975,21 +951,11 @@ fn parse_layout(v: Option<&Value>, main_count: usize) -> Result<LayoutSpec, Stri
     let rows = obj.get("rows").and_then(Value::as_u64).unwrap_or(0) as usize;
     let cols = obj.get("cols").and_then(Value::as_u64).unwrap_or(0) as usize;
     let shared_x = obj
-        .get("shared_x")
-        .and_then(Value::as_bool)
+        .bool_at("shared_x")
         .unwrap_or(kind == LayoutKind::StackV);
-    let gap = obj
-        .get("gap")
-        .and_then(Value::as_f64)
-        .filter(|x| x.is_finite() && *x >= 0.0);
-    let col_gap = obj
-        .get("col_gap")
-        .and_then(Value::as_f64)
-        .filter(|x| x.is_finite() && *x >= 0.0);
-    let row_gap = obj
-        .get("row_gap")
-        .and_then(Value::as_f64)
-        .filter(|x| x.is_finite() && *x >= 0.0);
+    let gap = obj.f64_at("gap").filter(|x| x.is_finite() && *x >= 0.0);
+    let col_gap = obj.f64_at("col_gap").filter(|x| x.is_finite() && *x >= 0.0);
+    let row_gap = obj.f64_at("row_gap").filter(|x| x.is_finite() && *x >= 0.0);
 
     Ok(LayoutSpec {
         kind,
@@ -1004,12 +970,7 @@ fn parse_layout(v: Option<&Value>, main_count: usize) -> Result<LayoutSpec, Stri
 }
 
 fn parse_sidebar(v: &Value, theme: Theme) -> Result<SidebarSpec, String> {
-    let side = match v
-        .get("side")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .as_deref()
-    {
+    let side = match v.word_at("side").as_deref() {
         None | Some("right") => SidebarSide::Right,
         Some(other) => {
             return Err(format!(
@@ -1018,38 +979,28 @@ fn parse_sidebar(v: &Value, theme: Theme) -> Result<SidebarSpec, String> {
         }
     };
     let width_frac = v
-        .get("width_frac")
-        .and_then(Value::as_f64)
+        .f64_at("width_frac")
         .filter(|x| x.is_finite())
         .unwrap_or(0.34)
         .clamp(0.14, 0.58);
     let mut blocks = Vec::new();
-    if let Some(arr) = v.get("blocks").and_then(Value::as_array) {
+    if let Some(arr) = v.array_at("blocks") {
         for (i, bv) in arr.iter().enumerate() {
             let kind = bv
-                .get("kind")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
+                .word_at("kind")
                 .ok_or_else(|| format!("sidebar.blocks[{i}] missing \"kind\""))?;
             match kind.as_str() {
                 "legend" => {
                     let title = opt_nonempty_str(bv.get("title"));
                     let panel = bv.get("panel").and_then(Value::as_u64).unwrap_or(0) as usize;
                     let ncol = bv.get("ncol").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
-                    let frame = bv.get("frame").and_then(Value::as_bool).unwrap_or(true);
-                    let bg = parse_color_opt(bv.get("bg").or_else(|| bv.get("bg_color")), theme)
+                    let frame = bv.bool_at("frame").unwrap_or(true);
+                    let bg = parse_color_opt(bv.first_of(&["bg", "bg_color"]), theme)
                         .unwrap_or(Color::WHITE);
-                    let alpha = bv
-                        .get("alpha")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(1.0)
-                        .clamp(0.0, 1.0);
+                    let alpha = bv.f64_at("alpha").unwrap_or(1.0).clamp(0.0, 1.0);
                     let border =
                         parse_color_opt(bv.get("border"), theme).unwrap_or(Color(0.78, 0.78, 0.78));
-                    let size = bv
-                        .get("size")
-                        .and_then(Value::as_f64)
-                        .filter(|x| x.is_finite() && *x > 0.0);
+                    let size = bv.f64_at("size").filter(|x| x.is_finite() && *x > 0.0);
                     let entries = parse_unified_entries_opt(bv.get("entries"), theme);
                     blocks.push(SidebarBlock::Legend {
                         title,
@@ -1068,20 +1019,13 @@ fn parse_sidebar(v: &Value, theme: Theme) -> Result<SidebarSpec, String> {
                     let entries =
                         parse_unified_entries_opt(bv.get("entries"), theme).unwrap_or_default();
                     let ncol = bv.get("ncol").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
-                    let frame = bv.get("frame").and_then(Value::as_bool).unwrap_or(true);
-                    let bg = parse_color_opt(bv.get("bg").or_else(|| bv.get("bg_color")), theme)
+                    let frame = bv.bool_at("frame").unwrap_or(true);
+                    let bg = parse_color_opt(bv.first_of(&["bg", "bg_color"]), theme)
                         .unwrap_or(Color(0.98, 0.985, 0.99));
-                    let alpha = bv
-                        .get("alpha")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(1.0)
-                        .clamp(0.0, 1.0);
+                    let alpha = bv.f64_at("alpha").unwrap_or(1.0).clamp(0.0, 1.0);
                     let border =
                         parse_color_opt(bv.get("border"), theme).unwrap_or(Color(0.78, 0.80, 0.84));
-                    let size = bv
-                        .get("size")
-                        .and_then(Value::as_f64)
-                        .filter(|x| x.is_finite() && *x > 0.0);
+                    let size = bv.f64_at("size").filter(|x| x.is_finite() && *x > 0.0);
                     blocks.push(SidebarBlock::StyleKey {
                         title,
                         entries,
@@ -1094,34 +1038,18 @@ fn parse_sidebar(v: &Value, theme: Theme) -> Result<SidebarSpec, String> {
                     });
                 }
                 "note" | "text" => {
-                    let text = bv
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
+                    let text = bv.string_at("text");
                     let title = opt_nonempty_str(bv.get("title"));
-                    let bg = parse_color_opt(bv.get("bg").or_else(|| bv.get("bg_color")), theme)
+                    let bg = parse_color_opt(bv.first_of(&["bg", "bg_color"]), theme)
                         .unwrap_or(Color(0.965, 0.97, 0.98));
-                    let alpha = bv
-                        .get("alpha")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(1.0)
-                        .clamp(0.0, 1.0);
+                    let alpha = bv.f64_at("alpha").unwrap_or(1.0).clamp(0.0, 1.0);
                     let border = if bv.get("border").is_some() {
                         parse_color_opt(bv.get("border"), theme)
                     } else {
                         Some(Color(0.80, 0.82, 0.86))
                     };
-                    let rx = bv
-                        .get("rx")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(6.0)
-                        .clamp(0.0, 24.0);
-                    let size = bv
-                        .get("size")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.024)
-                        .clamp(0.012, 0.08);
+                    let rx = bv.f64_at("rx").unwrap_or(6.0).clamp(0.0, 24.0);
+                    let size = bv.f64_at("size").unwrap_or(0.024).clamp(0.012, 0.08);
                     let color =
                         parse_color_opt(bv.get("color"), theme).unwrap_or(Color(0.15, 0.15, 0.15));
                     blocks.push(SidebarBlock::Note {
@@ -1162,14 +1090,9 @@ pub fn parse_unified_entries_opt(
 }
 
 fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry> {
-    let label = item
-        .get("label")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let label = item.string_at("label");
     let is_header = item
-        .get("is_header")
-        .or_else(|| item.get("header"))
+        .first_of(&["is_header", "header"])
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if label.is_empty() {
@@ -1185,8 +1108,7 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
     let fill = match item.get("fill") {
         Some(Value::Bool(true)) => {
             let a = item
-                .get("fill_alpha")
-                .or_else(|| item.get("alpha"))
+                .first_of(&["fill_alpha", "alpha"])
                 .and_then(Value::as_f64)
                 .unwrap_or(0.35)
                 .clamp(0.0, 1.0);
@@ -1194,8 +1116,7 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
         }
         Some(Value::String(s)) => resolve_color(s, Some(theme)).map(|c| {
             let a = item
-                .get("fill_alpha")
-                .or_else(|| item.get("alpha"))
+                .first_of(&["fill_alpha", "alpha"])
                 .and_then(Value::as_f64)
                 .unwrap_or(0.35)
                 .clamp(0.0, 1.0);
@@ -1215,11 +1136,7 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
         }
         Some(Value::Object(obj)) => {
             let c = parse_color_opt(obj.get("color"), theme).unwrap_or(base_col);
-            let a = obj
-                .get("alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.35)
-                .clamp(0.0, 1.0);
+            let a = obj.f64_at("alpha").unwrap_or(0.35).clamp(0.0, 1.0);
             Some((c, a))
         }
         _ => None,
@@ -1229,11 +1146,7 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
     let hatch = match item.get("hatch") {
         Some(Value::String(pat)) if !pat.trim().is_empty() && !pat.eq_ignore_ascii_case("none") => {
             let hc = parse_color_opt(item.get("hatch_color"), theme).unwrap_or(base_col);
-            let ha = item
-                .get("hatch_alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.85)
-                .clamp(0.0, 1.0);
+            let ha = item.f64_at("hatch_alpha").unwrap_or(0.85).clamp(0.0, 1.0);
             Some((pat.clone(), hc, ha))
         }
         Some(Value::Array(arr)) => {
@@ -1260,21 +1173,12 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
             }
         }
         Some(Value::Object(obj)) => {
-            let pat = obj
-                .get("pattern")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let pat = obj.str_at("pattern").unwrap_or("").trim().to_string();
             if pat.is_empty() {
                 None
             } else {
                 let hc = parse_color_opt(obj.get("color"), theme).unwrap_or(base_col);
-                let ha = obj
-                    .get("alpha")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.85)
-                    .clamp(0.0, 1.0);
+                let ha = obj.f64_at("alpha").unwrap_or(0.85).clamp(0.0, 1.0);
                 Some((pat, hc, ha))
             }
         }
@@ -1282,10 +1186,7 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
     };
 
     // Band lines: bool, object, or [color, width, style]
-    let band_lines = match item
-        .get("band_lines")
-        .or_else(|| item.get("legend_band_lines"))
-    {
+    let band_lines = match item.first_of(&["band_lines", "legend_band_lines"]) {
         Some(Value::Array(arr)) => {
             let c = arr
                 .first()
@@ -1322,14 +1223,12 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
         Some(Value::Object(obj)) => {
             let c = parse_color_opt(obj.get("color"), theme).unwrap_or(base_col);
             let w = obj
-                .get("width")
-                .or_else(|| obj.get("line_width"))
+                .first_of(&["width", "line_width"])
                 .and_then(Value::as_f64)
                 .unwrap_or(2.2)
                 .clamp(0.4, 10.0);
             let ls = LineStyle::parse(
-                obj.get("style")
-                    .or_else(|| obj.get("line_style"))
+                obj.first_of(&["style", "line_style"])
                     .and_then(Value::as_str),
                 LineStyle::Solid,
             );
@@ -1337,14 +1236,12 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
         }
         Some(Value::Bool(true)) => {
             let ls = LineStyle::parse(
-                item.get("style")
-                    .or_else(|| item.get("line_style"))
+                item.first_of(&["style", "line_style"])
                     .and_then(Value::as_str),
                 LineStyle::Solid,
             );
             let w = item
-                .get("width")
-                .or_else(|| item.get("line_width"))
+                .first_of(&["width", "line_width"])
                 .and_then(Value::as_f64)
                 .unwrap_or(2.2)
                 .clamp(0.4, 10.0);
@@ -1353,14 +1250,12 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
         Some(Value::String(s)) => {
             let c = resolve_color(s, Some(theme)).unwrap_or(base_col);
             let ls = LineStyle::parse(
-                item.get("style")
-                    .or_else(|| item.get("line_style"))
+                item.first_of(&["style", "line_style"])
                     .and_then(Value::as_str),
                 LineStyle::Solid,
             );
             let w = item
-                .get("width")
-                .or_else(|| item.get("line_width"))
+                .first_of(&["width", "line_width"])
                 .and_then(Value::as_f64)
                 .unwrap_or(2.2)
                 .clamp(0.4, 10.0);
@@ -1368,24 +1263,21 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
         }
         _ => {
             let top_style = item
-                .get("style")
-                .or_else(|| item.get("line_style"))
+                .first_of(&["style", "line_style"])
                 .and_then(Value::as_str)
                 .map(|s| LineStyle::parse(Some(s), LineStyle::Solid));
             let explicit_lcol = parse_color_opt(item.get("line_color"), theme);
             if let Some(ls) = top_style {
                 let c = explicit_lcol.unwrap_or(base_col);
                 let w = item
-                    .get("width")
-                    .or_else(|| item.get("line_width"))
+                    .first_of(&["width", "line_width"])
                     .and_then(Value::as_f64)
                     .unwrap_or(2.2)
                     .clamp(0.4, 10.0);
                 (!ls.is_none()).then_some((c, w, ls))
             } else if let Some(c) = explicit_lcol {
                 let w = item
-                    .get("width")
-                    .or_else(|| item.get("line_width"))
+                    .first_of(&["width", "line_width"])
                     .and_then(Value::as_f64)
                     .unwrap_or(2.2)
                     .clamp(0.4, 10.0);
@@ -1396,10 +1288,7 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
         }
     };
 
-    let error_bar = item
-        .get("error_bar")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let error_bar = item.bool_at("error_bar").unwrap_or(false);
 
     // Marker: [style, size, color], {style, size, color}, string/int
     let marker = match item.get("marker") {
@@ -1419,43 +1308,25 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
         }
         Some(Value::Object(obj)) => {
             let st = parse_marker(obj.get("style"), Some(20))?;
-            let sz = obj
-                .get("size")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0)
-                .clamp(0.2, 4.0);
+            let sz = obj.f64_at("size").unwrap_or(1.0).clamp(0.2, 4.0);
             let mc = parse_color_opt(obj.get("color"), theme).unwrap_or(base_col);
             Some((st, sz, mc))
         }
         other => parse_marker(other, if error_bar { Some(20) } else { None }).map(|st| {
-            let sz = item
-                .get("marker_size")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0)
-                .clamp(0.2, 4.0);
+            let sz = item.f64_at("marker_size").unwrap_or(1.0).clamp(0.2, 4.0);
             let mc = parse_color_opt(item.get("marker_color"), theme).unwrap_or(base_col);
             (st, sz, mc)
         }),
     };
 
-    let marker_edge = parse_color_opt(
-        item.get("marker_edge")
-            .or_else(|| item.get("marker_edge_color")),
-        theme,
-    );
+    let marker_edge = parse_color_opt(item.first_of(&["marker_edge", "marker_edge_color"]), theme);
 
     // Optional filled-box border outline: `"fill_edge"` / `"border"` / `"edge_color"` as
     // string color, `[color, width]`, or `{color, width}`.
-    let fill_edge = match item
-        .get("fill_edge")
-        .or_else(|| item.get("border"))
-        .or_else(|| item.get("edge_color"))
-    {
+    let fill_edge = match item.first_of(&["fill_edge", "border", "edge_color"]) {
         Some(Value::String(s)) => resolve_color(s, Some(theme)).map(|c| {
             let w = item
-                .get("fill_edge_width")
-                .or_else(|| item.get("border_width"))
-                .or_else(|| item.get("edge_width"))
+                .first_of(&["fill_edge_width", "border_width", "edge_width"])
                 .and_then(Value::as_f64)
                 .unwrap_or(1.5)
                 .clamp(0.3, 8.0);
@@ -1475,11 +1346,7 @@ fn parse_unified_entry(item: &Value, theme: Theme) -> Option<UnifiedLegendEntry>
                 )
             }),
         Some(Value::Object(obj)) => parse_color_opt(obj.get("color"), theme).map(|c| {
-            let w = obj
-                .get("width")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.5)
-                .clamp(0.3, 8.0);
+            let w = obj.f64_at("width").unwrap_or(1.5).clamp(0.3, 8.0);
             (c, w)
         }),
         _ => None,
@@ -1503,45 +1370,29 @@ fn parse_axis(v: Option<&Value>, theme: Theme) -> Result<AxisSpec, String> {
     let Some(obj) = v.and_then(Value::as_object) else {
         return Ok(AxisSpec::default());
     };
-    let title = obj
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let range = parse_range(obj.get("range"));
-    let log = obj.get("log").and_then(Value::as_bool).unwrap_or_else(|| {
+    let title = obj.string_at("title");
+    let range = obj.range_at("range");
+    let log = obj.bool_at("log").unwrap_or_else(|| {
         matches!(
-            obj.get("scale")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref(),
+            obj.word_at("scale").as_deref(),
             Some("log" | "log10" | "logarithmic")
         )
     });
     let categories = parse_string_vec(obj.get("categories"));
-    let label_angle = obj
-        .get("label_angle")
-        .and_then(Value::as_f64)
-        .filter(|x| x.is_finite());
+    let label_angle = obj.f64_at("label_angle").filter(|x| x.is_finite());
     let label_size = obj
-        .get("label_size")
-        .and_then(Value::as_f64)
+        .f64_at("label_size")
         .filter(|x| x.is_finite() && *x > 0.0);
     let tick_dir = parse_tick_dir(obj.get("tick_dir"), TickDir::In);
-    let show_labels = obj.get("show_labels").and_then(Value::as_bool);
+    let show_labels = obj.bool_at("show_labels");
     let color = parse_color_opt(obj.get("color"), theme);
 
     let mut brackets = Vec::new();
-    if let Some(arr) = obj.get("brackets").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("brackets") {
         for tv in arr {
-            let caption = tv
-                .get("caption")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let caption = tv.string_at("caption");
             let spans_arr = tv
-                .get("spans")
-                .or_else(|| tv.get("brackets"))
+                .first_of(&["spans", "brackets"])
                 .and_then(Value::as_array);
             let mut raw_spans: Vec<(usize, usize, String)> = Vec::new();
             if let Some(sa) = spans_arr {
@@ -1560,18 +1411,10 @@ fn parse_axis(v: Option<&Value>, theme: Theme) -> Result<AxisSpec, String> {
                         }
                     } else if let Some(so) = sv.as_object() {
                         if let (Some(lo), Some(hi)) = (
-                            so.get("lo")
-                                .or_else(|| so.get("start"))
-                                .and_then(Value::as_u64),
-                            so.get("hi")
-                                .or_else(|| so.get("end"))
-                                .and_then(Value::as_u64),
+                            so.first_of(&["lo", "start"]).and_then(Value::as_u64),
+                            so.first_of(&["hi", "end"]).and_then(Value::as_u64),
                         ) {
-                            let lbl = so
-                                .get("label")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
+                            let lbl = so.string_at("label");
                             raw_spans.push((lo as usize, hi as usize, lbl));
                         }
                     }
@@ -1604,13 +1447,9 @@ fn parse_axis(v: Option<&Value>, theme: Theme) -> Result<AxisSpec, String> {
 
 fn parse_secondary_axis(v: Option<&Value>, theme: Theme) -> Option<SecondaryAxisSpec> {
     let obj = v?.as_object()?;
-    let title = obj
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let range = parse_range(obj.get("range"));
-    let log = obj.get("log").and_then(Value::as_bool).unwrap_or(false);
+    let title = obj.string_at("title");
+    let range = obj.range_at("range");
+    let log = obj.bool_at("log").unwrap_or(false);
     let color = parse_color_opt(obj.get("color"), theme);
     let tick_dir = parse_tick_dir(obj.get("tick_dir"), TickDir::In);
     Some(SecondaryAxisSpec {
@@ -1636,11 +1475,11 @@ fn parse_panel_grid(v: Option<&Value>, theme: Theme) -> PanelGridSpec {
     let Some(obj) = val.as_object() else {
         return g;
     };
-    let gx = obj.get("x").and_then(Value::as_bool);
-    let gy = obj.get("y").and_then(Value::as_bool);
-    let minor_all = obj.get("minor").and_then(Value::as_bool);
-    let mx = obj.get("minor_x").and_then(Value::as_bool).or(minor_all);
-    let my = obj.get("minor_y").and_then(Value::as_bool).or(minor_all);
+    let gx = obj.bool_at("x");
+    let gy = obj.bool_at("y");
+    let minor_all = obj.bool_at("minor");
+    let mx = obj.bool_at("minor_x").or(minor_all);
+    let my = obj.bool_at("minor_y").or(minor_all);
     if gx.is_some() || gy.is_some() || mx.is_some() || my.is_some() {
         g.explicit = true;
     }
@@ -1656,18 +1495,15 @@ fn parse_panel_grid(v: Option<&Value>, theme: Theme) -> PanelGridSpec {
     if let Some(b) = my {
         g.minor_y = b;
     }
-    g.style = LineStyle::parse(obj.get("style").and_then(Value::as_str), g.style);
+    g.style = LineStyle::parse(obj.str_at("style"), g.style);
     g.color = parse_color_opt(obj.get("color"), theme);
-    if let Some(w) = obj.get("width").and_then(Value::as_f64) {
+    if let Some(w) = obj.f64_at("width") {
         g.width = w.clamp(0.2, 6.0);
     }
-    if let Some(a) = obj.get("alpha").and_then(Value::as_f64) {
+    if let Some(a) = obj.f64_at("alpha") {
         g.alpha = a.clamp(0.0, 1.0);
     }
-    g.over_heatmap = obj
-        .get("over_heatmap")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    g.over_heatmap = obj.bool_at("over_heatmap").unwrap_or(false);
     g
 }
 
@@ -1687,20 +1523,13 @@ fn parse_colorbar(v: Option<&Value>, theme: Theme) -> Result<Option<ColorbarSpec
     let Some(obj) = val.as_object() else {
         return Ok(None);
     };
-    let show = obj.get("show").and_then(Value::as_bool).unwrap_or(true);
-    let title = obj
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let (palette, palette_reversed) = NamedPalette::parse(
-        obj.get("palette").and_then(Value::as_str),
-        NamedPalette::Viridis,
-    );
-    let z_range = parse_range(obj.get("z_range").or_else(|| obj.get("range")));
+    let show = obj.bool_at("show").unwrap_or(true);
+    let title = obj.string_at("title");
+    let (palette, palette_reversed) =
+        NamedPalette::parse(obj.str_at("palette"), NamedPalette::Viridis);
+    let z_range = obj.first_of(&["z_range", "range"]).and_then(rising_pair);
     let log_z = obj
-        .get("log_z")
-        .or_else(|| obj.get("log"))
+        .first_of(&["log_z", "log"])
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let n_levels = obj
@@ -1709,15 +1538,12 @@ fn parse_colorbar(v: Option<&Value>, theme: Theme) -> Result<Option<ColorbarSpec
         .map(|n| (n as usize).clamp(2, 255));
     let z_levels =
         parse_f64_vec_opt(obj.get("z_levels"), "colorbar.z_levels")?.filter(|v| v.len() >= 2);
-    let reversed = obj
-        .get("reversed")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let reversed = obj.bool_at("reversed").unwrap_or(false);
     let tick_dir = parse_tick_dir(obj.get("tick_dir"), TickDir::In);
 
     // Custom stops: `custom_stops` or `palette_stops` as `[[t, color], ...]` or `[color, ...]`
     let mut custom_stops = Vec::new();
-    let stops_val = obj.get("custom_stops").or_else(|| obj.get("palette_stops"));
+    let stops_val = obj.first_of(&["custom_stops", "palette_stops"]);
     if let Some(arr) = stops_val.and_then(Value::as_array) {
         if arr.len() >= 2 {
             let all_strings = arr.iter().all(Value::is_string);
@@ -1774,15 +1600,9 @@ fn parse_panel_header(v: Option<&Value>) -> Option<PanelHeaderSpec> {
         });
     }
     let obj = val.as_object()?;
-    let show = obj.get("show").and_then(Value::as_bool).unwrap_or(true);
-    let cms_label = obj
-        .get("cms_label")
-        .and_then(Value::as_str)
-        .map(String::from);
-    let lumi_label = obj
-        .get("lumi_label")
-        .and_then(Value::as_str)
-        .map(String::from);
+    let show = obj.bool_at("show").unwrap_or(true);
+    let cms_label = obj.str_at("cms_label").map(String::from);
+    let lumi_label = obj.str_at("lumi_label").map(String::from);
     let extra_lines = obj.get("extra_lines").map(|e| parse_string_vec(Some(e)));
     let label_loc = LabelLoc::from_json(obj.get("label_loc"));
     Some(PanelHeaderSpec {
@@ -1816,7 +1636,7 @@ fn parse_panel_legend(v: Option<&Value>, theme: Theme) -> Option<PanelLegendSpec
         });
     }
     let obj = val.as_object()?;
-    let anchor = obj.get("anchor").and_then(Value::as_array).and_then(|a| {
+    let anchor = obj.array_at("anchor").and_then(|a| {
         let fx = a.first()?.as_f64()?;
         let fy = a.get(1)?.as_f64()?;
         (fx.is_finite() && fy.is_finite()).then_some((fx, fy))
@@ -1824,24 +1644,15 @@ fn parse_panel_legend(v: Option<&Value>, theme: Theme) -> Option<PanelLegendSpec
     let placement = if let Some((fx, fy)) = anchor {
         LegendPlacement::Anchor(fx, fy)
     } else {
-        LegendPlacement::parse(
-            obj.get("pos").and_then(Value::as_str),
-            LegendPlacement::Auto,
-        )
+        LegendPlacement::parse(obj.str_at("pos"), LegendPlacement::Auto)
     };
     let ncol = obj.get("ncol").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
     let title = opt_nonempty_str(obj.get("title"));
-    let frame = obj.get("frame").and_then(Value::as_bool);
-    let bg = parse_color_opt(obj.get("bg").or_else(|| obj.get("bg_color")), theme);
-    let alpha = obj
-        .get("alpha")
-        .and_then(Value::as_f64)
-        .map(|a| a.clamp(0.0, 1.0));
+    let frame = obj.bool_at("frame");
+    let bg = parse_color_opt(obj.first_of(&["bg", "bg_color"]), theme);
+    let alpha = obj.f64_at("alpha").map(|a| a.clamp(0.0, 1.0));
     let border = parse_color_opt(obj.get("border"), theme);
-    let size = obj
-        .get("size")
-        .and_then(Value::as_f64)
-        .filter(|x| x.is_finite() && *x > 0.0);
+    let size = obj.f64_at("size").filter(|x| x.is_finite() && *x > 0.0);
     let entries = parse_unified_entries_opt(obj.get("entries"), theme);
     Some(PanelLegendSpec {
         placement,
@@ -1864,8 +1675,7 @@ fn parse_panel(v: &Value, idx: usize, theme: Theme) -> Result<PanelSpec, String>
         Some(iv) => {
             let parent = iv.get("parent").and_then(Value::as_u64).unwrap_or(0) as usize;
             let rect_arr = iv
-                .get("rect")
-                .and_then(Value::as_array)
+                .array_at("rect")
                 .ok_or_else(|| format!("panels[{idx}].inset missing \"rect\": [fx, fy, fw, fh]"))?;
             if rect_arr.len() != 4 {
                 return Err(format!(
@@ -1898,7 +1708,7 @@ fn parse_panel(v: &Value, idx: usize, theme: Theme) -> Result<PanelSpec, String>
 
     let mut layers = Vec::new();
     let mut color_idx = 0usize;
-    if let Some(arr) = v.get("layers").and_then(Value::as_array) {
+    if let Some(arr) = v.array_at("layers") {
         for (li, lv) in arr.iter().enumerate() {
             layers.push(parse_layer(lv, idx, li, theme, &mut color_idx)?);
         }
@@ -2009,14 +1819,9 @@ fn parse_layer(
 ) -> Result<Layer, String> {
     let ctx = format!("panels[{panel_idx}].layers[{layer_idx}]");
     let kind_str = v
-        .get("kind")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
+        .word_at("kind")
         .ok_or_else(|| format!("{ctx} missing \"kind\""))?;
-    let explicit_z = v
-        .get("zorder")
-        .and_then(Value::as_f64)
-        .filter(|x| x.is_finite());
+    let explicit_z = v.f64_at("zorder").filter(|x| x.is_finite());
     let mut next_color = |spec: Option<&Value>| -> Color {
         if let Some(c) = parse_color_opt(spec, theme) {
             c
@@ -2031,8 +1836,7 @@ fn parse_layer(
         "hist_stack" => {
             let edges = parse_f64_vec_opt(v.get("edges"), &format!("{ctx}.edges"))?;
             let series_arr = v
-                .get("series")
-                .and_then(Value::as_array)
+                .array_at("series")
                 .ok_or_else(|| format!("{ctx} (hist_stack) missing \"series\" array"))?;
             let mut series = Vec::with_capacity(series_arr.len());
             let mut n_bins: Option<usize> = None;
@@ -2051,22 +1855,10 @@ fn parse_layer(
                 } else {
                     n_bins = Some(values.len());
                 }
-                let label = sv
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let label = sv.string_at("label");
                 let color = next_color(sv.get("color"));
-                let alpha = sv
-                    .get("alpha")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.0)
-                    .clamp(0.0, 1.0);
-                let line_width = sv
-                    .get("line_width")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.8)
-                    .clamp(0.0, 8.0);
+                let alpha = sv.f64_at("alpha").unwrap_or(1.0).clamp(0.0, 1.0);
+                let line_width = sv.f64_at("line_width").unwrap_or(0.8).clamp(0.0, 8.0);
                 let line_color = if sv.get("line_color").is_some() {
                     parse_color_opt(sv.get("line_color"), theme)
                 } else if line_width > 0.0 {
@@ -2102,11 +1894,7 @@ fn parse_layer(
                         parse_sym_or_asym_errors(uv, nb, &format!("{ctx}.uncertainty"))?;
                     let errors_lo = elo.unwrap_or_else(|| vec![0.0; nb]);
                     let errors_hi = ehi.unwrap_or_else(|| vec![0.0; nb]);
-                    let label = uv
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Uncertainty")
-                        .to_string();
+                    let label = uv.str_at("label").unwrap_or("Uncertainty").to_string();
                     let color =
                         parse_color_opt(uv.get("color"), theme).unwrap_or(Color(0.25, 0.25, 0.25));
                     let fill = parse_color_opt(uv.get("fill"), theme);
@@ -2118,11 +1906,7 @@ fn parse_layer(
                         None
                     };
                     let default_alpha = if hatch.is_some() { 0.80 } else { 0.30 };
-                    let alpha = uv
-                        .get("alpha")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(default_alpha)
-                        .clamp(0.0, 1.0);
+                    let alpha = uv.f64_at("alpha").unwrap_or(default_alpha).clamp(0.0, 1.0);
                     Some(StackUncertaintySpec {
                         label,
                         errors_lo,
@@ -2157,17 +1941,8 @@ fn parse_layer(
                 }
             }
             let (errors_lo, errors_hi) = parse_sym_or_asym_errors(v, n, &ctx)?;
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let draw = match v
-                .get("draw")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref()
-            {
+            let label = v.string_at("label");
+            let draw = match v.word_at("draw").as_deref() {
                 Some("stepfilled" | "filled" | "fill") => HistDraw::StepFilled,
                 Some("bar" | "bars") => HistDraw::Bar,
                 Some("none") => HistDraw::None,
@@ -2179,25 +1954,12 @@ fn parse_layer(
                 HistDraw::Bar => 0.85,
                 HistDraw::Step | HistDraw::None => 1.0,
             };
-            let alpha = v
-                .get("alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(default_alpha)
-                .clamp(0.0, 1.0);
-            let style = LineStyle::parse(v.get("style").and_then(Value::as_str), LineStyle::Solid);
-            let width = v
-                .get("width")
-                .and_then(Value::as_f64)
-                .unwrap_or(2.0)
-                .clamp(0.0, 12.0);
+            let alpha = v.f64_at("alpha").unwrap_or(default_alpha).clamp(0.0, 1.0);
+            let style = LineStyle::parse(v.str_at("style"), LineStyle::Solid);
+            let width = v.f64_at("width").unwrap_or(2.0).clamp(0.0, 12.0);
             let hatch = parse_hatch_opt(v.get("hatch"));
             let has_errs = errors_lo.is_some() || errors_hi.is_some();
-            let error_style = match v
-                .get("error_style")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref()
-            {
+            let error_style = match v.word_at("error_style").as_deref() {
                 Some("bars" | "bar") => HistErrorStyle::Bars,
                 Some("band" | "shaded") => HistErrorStyle::Band,
                 Some("hatch" | "hatched") => HistErrorStyle::Hatch,
@@ -2269,12 +2031,7 @@ fn parse_layer(
                 )?),
             };
             let has_explicit = errors_lo.is_some() || errors_hi.is_some();
-            let error_mode = match v
-                .get("error_mode")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref()
-            {
+            let error_mode = match v.word_at("error_mode").as_deref() {
                 Some("explicit") => DataErrorMode::Explicit,
                 Some("sqrt" | "symmetric") => DataErrorMode::Sqrt,
                 Some("garwood" | "poisson") => DataErrorMode::Garwood,
@@ -2287,31 +2044,15 @@ fn parse_layer(
                     }
                 }
             };
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let label = v.string_at("label");
             let color = parse_color_opt(v.get("color"), theme).unwrap_or(Color::BLACK);
             let marker = parse_marker(v.get("marker"), Some(20));
-            let marker_size = v
-                .get("marker_size")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.05)
-                .clamp(0.1, 5.0);
-            let marker_edge = parse_color_opt(
-                v.get("marker_edge").or_else(|| v.get("marker_edge_color")),
-                theme,
-            );
-            let clip_markers = v.get("clip_markers").and_then(Value::as_bool);
-            let draw_zero_bars = v
-                .get("draw_zero_bars")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let offscale_arrows = v
-                .get("offscale_arrows")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            let marker_size = v.f64_at("marker_size").unwrap_or(1.05).clamp(0.1, 5.0);
+            let marker_edge =
+                parse_color_opt(v.first_of(&["marker_edge", "marker_edge_color"]), theme);
+            let clip_markers = v.bool_at("clip_markers");
+            let draw_zero_bars = v.bool_at("draw_zero_bars").unwrap_or(true);
+            let offscale_arrows = v.bool_at("offscale_arrows").unwrap_or(true);
             let axis = parse_y_axis_ref(v.get("axis"));
             (
                 10.0,
@@ -2339,7 +2080,7 @@ fn parse_layer(
         }
         "curve" => {
             let mut segments: Vec<Vec<(f64, f64)>> = Vec::new();
-            if let Some(segs) = v.get("segments").and_then(Value::as_array) {
+            if let Some(segs) = v.array_at("segments") {
                 for (si, sv) in segs.iter().enumerate() {
                     let pts = parse_point_list(sv, &format!("{ctx}.segments[{si}]"))?;
                     if !pts.is_empty() {
@@ -2370,43 +2111,19 @@ fn parse_layer(
                     segments.push(cur);
                 }
             }
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let label = v.string_at("label");
             let color = next_color(v.get("color"));
-            let width = v
-                .get("width")
-                .and_then(Value::as_f64)
-                .unwrap_or(2.2)
-                .clamp(0.0, 14.0);
-            let style = LineStyle::parse(v.get("style").and_then(Value::as_str), LineStyle::Solid);
-            let alpha = v
-                .get("alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0)
-                .clamp(0.0, 1.0);
-            let round = v.get("round").and_then(Value::as_bool).unwrap_or(true);
-            let glow_alpha = v
-                .get("glow_alpha")
-                .and_then(Value::as_f64)
-                .filter(|&a| a.is_finite() && a > 0.0);
-            let glow_width = v
-                .get("glow_width")
-                .and_then(Value::as_f64)
-                .filter(|&w| w.is_finite() && w > 0.0);
+            let width = v.f64_at("width").unwrap_or(2.2).clamp(0.0, 14.0);
+            let style = LineStyle::parse(v.str_at("style"), LineStyle::Solid);
+            let alpha = v.f64_at("alpha").unwrap_or(1.0).clamp(0.0, 1.0);
+            let round = v.bool_at("round").unwrap_or(true);
+            let glow_alpha = v.f64_at("glow_alpha").filter(|&a| a.is_finite() && a > 0.0);
+            let glow_width = v.f64_at("glow_width").filter(|&w| w.is_finite() && w > 0.0);
             let marker = parse_marker(v.get("marker"), None);
-            let marker_size = v
-                .get("marker_size")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0)
-                .clamp(0.1, 5.0);
-            let marker_edge = parse_color_opt(
-                v.get("marker_edge").or_else(|| v.get("marker_edge_color")),
-                theme,
-            );
-            let clip_markers = v.get("clip_markers").and_then(Value::as_bool);
+            let marker_size = v.f64_at("marker_size").unwrap_or(1.0).clamp(0.1, 5.0);
+            let marker_edge =
+                parse_color_opt(v.first_of(&["marker_edge", "marker_edge_color"]), theme);
+            let clip_markers = v.bool_at("clip_markers");
             let legend_band_lines =
                 parse_legend_band_lines(v.get("legend_band_lines"), color, theme);
             let legend_fill = match v.get("legend_fill") {
@@ -2426,10 +2143,7 @@ fn parse_layer(
                     }),
                 Some(Value::Object(o)) => Some((
                     parse_color_opt(o.get("color"), theme).unwrap_or(color),
-                    o.get("alpha")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.30)
-                        .clamp(0.0, 1.0),
+                    o.f64_at("alpha").unwrap_or(0.30).clamp(0.0, 1.0),
                 )),
                 Some(Value::Bool(true)) => Some((color, 0.30)),
                 _ => None,
@@ -2465,7 +2179,7 @@ fn parse_layer(
             let x_lo = parse_f64_vec_or_empty(v.get("x_lo"), &format!("{ctx}.x_lo"))?;
             let x_hi = parse_f64_vec_or_empty(v.get("x_hi"), &format!("{ctx}.x_hi"))?;
             let mut polygons = Vec::new();
-            if let Some(arr) = v.get("polygons").and_then(Value::as_array) {
+            if let Some(arr) = v.array_at("polygons") {
                 for (pi, pv) in arr.iter().enumerate() {
                     let ring = parse_point_list(pv, &format!("{ctx}.polygons[{pi}]"))?;
                     if ring.len() >= 3 {
@@ -2473,62 +2187,28 @@ fn parse_layer(
                     }
                 }
             }
-            let even_odd = v.get("even_odd").and_then(Value::as_bool).unwrap_or(true);
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let even_odd = v.bool_at("even_odd").unwrap_or(true);
+            let label = v.string_at("label");
             let color = next_color(v.get("color"));
             let hatch = parse_hatch_opt(v.get("hatch"));
             let default_alpha = if hatch.is_some() { 0.22 } else { 0.30 };
-            let alpha = v
-                .get("alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(default_alpha)
-                .clamp(0.0, 1.0);
+            let alpha = v.f64_at("alpha").unwrap_or(default_alpha).clamp(0.0, 1.0);
             let hatch_color = parse_color_opt(v.get("hatch_color"), theme);
-            let hatch_width = v
-                .get("hatch_width")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0)
-                .clamp(0.3, 6.0);
-            let hatch_spacing = v
-                .get("hatch_spacing")
-                .and_then(Value::as_f64)
-                .unwrap_or(10.0)
-                .clamp(2.5, 40.0);
-            let hatch_alpha = v
-                .get("hatch_alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.82)
-                .clamp(0.0, 1.0);
+            let hatch_width = v.f64_at("hatch_width").unwrap_or(1.0).clamp(0.3, 6.0);
+            let hatch_spacing = v.f64_at("hatch_spacing").unwrap_or(10.0).clamp(2.5, 40.0);
+            let hatch_alpha = v.f64_at("hatch_alpha").unwrap_or(0.82).clamp(0.0, 1.0);
             let edge_color = parse_color_opt(v.get("edge_color"), theme);
-            let edge_style = LineStyle::parse(
-                v.get("edge_style").and_then(Value::as_str),
-                LineStyle::Solid,
-            );
-            let edge_width = v
-                .get("edge_width")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.2)
-                .clamp(0.0, 10.0);
+            let edge_style = LineStyle::parse(v.str_at("edge_style"), LineStyle::Solid);
+            let edge_width = v.f64_at("edge_width").unwrap_or(1.2).clamp(0.0, 10.0);
             let center_y = parse_f64_vec_or_empty(v.get("center_y"), &format!("{ctx}.center_y"))?;
             let center_x = match parse_f64_vec_opt(v.get("center_x"), &format!("{ctx}.center_x"))? {
                 Some(cx) => cx,
                 None if !center_y.is_empty() && center_y.len() == x.len() => x.clone(),
                 None => Vec::new(),
             };
-            let center_style = LineStyle::parse(
-                v.get("center_style").and_then(Value::as_str),
-                LineStyle::Dashed,
-            );
+            let center_style = LineStyle::parse(v.str_at("center_style"), LineStyle::Dashed);
             let center_color = parse_color_opt(v.get("center_color"), theme);
-            let center_width = v
-                .get("center_width")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.8)
-                .clamp(0.0, 10.0);
+            let center_width = v.f64_at("center_width").unwrap_or(1.8).clamp(0.0, 10.0);
             let legend_band_lines = parse_legend_band_lines(
                 v.get("legend_band_lines"),
                 edge_color.unwrap_or(color),
@@ -2575,7 +2255,7 @@ fn parse_layer(
                 _ => Vec::new(),
             };
             let mut scatter = Vec::new();
-            if let Some(arr) = v.get("scatter").and_then(Value::as_array) {
+            if let Some(arr) = v.array_at("scatter") {
                 for (i, item) in arr.iter().enumerate() {
                     let t = item
                         .as_array()
@@ -2605,11 +2285,8 @@ fn parse_layer(
                 .and_then(Value::as_u64)
                 .unwrap_or(80)
                 .clamp(2, 600) as usize;
-            let delaunay_log_z = v.get("delaunay_log_z").and_then(Value::as_bool);
-            let mask_zeros = v
-                .get("mask_zeros")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let delaunay_log_z = v.bool_at("delaunay_log_z");
+            let mask_zeros = v.bool_at("mask_zeros").unwrap_or(false);
             let clip_polygon = match v.get("clip_polygon") {
                 Some(val) if !val.is_null() => {
                     Some(parse_point_list(val, &format!("{ctx}.clip_polygon"))?)
@@ -2617,16 +2294,9 @@ fn parse_layer(
                 _ => None,
             };
             let rasterize = RasterMode::from_json(v.get("rasterize"));
-            let annotate = v.get("annotate").and_then(Value::as_bool).unwrap_or(false);
-            let fmt = v
-                .get("fmt")
-                .and_then(Value::as_str)
-                .unwrap_or(".2f")
-                .to_string();
-            let text_size = v
-                .get("text_size")
-                .and_then(Value::as_f64)
-                .filter(|x| x.is_finite() && *x > 0.0);
+            let annotate = v.bool_at("annotate").unwrap_or(false);
+            let fmt = v.str_at("fmt").unwrap_or(".2f").to_string();
+            let text_size = v.f64_at("text_size").filter(|x| x.is_finite() && *x > 0.0);
             (
                 1.0,
                 LayerKind::Heatmap {
@@ -2665,26 +2335,15 @@ fn parse_layer(
                 }
                 _ => None,
             };
-            let from_heatmap = v
-                .get("from_heatmap")
-                .and_then(Value::as_bool)
-                .unwrap_or(values.is_none());
+            let from_heatmap = v.bool_at("from_heatmap").unwrap_or(values.is_none());
             let levels = parse_f64_vec_or_empty(v.get("levels"), &format!("{ctx}.levels"))?;
-            let smooth = v.get("smooth").and_then(Value::as_bool).unwrap_or(true);
-            let labels = v.get("labels").and_then(Value::as_bool).unwrap_or(false);
-            let label_fmt = v
-                .get("label_fmt")
-                .and_then(Value::as_str)
-                .unwrap_or(".2g")
-                .to_string();
+            let smooth = v.bool_at("smooth").unwrap_or(true);
+            let labels = v.bool_at("labels").unwrap_or(false);
+            let label_fmt = v.str_at("label_fmt").unwrap_or(".2g").to_string();
             let color = parse_color_opt(v.get("color"), theme).unwrap_or(Color::BLACK);
-            let width = v
-                .get("width")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.8)
-                .clamp(0.2, 10.0);
-            let style = LineStyle::parse(v.get("style").and_then(Value::as_str), LineStyle::Solid);
-            let legend_label = opt_nonempty_str(v.get("legend_label").or_else(|| v.get("label")));
+            let width = v.f64_at("width").unwrap_or(1.8).clamp(0.2, 10.0);
+            let style = LineStyle::parse(v.str_at("style"), LineStyle::Solid);
+            let legend_label = opt_nonempty_str(v.first_of(&["legend_label", "label"]));
             (
                 6.0,
                 LayerKind::Contours {
@@ -2704,10 +2363,7 @@ fn parse_layer(
             )
         }
         "bars" => {
-            let horizontal = v
-                .get("horizontal")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let horizontal = v.bool_at("horizontal").unwrap_or(false);
             let x = parse_f64_vec_opt(
                 v.get("x")
                     .or_else(|| horizontal.then(|| v.get("y")).flatten()),
@@ -2715,25 +2371,13 @@ fn parse_layer(
             )?;
             let edges = parse_f64_vec_opt(v.get("edges"), &format!("{ctx}.edges"))?;
             let values = parse_f64_vec_or_empty(v.get("values"), &format!("{ctx}.values"))?;
-            let baseline = v.get("baseline").and_then(Value::as_f64).unwrap_or(0.0);
-            let width_frac = v
-                .get("width_frac")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.8)
-                .clamp(0.05, 1.0);
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let baseline = v.f64_at("baseline").unwrap_or(0.0);
+            let width_frac = v.f64_at("width_frac").unwrap_or(0.8).clamp(0.05, 1.0);
+            let label = v.string_at("label");
             let color = next_color(v.get("color"));
             let pos_color = parse_color_opt(v.get("pos_color"), theme);
             let neg_color = parse_color_opt(v.get("neg_color"), theme);
-            let alpha = v
-                .get("alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.88)
-                .clamp(0.0, 1.0);
+            let alpha = v.f64_at("alpha").unwrap_or(0.88).clamp(0.0, 1.0);
             let hatch = parse_hatch_opt(v.get("hatch"));
             let edge_color = parse_color_opt(v.get("edge_color"), theme);
             let axis = parse_y_axis_ref(v.get("axis"));
@@ -2765,18 +2409,10 @@ fn parse_layer(
             let stat_hi = parse_f64_vec_opt(v.get("stat_hi"), &format!("{ctx}.stat_hi"))?;
             let tot_lo = parse_f64_vec_opt(v.get("tot_lo"), &format!("{ctx}.tot_lo"))?;
             let tot_hi = parse_f64_vec_opt(v.get("tot_hi"), &format!("{ctx}.tot_hi"))?;
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let label = v.string_at("label");
             let color = next_color(v.get("color"));
             let marker = parse_marker(v.get("marker"), Some(20));
-            let marker_size = v
-                .get("marker_size")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.25)
-                .clamp(0.1, 5.0);
+            let marker_size = v.f64_at("marker_size").unwrap_or(1.25).clamp(0.1, 5.0);
             (
                 9.0,
                 LayerKind::ErrorRows {
@@ -2795,37 +2431,20 @@ fn parse_layer(
         }
         "vspan" => {
             let x0 = v
-                .get("x0")
-                .and_then(Value::as_f64)
+                .f64_at("x0")
                 .ok_or_else(|| format!("{ctx} (vspan) missing numeric \"x0\""))?;
             let x1 = v
-                .get("x1")
-                .and_then(Value::as_f64)
+                .f64_at("x1")
                 .ok_or_else(|| format!("{ctx} (vspan) missing numeric \"x1\""))?;
             let color = parse_color_opt(v.get("color"), theme).unwrap_or(Color(0.84, 0.85, 0.87));
-            let alpha = v
-                .get("alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.45)
-                .clamp(0.0, 1.0);
+            let alpha = v.f64_at("alpha").unwrap_or(0.45).clamp(0.0, 1.0);
             let hatch = parse_hatch_opt(v.get("hatch"));
             let edge_color = parse_color_opt(v.get("edge_color"), theme);
-            let edge_style = LineStyle::parse(
-                v.get("edge_style").and_then(Value::as_str),
-                LineStyle::Solid,
-            );
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let edge_style = LineStyle::parse(v.str_at("edge_style"), LineStyle::Solid);
+            let label = v.string_at("label");
             let text = opt_nonempty_str(v.get("text"));
-            let text_angle = v.get("text_angle").and_then(Value::as_f64).unwrap_or(90.0);
-            let text_size = v
-                .get("text_size")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.028)
-                .clamp(0.012, 0.10);
+            let text_angle = v.f64_at("text_angle").unwrap_or(90.0);
+            let text_size = v.f64_at("text_size").unwrap_or(0.028).clamp(0.012, 0.10);
             let text_color =
                 parse_color_opt(v.get("text_color"), theme).unwrap_or(Color(0.22, 0.22, 0.22));
             (
@@ -2848,30 +2467,17 @@ fn parse_layer(
         }
         "hspan" => {
             let y0 = v
-                .get("y0")
-                .and_then(Value::as_f64)
+                .f64_at("y0")
                 .ok_or_else(|| format!("{ctx} (hspan) missing numeric \"y0\""))?;
             let y1 = v
-                .get("y1")
-                .and_then(Value::as_f64)
+                .f64_at("y1")
                 .ok_or_else(|| format!("{ctx} (hspan) missing numeric \"y1\""))?;
             let color = parse_color_opt(v.get("color"), theme).unwrap_or(Color(0.84, 0.85, 0.87));
-            let alpha = v
-                .get("alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.35)
-                .clamp(0.0, 1.0);
+            let alpha = v.f64_at("alpha").unwrap_or(0.35).clamp(0.0, 1.0);
             let hatch = parse_hatch_opt(v.get("hatch"));
             let edge_color = parse_color_opt(v.get("edge_color"), theme);
-            let edge_style = LineStyle::parse(
-                v.get("edge_style").and_then(Value::as_str),
-                LineStyle::Solid,
-            );
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let edge_style = LineStyle::parse(v.str_at("edge_style"), LineStyle::Solid);
+            let label = v.string_at("label");
             let axis = parse_y_axis_ref(v.get("axis"));
             (
                 2.0,
@@ -2890,26 +2496,14 @@ fn parse_layer(
         }
         "vline" => {
             let x = v
-                .get("x")
-                .and_then(Value::as_f64)
+                .f64_at("x")
                 .ok_or_else(|| format!("{ctx} (vline) missing numeric \"x\""))?;
             let color = parse_color_opt(v.get("color"), theme).unwrap_or(Color(0.35, 0.35, 0.35));
-            let style = LineStyle::parse(v.get("style").and_then(Value::as_str), LineStyle::Dashed);
-            let width = v
-                .get("width")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.5)
-                .clamp(0.2, 10.0);
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let label_y = v
-                .get("label_y")
-                .and_then(Value::as_f64)
-                .filter(|x| x.is_finite());
-            let label_angle = v.get("label_angle").and_then(Value::as_f64).unwrap_or(0.0);
+            let style = LineStyle::parse(v.str_at("style"), LineStyle::Dashed);
+            let width = v.f64_at("width").unwrap_or(1.5).clamp(0.2, 10.0);
+            let label = v.string_at("label");
+            let label_y = v.f64_at("label_y").filter(|x| x.is_finite());
+            let label_angle = v.f64_at("label_angle").unwrap_or(0.0);
             (
                 7.0,
                 LayerKind::VLine {
@@ -2925,25 +2519,13 @@ fn parse_layer(
         }
         "hline" => {
             let y = v
-                .get("y")
-                .and_then(Value::as_f64)
+                .f64_at("y")
                 .ok_or_else(|| format!("{ctx} (hline) missing numeric \"y\""))?;
             let color = parse_color_opt(v.get("color"), theme).unwrap_or(Color(0.35, 0.35, 0.35));
-            let style = LineStyle::parse(v.get("style").and_then(Value::as_str), LineStyle::Dashed);
-            let width = v
-                .get("width")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.5)
-                .clamp(0.2, 10.0);
-            let label = v
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let label_x = v
-                .get("label_x")
-                .and_then(Value::as_f64)
-                .filter(|x| x.is_finite());
+            let style = LineStyle::parse(v.str_at("style"), LineStyle::Dashed);
+            let width = v.f64_at("width").unwrap_or(1.5).clamp(0.2, 10.0);
+            let label = v.string_at("label");
+            let label_x = v.f64_at("label_x").filter(|x| x.is_finite());
             let axis = parse_y_axis_ref(v.get("axis"));
             (
                 7.0,
@@ -2960,61 +2542,38 @@ fn parse_layer(
         }
         "arrow" => {
             let x1 = v
-                .get("x1")
-                .and_then(Value::as_f64)
+                .f64_at("x1")
                 .ok_or_else(|| format!("{ctx} (arrow) missing numeric \"x1\""))?;
             let y1 = v
-                .get("y1")
-                .and_then(Value::as_f64)
+                .f64_at("y1")
                 .ok_or_else(|| format!("{ctx} (arrow) missing numeric \"y1\""))?;
             let x2 = v
-                .get("x2")
-                .and_then(Value::as_f64)
+                .f64_at("x2")
                 .ok_or_else(|| format!("{ctx} (arrow) missing numeric \"x2\""))?;
             let y2 = v
-                .get("y2")
-                .and_then(Value::as_f64)
+                .f64_at("y2")
                 .ok_or_else(|| format!("{ctx} (arrow) missing numeric \"y2\""))?;
             let coords = parse_coords(v.get("coords"), AnnotationCoords::Data);
             let color = parse_color_opt(v.get("color"), theme).unwrap_or(Color::BLACK);
-            let width = v
-                .get("width")
-                .and_then(Value::as_f64)
-                .unwrap_or(2.0)
-                .clamp(0.4, 10.0);
-            let style = LineStyle::parse(v.get("style").and_then(Value::as_str), LineStyle::Solid);
-            let both_ends = v.get("both_ends").and_then(Value::as_bool).unwrap_or(false);
-            let head_len = v
-                .get("head_len")
-                .and_then(Value::as_f64)
-                .filter(|x| x.is_finite() && *x > 0.0);
-            let head_w = v
-                .get("head_w")
-                .and_then(Value::as_f64)
-                .filter(|x| x.is_finite() && *x > 0.0);
+            let width = v.f64_at("width").unwrap_or(2.0).clamp(0.4, 10.0);
+            let style = LineStyle::parse(v.str_at("style"), LineStyle::Solid);
+            let both_ends = v.bool_at("both_ends").unwrap_or(false);
+            let head_len = v.f64_at("head_len").filter(|x| x.is_finite() && *x > 0.0);
+            let head_w = v.f64_at("head_w").filter(|x| x.is_finite() && *x > 0.0);
             let text = opt_nonempty_str(v.get("text"));
-            let text_pos = match v
-                .get("text_pos")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref()
-            {
+            let text_pos = match v.word_at("text_pos").as_deref() {
                 Some("end" | "tip") => ArrowTextPos::End,
                 Some("mid" | "middle" | "center") => ArrowTextPos::Mid,
                 _ => ArrowTextPos::Start,
             };
-            let draw_box = v.get("box").and_then(Value::as_bool).unwrap_or(false);
+            let draw_box = v.bool_at("box").unwrap_or(false);
             let box_bg = parse_color_opt(v.get("box_bg"), theme).unwrap_or(Color::WHITE);
             let box_border = if v.get("box_border").is_some() {
                 parse_color_opt(v.get("box_border"), theme)
             } else {
                 Some(color)
             };
-            let text_size = v
-                .get("text_size")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.028)
-                .clamp(0.012, 0.10);
+            let text_size = v.f64_at("text_size").unwrap_or(0.028).clamp(0.012, 0.10);
             (
                 12.0,
                 LayerKind::Arrow {
@@ -3039,61 +2598,37 @@ fn parse_layer(
             )
         }
         "annotation" => {
-            let text = v
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let text = v.string_at("text");
             let x = v
-                .get("x")
-                .and_then(Value::as_f64)
+                .f64_at("x")
                 .ok_or_else(|| format!("{ctx} (annotation) missing numeric \"x\""))?;
             let y = v
-                .get("y")
-                .and_then(Value::as_f64)
+                .f64_at("y")
                 .ok_or_else(|| format!("{ctx} (annotation) missing numeric \"y\""))?;
             let coords = parse_coords(v.get("coords"), AnnotationCoords::Data);
-            let angle = v
-                .get("angle")
-                .and_then(Value::as_f64)
-                .filter(|a| a.is_finite());
+            let angle = v.f64_at("angle").filter(|a| a.is_finite());
             let angle_data = v
-                .get("angle_data")
-                .and_then(Value::as_array)
+                .array_at("angle_data")
                 .and_then(|a| {
                     let (dx, dy) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
                     (dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0))
                         .then_some((dx, dy))
                 })
                 .or_else(|| {
-                    v.get("slope")
-                        .and_then(Value::as_f64)
+                    v.f64_at("slope")
                         .filter(|s| s.is_finite())
                         .map(|s| (1.0, s))
                 });
             let color = parse_color_opt(v.get("color"), theme).unwrap_or(Color::BLACK);
-            let size = v
-                .get("size")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.032)
-                .clamp(0.010, 0.12);
+            let size = v.f64_at("size").unwrap_or(0.032).clamp(0.010, 0.12);
             let align = parse_align(v.get("align"), 22);
             let clip = v
-                .get("clip")
-                .and_then(Value::as_bool)
+                .bool_at("clip")
                 .unwrap_or(coords == AnnotationCoords::Data);
-            let bg = parse_color_opt(v.get("bg").or_else(|| v.get("bg_color")), theme);
-            let bg_alpha = v
-                .get("bg_alpha")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.85)
-                .clamp(0.0, 1.0);
+            let bg = parse_color_opt(v.first_of(&["bg", "bg_color"]), theme);
+            let bg_alpha = v.f64_at("bg_alpha").unwrap_or(0.85).clamp(0.0, 1.0);
             let border = parse_color_opt(v.get("border"), theme);
-            let rx = v
-                .get("rx")
-                .and_then(Value::as_f64)
-                .unwrap_or(4.0)
-                .clamp(0.0, 20.0);
+            let rx = v.f64_at("rx").unwrap_or(4.0).clamp(0.0, 20.0);
             (
                 14.0,
                 LayerKind::Annotation {

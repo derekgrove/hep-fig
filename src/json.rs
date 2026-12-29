@@ -1,0 +1,116 @@
+//! Reading the optional fields of a JSON object: what every figure parser does.
+
+use serde_json::{Map, Value};
+
+use crate::plots::{resolve_color, Theme};
+use crate::render::Color;
+
+/// An axis range: `[lo, hi]` with `lo < hi`, both finite.
+pub(crate) fn rising_pair(v: &Value) -> Option<(f64, f64)> {
+    let pair = v.as_array()?;
+    let (lo, hi) = (pair.first()?.as_f64()?, pair.get(1)?.as_f64()?);
+    (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+}
+
+/// Typed access to the fields of a JSON object. A field that is missing or of another type reads as `None`, as does
+/// every field of a value that is not an object.
+pub(crate) trait Fields {
+    fn field(&self, key: &str) -> Option<&Value>;
+
+    fn str_at(&self, key: &str) -> Option<&str> {
+        self.field(key)?.as_str()
+    }
+
+    fn f64_at(&self, key: &str) -> Option<f64> {
+        self.field(key)?.as_f64()
+    }
+
+    fn bool_at(&self, key: &str) -> Option<bool> {
+        self.field(key)?.as_bool()
+    }
+
+    fn array_at(&self, key: &str) -> Option<&Vec<Value>> {
+        self.field(key)?.as_array()
+    }
+
+    /// The first of `keys` that is there, whatever its type: for fields with several names.
+    fn first_of(&self, keys: &[&str]) -> Option<&Value> {
+        keys.iter().find_map(|key| self.field(key))
+    }
+
+    /// The text at `key`, or an empty one.
+    fn string_at(&self, key: &str) -> String {
+        self.str_at(key).unwrap_or_default().to_string()
+    }
+
+    /// The text at `key`, trimmed and in lower case: for fields that take one of a few words.
+    fn word_at(&self, key: &str) -> Option<String> {
+        self.str_at(key).map(|s| s.trim().to_ascii_lowercase())
+    }
+
+    /// The colour named at `key` (see [`resolve_color`]).
+    fn color_at(&self, key: &str, theme: Theme) -> Option<Color> {
+        resolve_color(self.str_at(key)?, Some(theme))
+    }
+
+    /// The axis range at `key` (see [`rising_pair`]).
+    fn range_at(&self, key: &str) -> Option<(f64, f64)> {
+        rising_pair(self.field(key)?)
+    }
+}
+
+impl Fields for Value {
+    fn field(&self, key: &str) -> Option<&Value> {
+        self.get(key)
+    }
+}
+
+impl Fields for Map<String, Value> {
+    fn field(&self, key: &str) -> Option<&Value> {
+        self.get(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn missing_null_and_mistyped_fields_read_as_none() {
+        let v = json!({"text": " Top-Right ", "number": 2.5, "null": null, "flag": true, "color": "red"});
+        assert_eq!(v.str_at("text"), Some(" Top-Right "));
+        assert_eq!(v.word_at("text").as_deref(), Some("top-right"));
+        assert_eq!(v.f64_at("number"), Some(2.5));
+        assert_eq!(v.bool_at("flag"), Some(true));
+        assert!(v.str_at("number").is_none() && v.f64_at("text").is_none());
+        assert!(v.array_at("missing").is_none() && v.bool_at("null").is_none());
+        assert_eq!(v.string_at("missing"), "");
+        assert!(json!([1, 2]).field("text").is_none());
+    }
+
+    #[test]
+    fn first_of_takes_the_first_key_that_is_there_even_if_null() {
+        let v = json!({"second": null, "third": 3});
+        assert_eq!(
+            v.first_of(&["first", "second", "third"]),
+            Some(&Value::Null)
+        );
+        assert_eq!(v.first_of(&["first"]), None);
+    }
+
+    #[test]
+    fn a_range_needs_two_rising_finite_numbers() {
+        assert_eq!(rising_pair(&json!([-1, 2.5])), Some((-1.0, 2.5)));
+        for bad in [
+            json!([2, 1]),
+            json!([1, 1]),
+            json!([1]),
+            json!([null, 1]),
+            json!("1,2"),
+            json!({"lo": 1}),
+        ] {
+            assert_eq!(rising_pair(&bad), None, "{bad}");
+        }
+    }
+}

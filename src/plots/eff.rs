@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::{self, pixel as pix, HorizontalAxis, Side, VerticalAxis};
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
@@ -15,8 +16,7 @@ use crate::render::{Canvas, Color, Latex, Stroke};
 use super::{
     clopper_pearson, dotted_grid, draw_annotations, draw_axes_with_grid, draw_marker_with_edge,
     draw_meta_header, draw_ref_lines, json_opt_f64_vec, parse_marker, place_legend,
-    redraw_frame_ticks, resolve_color, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem,
-    TitleAlign, W,
+    redraw_frame_ticks, LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, TitleAlign, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -90,20 +90,13 @@ impl EffSpec {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         let meta = Meta::from_json(&v, "p_{T} [GeV]", "Efficiency", false);
         let theme = meta.theme;
-        let arr = v
-            .get("series")
-            .and_then(Value::as_array)
-            .ok_or("missing array \"series\"")?;
+        let arr = v.array_at("series").ok_or("missing array \"series\"")?;
         if arr.is_empty() {
             return Err("\"series\" cannot be empty".into());
         }
         let mut series = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("Series")
-                .to_string();
+            let label = item.str_at("label").unwrap_or("Series").to_string();
             let (x, x_lo, x_hi) = if let Some(edges) = json_opt_f64_vec(item, "edges")? {
                 if edges.len() < 2
                     || edges
@@ -175,26 +168,15 @@ impl EffSpec {
                     i
                 })
             };
-            let color = item
-                .get("color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)))
-                .unwrap_or(default_col);
+            let color = item.color_at("color", theme).unwrap_or(default_col);
             let marker = parse_marker(
                 item.get("marker"),
                 Some(DEFAULT_MARKERS[i % DEFAULT_MARKERS.len()]),
             )
             .unwrap_or(DEFAULT_MARKERS[i % DEFAULT_MARKERS.len()]);
-            let marker_size = item
-                .get("marker_size")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.25)
-                .clamp(0.2, 4.0);
-            let marker_edge_color = item
-                .get("marker_edge_color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)));
-            let clip_markers = item.get("clip_markers").and_then(Value::as_bool);
+            let marker_size = item.f64_at("marker_size").unwrap_or(1.25).clamp(0.2, 4.0);
+            let marker_edge_color = item.color_at("marker_edge_color", theme);
+            let clip_markers = item.bool_at("clip_markers");
             series.push(EffSeries {
                 label,
                 x,
@@ -215,31 +197,17 @@ impl EffSpec {
             Some(x) => x.as_f64(),
             None => Some(1.0),
         };
-        let ratio = v
-            .get("ratio")
-            .and_then(Value::as_bool)
-            .unwrap_or(series.len() >= 2)
-            && series.len() >= 2;
+        let ratio = v.bool_at("ratio").unwrap_or(series.len() >= 2) && series.len() >= 2;
         let ratio_ref = v.get("ratio_ref").and_then(Value::as_u64).unwrap_or(0) as usize;
         if ratio && ratio_ref >= series.len() {
             return Err(format!("ratio_ref {ratio_ref} out of range"));
         }
-        let ratio_title = v
-            .get("ratio_title")
-            .and_then(Value::as_str)
-            .unwrap_or("Ratio")
-            .to_string();
-        let ratio_range = v
-            .get("ratio_range")
-            .and_then(Value::as_array)
-            .and_then(|a| {
-                let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
-                (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
-            });
-        let legend_pos = LegendPos::parse(
-            v.get("legend_pos").and_then(Value::as_str),
-            LegendPos::BottomRight,
-        );
+        let ratio_title = v.str_at("ratio_title").unwrap_or("Ratio").to_string();
+        let ratio_range = v.array_at("ratio_range").and_then(|a| {
+            let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
+            (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+        });
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::BottomRight);
         Ok(EffSpec {
             meta,
             series,

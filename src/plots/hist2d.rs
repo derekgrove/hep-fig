@@ -17,6 +17,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::{self, format_g, pixel as pix};
 use crate::render::pad::{Frame, PadRect};
 use crate::render::zaxis::PaletteAxis;
@@ -393,175 +394,169 @@ impl Hist2dSpec {
         let meta = Meta::from_json(&v, "x", "y", false);
         let theme = meta.theme;
         let clamp_flow = matches!(
-            v.get("flow")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-                .as_deref(),
+            v.str_at("flow").map(str::to_ascii_lowercase).as_deref(),
             Some("clamp" | "fold" | "include")
         );
 
-        let (x_edges, y_edges, mut values) =
-            if let Some(rows_v) = v.get("values").and_then(Value::as_array) {
-                if rows_v.is_empty() {
-                    return Err("\"values\" cannot be empty".into());
+        let (x_edges, y_edges, mut values) = if let Some(rows_v) = v.array_at("values") {
+            if rows_v.is_empty() {
+                return Err("\"values\" cannot be empty".into());
+            }
+            let ny = rows_v.len();
+            let nx = rows_v[0]
+                .as_array()
+                .ok_or("values[0] is not an array")?
+                .len();
+            if nx == 0 {
+                return Err("values[0] cannot be empty".into());
+            }
+            let x_edges = match json_opt_f64_vec(&v, "x_edges")? {
+                Some(e) => {
+                    validate_edges(&e, "x_edges")?;
+                    e
                 }
-                let ny = rows_v.len();
-                let nx = rows_v[0]
-                    .as_array()
-                    .ok_or("values[0] is not an array")?
-                    .len();
-                if nx == 0 {
-                    return Err("values[0] cannot be empty".into());
+                None => {
+                    let (lo, hi) = meta.x_range.unwrap_or((0.0, nx as f64));
+                    let log_b = matches!(
+                        v.str_at("x_bin_scale")
+                            .map(str::to_ascii_lowercase)
+                            .as_deref(),
+                        Some("log" | "logarithmic")
+                    );
+                    make_edges(lo, hi, nx, log_b)?
                 }
-                let x_edges = match json_opt_f64_vec(&v, "x_edges")? {
-                    Some(e) => {
-                        validate_edges(&e, "x_edges")?;
-                        e
-                    }
-                    None => {
-                        let (lo, hi) = meta.x_range.unwrap_or((0.0, nx as f64));
-                        let log_b = matches!(
-                            v.get("x_bin_scale")
-                                .and_then(Value::as_str)
-                                .map(str::to_ascii_lowercase)
-                                .as_deref(),
-                            Some("log" | "logarithmic")
-                        );
-                        make_edges(lo, hi, nx, log_b)?
-                    }
-                };
-                let y_edges = match json_opt_f64_vec(&v, "y_edges")? {
-                    Some(e) => {
-                        validate_edges(&e, "y_edges")?;
-                        e
-                    }
-                    None => {
-                        let (lo, hi) = meta.y_range.unwrap_or((0.0, ny as f64));
-                        let log_b = matches!(
-                            v.get("y_bin_scale")
-                                .and_then(Value::as_str)
-                                .map(str::to_ascii_lowercase)
-                                .as_deref(),
-                            Some("log" | "logarithmic")
-                        );
-                        make_edges(lo, hi, ny, log_b)?
-                    }
-                };
-                if x_edges.len() - 1 != nx {
-                    return Err(format!(
-                        "values columns ({nx}) do not match x_edges ({} bins)",
-                        x_edges.len() - 1
-                    ));
-                }
-                if y_edges.len() - 1 != ny {
-                    return Err(format!(
-                        "values rows ({ny}) do not match y_edges ({} bins)",
-                        y_edges.len() - 1
-                    ));
-                }
-                let mut vals = Vec::with_capacity(ny);
-                for (iy, row) in rows_v.iter().enumerate() {
-                    let arr = row
-                        .as_array()
-                        .ok_or_else(|| format!("values[{iy}] is not an array"))?;
-                    if arr.len() != nx {
-                        return Err(format!(
-                            "values[{iy}] has {} columns, expected {nx} to match x_edges",
-                            arr.len()
-                        ));
-                    }
-                    let nums: Result<Vec<f64>, String> = arr
-                        .iter()
-                        .enumerate()
-                        .map(|(ix, x)| {
-                            x.as_f64()
-                                .ok_or_else(|| format!("values[{iy}][{ix}] is not a number"))
-                        })
-                        .collect();
-                    vals.push(nums?);
-                }
-                (x_edges, y_edges, vals)
-            } else if let (Some(xs), Some(ys)) =
-                (json_opt_f64_vec(&v, "x")?, json_opt_f64_vec(&v, "y")?)
-            {
-                if xs.is_empty() || xs.len() != ys.len() {
-                    return Err("\"x\" and \"y\" must be non-empty arrays of equal length".into());
-                }
-                let weights = json_opt_f64_vec(&v, "weights")?;
-                if let Some(ref ws) = weights {
-                    if ws.len() != xs.len() {
-                        return Err(format!(
-                            "\"weights\" length ({}) != \"x\" length ({})",
-                            ws.len(),
-                            xs.len()
-                        ));
-                    }
-                }
-                let (def_nx, def_ny) = match v.get("bins") {
-                    Some(Value::Number(n)) => {
-                        let k = n.as_u64().unwrap_or(20) as usize;
-                        (k, k)
-                    }
-                    Some(Value::Array(a)) if a.len() >= 2 => (
-                        a[0].as_u64().unwrap_or(20) as usize,
-                        a[1].as_u64().unwrap_or(20) as usize,
-                    ),
-                    _ => (20, 20),
-                };
-                let x_edges = resolve_axis_edges_for_scatter(
-                    &v,
-                    "x_edges",
-                    "x_bins",
-                    "x_bin_scale",
-                    def_nx,
-                    &xs,
-                    meta.log_x,
-                    meta.x_range,
-                )?;
-                let y_edges = resolve_axis_edges_for_scatter(
-                    &v,
-                    "y_edges",
-                    "y_bins",
-                    "y_bin_scale",
-                    def_ny,
-                    &ys,
-                    meta.log_y,
-                    meta.y_range,
-                )?;
-                let (nx, ny) = (x_edges.len() - 1, y_edges.len() - 1);
-                let mut vals = vec![vec![0.0; nx]; ny];
-                for i in 0..xs.len() {
-                    let (xv, yv) = (xs[i], ys[i]);
-                    let w = weights.as_ref().map(|ws| ws[i]).unwrap_or(1.0);
-                    if !xv.is_finite() || !yv.is_finite() || !w.is_finite() {
-                        continue;
-                    }
-                    if let (Some(ix), Some(iy)) = (
-                        find_bin(&x_edges, xv, clamp_flow),
-                        find_bin(&y_edges, yv, clamp_flow),
-                    ) {
-                        vals[iy][ix] += w;
-                    }
-                }
-                (x_edges, y_edges, vals)
-            } else {
-                // Contour-only / band-only / overlay-only 2D plane without a heatmap grid
-                let x_edges = match json_opt_f64_vec(&v, "x_edges")? {
-                    Some(e) => {
-                        validate_edges(&e, "x_edges")?;
-                        e
-                    }
-                    None => Vec::new(),
-                };
-                let y_edges = match json_opt_f64_vec(&v, "y_edges")? {
-                    Some(e) => {
-                        validate_edges(&e, "y_edges")?;
-                        e
-                    }
-                    None => Vec::new(),
-                };
-                (x_edges, y_edges, Vec::new())
             };
+            let y_edges = match json_opt_f64_vec(&v, "y_edges")? {
+                Some(e) => {
+                    validate_edges(&e, "y_edges")?;
+                    e
+                }
+                None => {
+                    let (lo, hi) = meta.y_range.unwrap_or((0.0, ny as f64));
+                    let log_b = matches!(
+                        v.str_at("y_bin_scale")
+                            .map(str::to_ascii_lowercase)
+                            .as_deref(),
+                        Some("log" | "logarithmic")
+                    );
+                    make_edges(lo, hi, ny, log_b)?
+                }
+            };
+            if x_edges.len() - 1 != nx {
+                return Err(format!(
+                    "values columns ({nx}) do not match x_edges ({} bins)",
+                    x_edges.len() - 1
+                ));
+            }
+            if y_edges.len() - 1 != ny {
+                return Err(format!(
+                    "values rows ({ny}) do not match y_edges ({} bins)",
+                    y_edges.len() - 1
+                ));
+            }
+            let mut vals = Vec::with_capacity(ny);
+            for (iy, row) in rows_v.iter().enumerate() {
+                let arr = row
+                    .as_array()
+                    .ok_or_else(|| format!("values[{iy}] is not an array"))?;
+                if arr.len() != nx {
+                    return Err(format!(
+                        "values[{iy}] has {} columns, expected {nx} to match x_edges",
+                        arr.len()
+                    ));
+                }
+                let nums: Result<Vec<f64>, String> = arr
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, x)| {
+                        x.as_f64()
+                            .ok_or_else(|| format!("values[{iy}][{ix}] is not a number"))
+                    })
+                    .collect();
+                vals.push(nums?);
+            }
+            (x_edges, y_edges, vals)
+        } else if let (Some(xs), Some(ys)) =
+            (json_opt_f64_vec(&v, "x")?, json_opt_f64_vec(&v, "y")?)
+        {
+            if xs.is_empty() || xs.len() != ys.len() {
+                return Err("\"x\" and \"y\" must be non-empty arrays of equal length".into());
+            }
+            let weights = json_opt_f64_vec(&v, "weights")?;
+            if let Some(ref ws) = weights {
+                if ws.len() != xs.len() {
+                    return Err(format!(
+                        "\"weights\" length ({}) != \"x\" length ({})",
+                        ws.len(),
+                        xs.len()
+                    ));
+                }
+            }
+            let (def_nx, def_ny) = match v.get("bins") {
+                Some(Value::Number(n)) => {
+                    let k = n.as_u64().unwrap_or(20) as usize;
+                    (k, k)
+                }
+                Some(Value::Array(a)) if a.len() >= 2 => (
+                    a[0].as_u64().unwrap_or(20) as usize,
+                    a[1].as_u64().unwrap_or(20) as usize,
+                ),
+                _ => (20, 20),
+            };
+            let x_edges = resolve_axis_edges_for_scatter(
+                &v,
+                "x_edges",
+                "x_bins",
+                "x_bin_scale",
+                def_nx,
+                &xs,
+                meta.log_x,
+                meta.x_range,
+            )?;
+            let y_edges = resolve_axis_edges_for_scatter(
+                &v,
+                "y_edges",
+                "y_bins",
+                "y_bin_scale",
+                def_ny,
+                &ys,
+                meta.log_y,
+                meta.y_range,
+            )?;
+            let (nx, ny) = (x_edges.len() - 1, y_edges.len() - 1);
+            let mut vals = vec![vec![0.0; nx]; ny];
+            for i in 0..xs.len() {
+                let (xv, yv) = (xs[i], ys[i]);
+                let w = weights.as_ref().map(|ws| ws[i]).unwrap_or(1.0);
+                if !xv.is_finite() || !yv.is_finite() || !w.is_finite() {
+                    continue;
+                }
+                if let (Some(ix), Some(iy)) = (
+                    find_bin(&x_edges, xv, clamp_flow),
+                    find_bin(&y_edges, yv, clamp_flow),
+                ) {
+                    vals[iy][ix] += w;
+                }
+            }
+            (x_edges, y_edges, vals)
+        } else {
+            // Contour-only / band-only / overlay-only 2D plane without a heatmap grid
+            let x_edges = match json_opt_f64_vec(&v, "x_edges")? {
+                Some(e) => {
+                    validate_edges(&e, "x_edges")?;
+                    e
+                }
+                None => Vec::new(),
+            };
+            let y_edges = match json_opt_f64_vec(&v, "y_edges")? {
+                Some(e) => {
+                    validate_edges(&e, "y_edges")?;
+                    e
+                }
+                None => Vec::new(),
+            };
+            (x_edges, y_edges, Vec::new())
+        };
 
         let has_grid = !values.is_empty();
         let normalize = Norm2d::parse(v.get("normalize"));
@@ -620,26 +615,18 @@ impl Hist2dSpec {
             }
         }
 
-        let draw = match v
-            .get("draw")
-            .and_then(Value::as_str)
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
+        let draw = match v.str_at("draw").map(str::to_ascii_lowercase).as_deref() {
             Some("box" | "boxes") => Hist2dDraw::Box,
             _ => Hist2dDraw::Colz,
         };
         let box_color = v
-            .get("box_color")
-            .or_else(|| v.get("color"))
+            .first_of(&["box_color", "color"])
             .and_then(Value::as_str)
             .and_then(|s| resolve_color(s, Some(theme)))
             .unwrap_or_else(|| theme.color(0));
         let custom_palette = parse_custom_palette(&v, theme)?;
-        let (pal, palette_reversed) = NamedPalette::parse(
-            v.get("palette").and_then(Value::as_str),
-            NamedPalette::Viridis,
-        );
+        let (pal, palette_reversed) =
+            NamedPalette::parse(v.str_at("palette"), NamedPalette::Viridis);
         let n_levels = v
             .get("n_levels")
             .and_then(Value::as_u64)
@@ -653,41 +640,25 @@ impl Hist2dSpec {
         };
         let rasterize = RasterMode::from_json(v.get("rasterize"));
 
-        let z_scale_log = v.get("z_scale").and_then(Value::as_str).and_then(|s| {
-            match s.trim().to_ascii_lowercase().as_str() {
-                "log" | "log10" | "logarithmic" => Some(true),
-                "lin" | "linear" => Some(false),
-                _ => None,
-            }
-        });
-        let log_z = v
-            .get("log_z")
-            .and_then(Value::as_bool)
-            .or(z_scale_log)
-            .unwrap_or(false);
-        let z_range = v.get("z_range").and_then(Value::as_array).and_then(|a| {
+        let z_scale_log =
+            v.str_at("z_scale")
+                .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "log" | "log10" | "logarithmic" => Some(true),
+                    "lin" | "linear" => Some(false),
+                    _ => None,
+                });
+        let log_z = v.bool_at("log_z").or(z_scale_log).unwrap_or(false);
+        let z_range = v.array_at("z_range").and_then(|a| {
             let (lo, hi) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
             (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
         });
-        let z_title = v
-            .get("z_title")
-            .and_then(Value::as_str)
-            .unwrap_or("Events")
-            .to_string();
+        let z_title = v.str_at("z_title").unwrap_or("Events").to_string();
         let show_colorbar = v
-            .get("show_colorbar")
-            .and_then(Value::as_bool)
+            .bool_at("show_colorbar")
             .unwrap_or(has_grid && draw == Hist2dDraw::Colz);
-        let mask_zeros = v.get("mask_zeros").and_then(Value::as_bool).unwrap_or(true);
-        let show_values = v
-            .get("show_values")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let value_format = v
-            .get("value_format")
-            .and_then(Value::as_str)
-            .unwrap_or("g")
-            .to_string();
+        let mask_zeros = v.bool_at("mask_zeros").unwrap_or(true);
+        let show_values = v.bool_at("show_values").unwrap_or(false);
+        let value_format = v.str_at("value_format").unwrap_or("g").to_string();
 
         let contours = match v.get("contours") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => ContourSpec::None,
@@ -698,32 +669,18 @@ impl Hist2dSpec {
             Some(Value::Array(_)) => ContourSpec::Levels(json_f64_vec(&v, "contours")?),
             _ => ContourSpec::None,
         };
-        let contour_color = v
-            .get("contour_color")
-            .and_then(Value::as_str)
-            .and_then(|s| resolve_color(s, Some(theme)));
-        let contour_style = LineStyle::parse(
-            v.get("contour_style").and_then(Value::as_str),
-            LineStyle::Solid,
-        );
-        let contour_width = v
-            .get("contour_width")
-            .and_then(Value::as_f64)
-            .unwrap_or(1.8)
-            .clamp(0.4, 8.0);
+        let contour_color = v.color_at("contour_color", theme);
+        let contour_style = LineStyle::parse(v.str_at("contour_style"), LineStyle::Solid);
+        let contour_width = v.f64_at("contour_width").unwrap_or(1.8).clamp(0.4, 8.0);
 
         // Parse 2D shaded uncertainty bands / polygons
         let mut bands = Vec::new();
-        if let Some(arr) = v.get("bands").and_then(Value::as_array) {
+        if let Some(arr) = v.array_at("bands") {
             for (i, item) in arr.iter().enumerate() {
-                let label = item
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let label = item.string_at("label");
                 let mut rings = Vec::new();
                 let mut open_edges = Vec::new();
-                if let Some(polys) = item.get("polygons").and_then(Value::as_array) {
+                if let Some(polys) = item.array_at("polygons") {
                     for (p, rval) in polys.iter().enumerate() {
                         let ring = parse_point_ring(rval, &format!("bands[{i}].polygons[{p}]"))?;
                         if ring.len() >= 3 {
@@ -768,30 +725,16 @@ impl Hist2dSpec {
                     ));
                 }
                 let color = item
-                    .get("color")
-                    .and_then(Value::as_str)
-                    .and_then(|s| resolve_color(s, Some(theme)))
+                    .color_at("color", theme)
                     .unwrap_or_else(|| theme.color(i));
                 let alpha = item
-                    .get("alpha")
-                    .or_else(|| item.get("fill_alpha"))
+                    .first_of(&["alpha", "fill_alpha"])
                     .and_then(Value::as_f64)
                     .unwrap_or(0.25)
                     .clamp(0.0, 1.0);
-                let edge_color = item
-                    .get("edge_color")
-                    .and_then(Value::as_str)
-                    .and_then(|s| resolve_color(s, Some(theme)))
-                    .unwrap_or(color);
-                let edge_style = LineStyle::parse(
-                    item.get("edge_style").and_then(Value::as_str),
-                    LineStyle::None,
-                );
-                let edge_width = item
-                    .get("edge_width")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.5)
-                    .clamp(0.4, 8.0);
+                let edge_color = item.color_at("edge_color", theme).unwrap_or(color);
+                let edge_style = LineStyle::parse(item.str_at("edge_style"), LineStyle::None);
+                let edge_width = item.f64_at("edge_width").unwrap_or(1.5).clamp(0.4, 8.0);
                 let center = match (
                     json_opt_f64_vec(item, "center_x")?,
                     json_opt_f64_vec(item, "center_y")?,
@@ -801,23 +744,11 @@ impl Hist2dSpec {
                     }
                     _ => None,
                 };
-                let center_color = item
-                    .get("center_color")
-                    .and_then(Value::as_str)
-                    .and_then(|s| resolve_color(s, Some(theme)))
-                    .unwrap_or(edge_color);
-                let center_style = LineStyle::parse(
-                    item.get("center_style").and_then(Value::as_str),
-                    LineStyle::Dashed,
-                );
-                let center_width = item
-                    .get("center_width")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(2.4)
-                    .clamp(0.4, 10.0);
+                let center_color = item.color_at("center_color", theme).unwrap_or(edge_color);
+                let center_style = LineStyle::parse(item.str_at("center_style"), LineStyle::Dashed);
+                let center_width = item.f64_at("center_width").unwrap_or(2.4).clamp(0.4, 10.0);
                 let above_overlays = matches!(
-                    item.get("zorder")
-                        .and_then(Value::as_str)
+                    item.str_at("zorder")
                         .map(str::to_ascii_lowercase)
                         .as_deref(),
                     Some("above" | "top")
@@ -840,77 +771,42 @@ impl Hist2dSpec {
             }
         }
 
-        let clip_markers = v
-            .get("clip_markers")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let clip_markers = v.bool_at("clip_markers").unwrap_or(true);
         let mut overlays = Vec::new();
-        if let Some(arr) = v.get("overlays").and_then(Value::as_array) {
+        if let Some(arr) = v.array_at("overlays") {
             for (i, item) in arr.iter().enumerate() {
                 let x = json_f64_vec(item, "x")?;
                 let y = json_f64_vec(item, "y")?;
                 if x.is_empty() || x.len() != y.len() {
                     return Err(format!("overlays[{i}] x/y length mismatch"));
                 }
-                let label = item
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let color = item
-                    .get("color")
-                    .and_then(Value::as_str)
-                    .and_then(|s| resolve_color(s, Some(theme)))
-                    .unwrap_or(Color::BLACK);
+                let label = item.string_at("label");
+                let color = item.color_at("color", theme).unwrap_or(Color::BLACK);
                 let style = LineStyle::parse(
-                    item.get("style")
-                        .or_else(|| item.get("line_style"))
+                    item.first_of(&["style", "line_style"])
                         .and_then(Value::as_str),
                     LineStyle::Dashed,
                 );
-                let line_width = item
-                    .get("line_width")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(2.2)
-                    .clamp(0.4, 10.0);
-                let alpha = item
-                    .get("alpha")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.0)
-                    .clamp(0.0, 1.0);
+                let line_width = item.f64_at("line_width").unwrap_or(2.2).clamp(0.4, 10.0);
+                let alpha = item.f64_at("alpha").unwrap_or(1.0).clamp(0.0, 1.0);
                 let zorder = item
                     .get("zorder")
                     .and_then(|z| z.as_i64().or_else(|| z.as_f64().map(|f| f.round() as i64)))
                     .unwrap_or(0)
                     .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
                 let marker = parse_marker(item.get("marker"), None);
-                let marker_size = item
-                    .get("marker_size")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.0)
-                    .clamp(0.2, 4.0);
-                let marker_edge_color = item
-                    .get("marker_edge_color")
-                    .and_then(Value::as_str)
-                    .and_then(|s| resolve_color(s, Some(theme)));
-                let clip = item.get("clip").and_then(Value::as_bool).unwrap_or(true);
-                let ov_clip_markers = item.get("clip_markers").and_then(Value::as_bool);
+                let marker_size = item.f64_at("marker_size").unwrap_or(1.0).clamp(0.2, 4.0);
+                let marker_edge_color = item.color_at("marker_edge_color", theme);
+                let clip = item.bool_at("clip").unwrap_or(true);
+                let ov_clip_markers = item.bool_at("clip_markers");
                 let legend_band_lines =
                     parse_legend_band_lines(item.get("legend_band_lines"), color, theme);
                 let legend_fill = item
                     .get("legend_fill")
                     .and_then(Value::as_object)
                     .map(|obj| {
-                        let fc = obj
-                            .get("color")
-                            .and_then(Value::as_str)
-                            .and_then(|s| resolve_color(s, Some(theme)))
-                            .unwrap_or(color);
-                        let fa = obj
-                            .get("alpha")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.25)
-                            .clamp(0.0, 1.0);
+                        let fc = obj.color_at("color", theme).unwrap_or(color);
+                        let fa = obj.f64_at("alpha").unwrap_or(0.25).clamp(0.0, 1.0);
                         (fc, fa)
                     });
                 overlays.push(Hist2dOverlay {
@@ -933,15 +829,8 @@ impl Hist2dSpec {
             }
         }
 
-        let legend_pos = LegendPos::parse(
-            v.get("legend_pos").and_then(Value::as_str),
-            LegendPos::TopRight,
-        );
-        let legend_size = v
-            .get("legend_size")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.031)
-            .clamp(0.014, 0.07);
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::TopRight);
+        let legend_size = v.f64_at("legend_size").unwrap_or(0.031).clamp(0.014, 0.07);
         let legend_entries = parse_explicit_legend_entries(&v, theme);
         let vlines = RefLine::parse_list(&v, "vlines", "x", theme)?;
         let hlines = RefLine::parse_list(&v, "hlines", "y", theme)?;

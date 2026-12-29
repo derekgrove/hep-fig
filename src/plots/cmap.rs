@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::palette;
 use crate::render::zaxis::{gradient, viridis};
 use crate::render::Color;
@@ -289,7 +290,7 @@ impl NamedPalette {
 /// Parse optional custom colourmap stops from either `"palette_stops": [[t, color], ...]`
 /// or `"palette": [color1, color2, ...]`.
 pub fn parse_custom_palette(v: &Value, theme: Theme) -> Result<Vec<(f64, Color)>, String> {
-    if let Some(arr) = v.get("palette_stops").and_then(Value::as_array) {
+    if let Some(arr) = v.array_at("palette_stops") {
         if arr.len() < 2 {
             return Err("\"palette_stops\" requires at least 2 [stop, color] entries".into());
         }
@@ -313,7 +314,7 @@ pub fn parse_custom_palette(v: &Value, theme: Theme) -> Result<Vec<(f64, Color)>
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         return Ok(out);
     }
-    if let Some(arr) = v.get("palette").and_then(Value::as_array) {
+    if let Some(arr) = v.array_at("palette") {
         if arr.len() < 2 {
             return Err("custom \"palette\" array requires at least 2 colours".into());
         }

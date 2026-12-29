@@ -8,14 +8,15 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::{self, pixel as pix, HorizontalAxis};
 use crate::render::marker;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex, Stroke};
 
 use super::{
-    dotted_grid, draw_annotations, draw_marker_with_edge, draw_ref_lines, parse_marker,
-    resolve_color, LineStyle, Meta, TitleAlign,
+    dotted_grid, draw_annotations, draw_marker_with_edge, draw_ref_lines, parse_marker, LineStyle,
+    Meta, TitleAlign,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -85,25 +86,17 @@ impl ForestSpec {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         let meta = Meta::from_json(&v, "Measured value", "", false);
         let theme = meta.theme;
-        let arr = v
-            .get("entries")
-            .and_then(Value::as_array)
-            .ok_or("missing array \"entries\"")?;
+        let arr = v.array_at("entries").ok_or("missing array \"entries\"")?;
         if arr.is_empty() {
             return Err("\"entries\" cannot be empty".into());
         }
         let mut entries = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("Entry")
-                .to_string();
+            let label = item.str_at("label").unwrap_or("Entry").to_string();
             let value = item
-                .get("value")
-                .and_then(Value::as_f64)
+                .f64_at("value")
                 .ok_or_else(|| format!("entries[{i}] missing numeric \"value\""))?;
-            let f = |k: &str| item.get(k).and_then(Value::as_f64).map(f64::abs);
+            let f = |k: &str| item.f64_at(k).map(f64::abs);
             let stat = f("stat");
             let stat_lo = f("stat_lo").or(stat);
             let stat_hi = f("stat_hi").or(stat);
@@ -127,28 +120,18 @@ impl ForestSpec {
                     (None, Some(b)) => b,
                     (None, None) => 0.0,
                 });
-            let bold = item.get("bold").and_then(Value::as_bool).unwrap_or(false);
+            let bold = item.bool_at("bold").unwrap_or(false);
             let default_col = if bold {
                 Color::BLACK
             } else {
                 Color::hex("#1F5A99").unwrap()
             };
-            let color = item
-                .get("color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)))
-                .unwrap_or(default_col);
+            let color = item.color_at("color", theme).unwrap_or(default_col);
             let def_m = if bold { 21 } else { 20 };
             let marker = parse_marker(item.get("marker"), Some(def_m)).unwrap_or(def_m);
-            let marker_edge_color = item
-                .get("marker_edge_color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)));
-            let clip_markers = item.get("clip_markers").and_then(Value::as_bool);
-            let divider_above = item
-                .get("divider_above")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let marker_edge_color = item.color_at("marker_edge_color", theme);
+            let clip_markers = item.bool_at("clip_markers");
+            let divider_above = item.bool_at("divider_above").unwrap_or(false);
             entries.push(ForestEntry {
                 label,
                 value,
@@ -164,23 +147,12 @@ impl ForestSpec {
                 divider_above,
             });
         }
-        let ref_value = v.get("ref_value").and_then(Value::as_f64);
-        let ref_err = v.get("ref_err").and_then(Value::as_f64).map(f64::abs);
-        let ref_label = v
-            .get("ref_label")
-            .and_then(Value::as_str)
-            .unwrap_or("SM prediction")
-            .to_string();
-        let show_values = v
-            .get("show_values")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let ref_value = v.f64_at("ref_value");
+        let ref_err = v.f64_at("ref_err").map(f64::abs);
+        let ref_label = v.str_at("ref_label").unwrap_or("SM prediction").to_string();
+        let show_values = v.bool_at("show_values").unwrap_or(true);
         let precision = v.get("precision").and_then(Value::as_u64).unwrap_or(2) as usize;
-        let unit = v
-            .get("unit")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let unit = v.string_at("unit");
         Ok(ForestSpec {
             meta,
             entries,

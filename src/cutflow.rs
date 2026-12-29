@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::groups::Groups;
+use crate::json::Fields as _;
 use crate::stats::z_bi;
 
 /// One process in one bin.
@@ -309,7 +310,7 @@ fn parse_as(text: &str, single: bool) -> Result<Yields, String> {
             if proc.contains("data") || proc.contains("Data") {
                 y.has_data = true;
             }
-            let nominal = values.get("nominal").and_then(Value::as_array);
+            let nominal = values.array_at("nominal");
             let Some(n) = nominal.filter(|n| n.len() >= 3) else {
                 eprintln!("hep-fig: {bin} : {proc}: no [raw, yield, error] nominal; skipped");
                 continue;

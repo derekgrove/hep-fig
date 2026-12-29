@@ -8,14 +8,15 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::axis::pixel as pix;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Latex};
 
 use super::{
     draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
-    json_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color, LegendObstacles,
-    LegendPos, LineStyle, Meta, RichLegendItem, H, W,
+    json_f64_vec, parse_marker, place_legend, redraw_frame_ticks, LegendObstacles, LegendPos,
+    LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -84,7 +85,7 @@ pub struct RocSpec {
 impl RocSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-        let rejection = v.get("rejection").and_then(Value::as_bool).unwrap_or(false);
+        let rejection = v.bool_at("rejection").unwrap_or(false);
         let default_y = if rejection {
             "Background rejection (1 / #varepsilon_{B})"
         } else {
@@ -92,20 +93,13 @@ impl RocSpec {
         };
         let meta = Meta::from_json(&v, "Signal efficiency #varepsilon_{S}", default_y, true);
         let theme = meta.theme;
-        let arr = v
-            .get("curves")
-            .and_then(Value::as_array)
-            .ok_or("missing array \"curves\"")?;
+        let arr = v.array_at("curves").ok_or("missing array \"curves\"")?;
         if arr.is_empty() {
             return Err("\"curves\" cannot be empty".into());
         }
         let mut curves = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("Classifier")
-                .to_string();
+            let label = item.str_at("label").unwrap_or("Classifier").to_string();
             let sig_eff = json_f64_vec(item, "sig_eff")?;
             let bkg_eff = json_f64_vec(item, "bkg_eff")?;
             if sig_eff.len() < 2 || sig_eff.len() != bkg_eff.len() {
@@ -113,37 +107,22 @@ impl RocSpec {
                     "curves[{i}] requires matching \"sig_eff\" and \"bkg_eff\" (>= 2 points)"
                 ));
             }
-            let color = theme.parse_color(item.get("color").and_then(Value::as_str), i);
-            let style =
-                LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
+            let color = theme.parse_color(item.str_at("color"), i);
+            let style = LineStyle::parse(item.str_at("style"), LineStyle::Solid);
             let mut working_points = Vec::new();
-            if let Some(wps) = item.get("working_points").and_then(Value::as_array) {
+            if let Some(wps) = item.array_at("working_points") {
                 for wp in wps {
-                    let (Some(se), Some(be)) = (
-                        wp.get("sig_eff").and_then(Value::as_f64),
-                        wp.get("bkg_eff").and_then(Value::as_f64),
-                    ) else {
+                    let (Some(se), Some(be)) = (wp.f64_at("sig_eff"), wp.f64_at("bkg_eff")) else {
                         continue;
                     };
                     working_points.push(WorkingPoint {
-                        label: wp
-                            .get("label")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
+                        label: wp.string_at("label"),
                         sig_eff: se,
                         bkg_eff: be,
                         marker: parse_marker(wp.get("marker"), Some(20)).unwrap_or(20),
-                        marker_size: wp
-                            .get("marker_size")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(1.45)
-                            .clamp(0.2, 4.0),
-                        marker_edge_color: wp
-                            .get("marker_edge_color")
-                            .and_then(Value::as_str)
-                            .and_then(|s| resolve_color(s, Some(theme))),
-                        clip_markers: wp.get("clip_markers").and_then(Value::as_bool),
+                        marker_size: wp.f64_at("marker_size").unwrap_or(1.45).clamp(0.2, 4.0),
+                        marker_edge_color: wp.color_at("marker_edge_color", theme),
+                        clip_markers: wp.bool_at("clip_markers"),
                     });
                 }
             }
@@ -156,17 +135,14 @@ impl RocSpec {
                 working_points,
             });
         }
-        let show_auc = v.get("show_auc").and_then(Value::as_bool).unwrap_or(true);
-        let show_random = v
-            .get("show_random")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let show_auc = v.bool_at("show_auc").unwrap_or(true);
+        let show_random = v.bool_at("show_random").unwrap_or(true);
         let default_leg = if rejection {
             LegendPos::TopRight
         } else {
             LegendPos::TopLeft
         };
-        let legend_pos = LegendPos::parse(v.get("legend_pos").and_then(Value::as_str), default_leg);
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), default_leg);
         Ok(RocSpec {
             meta,
             curves,

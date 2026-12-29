@@ -6,13 +6,13 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::json::Fields as _;
 use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 
 use super::{
-    build_legend_value, copy_figure_meta, copy_if_present, parse_f64_vec, parse_range,
-    parse_root_object, push_annotations, push_arrows, push_hlines, push_hspans, push_vlines,
-    push_vspans,
+    build_legend_value, copy_figure_meta, copy_if_present, parse_f64_vec, parse_root_object,
+    push_annotations, push_arrows, push_hlines, push_hspans, push_vlines, push_vspans,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema plane2d`.
@@ -156,10 +156,10 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         .as_object()
         .ok_or_else(|| "plane2d spec must be a JSON object".to_string())?;
 
-    let x_range = parse_range(obj.get("x_range"));
-    let y_range = parse_range(obj.get("y_range"));
-    let log_x = obj.get("log_x").and_then(Value::as_bool).unwrap_or(false);
-    let log_y = obj.get("log_y").and_then(Value::as_bool).unwrap_or(false);
+    let x_range = obj.range_at("x_range");
+    let y_range = obj.range_at("y_range");
+    let log_x = obj.bool_at("log_x").unwrap_or(false);
+    let log_y = obj.bool_at("log_y").unwrap_or(false);
 
     // Estimate bounds `(xmin, xmax, ymin, ymax)` so `forbidden_wedge` works even when ranges are auto-inferred.
     let bounds = estimate_plane_bounds(obj, x_range, y_range);
@@ -180,8 +180,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         .and_then(Value::as_array)
         .is_some_and(|blks| {
             blks.iter().any(|b| {
-                b.get("kind")
-                    .and_then(Value::as_str)
+                b.str_at("kind")
                     .is_some_and(|k| k.eq_ignore_ascii_case("legend"))
                     && b.get("panel").and_then(Value::as_u64).unwrap_or(0) == 0
             })
@@ -189,16 +188,12 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
     let mut main_panel = Map::new();
     main_panel.insert("id".into(), json!("main"));
-    if let Some(title) = obj
-        .get("title")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(title) = obj.str_at("title").filter(|s| !s.is_empty()) {
         main_panel.insert("title".into(), json!(title));
     }
 
     let mut x_axis = Map::new();
-    if let Some(xt) = obj.get("x_title").and_then(Value::as_str) {
+    if let Some(xt) = obj.str_at("x_title") {
         x_axis.insert("title".into(), json!(xt));
     }
     if let Some((lo, hi)) = x_range {
@@ -210,7 +205,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     main_panel.insert("x_axis".into(), Value::Object(x_axis));
 
     let mut y_axis = Map::new();
-    if let Some(yt) = obj.get("y_title").and_then(Value::as_str) {
+    if let Some(yt) = obj.str_at("y_title") {
         y_axis.insert("title".into(), json!(yt));
     }
     if let Some((lo, hi)) = y_range {
@@ -243,16 +238,10 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             .get("rect")
             .cloned()
             .unwrap_or_else(|| json!([0.56, 0.08, 0.40, 0.34]));
-        let ins_xr = parse_range(ins_obj.get("x_range")).or(x_range);
-        let ins_yr = parse_range(ins_obj.get("y_range")).or(y_range);
-        let ins_log_x = ins_obj
-            .get("log_x")
-            .and_then(Value::as_bool)
-            .unwrap_or(log_x);
-        let ins_log_y = ins_obj
-            .get("log_y")
-            .and_then(Value::as_bool)
-            .unwrap_or(log_y);
+        let ins_xr = ins_obj.range_at("x_range").or(x_range);
+        let ins_yr = ins_obj.range_at("y_range").or(y_range);
+        let ins_log_x = ins_obj.bool_at("log_x").unwrap_or(log_x);
+        let ins_log_y = ins_obj.bool_at("log_y").unwrap_or(log_y);
         let ins_bounds = estimate_plane_bounds(ins_obj, ins_xr, ins_yr);
 
         let has_own_content = ins_obj.contains_key("layers")
@@ -262,45 +251,35 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             || ins_obj.contains_key("bands")
             || ins_obj.contains_key("regions");
 
-        let ins_layers =
-            if let Some(explicit_layers) = ins_obj.get("layers").and_then(Value::as_array) {
-                explicit_layers.clone()
-            } else if has_own_content {
-                compile_plane_layers(ins_obj, ins_bounds, ins_log_x, ins_log_y)?
-            } else {
-                // Automatically mirror parent data layers into the zoomed inset (stripping legend labels & text).
-                main_layers
-                    .iter()
-                    .filter(|l| {
-                        !matches!(
-                            l.get("kind").and_then(Value::as_str),
-                            Some("annotation" | "arrow")
-                        )
-                    })
-                    .map(|l| {
-                        let mut c = l.clone();
-                        if let Some(m) = c.as_object_mut() {
-                            m.remove("label");
-                            m.remove("legend_label");
-                            m.remove("text");
-                        }
-                        c
-                    })
-                    .collect()
-            };
+        let ins_layers = if let Some(explicit_layers) = ins_obj.array_at("layers") {
+            explicit_layers.clone()
+        } else if has_own_content {
+            compile_plane_layers(ins_obj, ins_bounds, ins_log_x, ins_log_y)?
+        } else {
+            // Automatically mirror parent data layers into the zoomed inset (stripping legend labels & text).
+            main_layers
+                .iter()
+                .filter(|l| !matches!(l.str_at("kind"), Some("annotation" | "arrow")))
+                .map(|l| {
+                    let mut c = l.clone();
+                    if let Some(m) = c.as_object_mut() {
+                        m.remove("label");
+                        m.remove("legend_label");
+                        m.remove("text");
+                    }
+                    c
+                })
+                .collect()
+        };
 
         let mut ins_p = Map::new();
         ins_p.insert("id".into(), json!("inset"));
         ins_p.insert("inset".into(), json!({ "parent": 0, "rect": rect }));
-        if let Some(t) = ins_obj
-            .get("title")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(t) = ins_obj.str_at("title").filter(|s| !s.is_empty()) {
             ins_p.insert("title".into(), json!(t));
         }
         let mut ix = Map::new();
-        if let Some(xt) = ins_obj.get("x_title").and_then(Value::as_str) {
+        if let Some(xt) = ins_obj.str_at("x_title") {
             ix.insert("title".into(), json!(xt));
         }
         if let Some((lo, hi)) = ins_xr {
@@ -312,7 +291,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         ins_p.insert("x_axis".into(), Value::Object(ix));
 
         let mut iy = Map::new();
-        if let Some(yt) = ins_obj.get("y_title").and_then(Value::as_str) {
+        if let Some(yt) = ins_obj.str_at("y_title") {
             iy.insert("title".into(), json!(yt));
         }
         if let Some((lo, hi)) = ins_yr {
@@ -415,7 +394,7 @@ fn compile_plane_layers(
                     log_y,
                 )?;
             }
-            if let Some(arr) = rmap.get("forbidden_wedges").and_then(Value::as_array) {
+            if let Some(arr) = rmap.array_at("forbidden_wedges") {
                 for (wi, wv) in arr.iter().enumerate() {
                     compile_forbidden_wedge(
                         wv,
@@ -438,7 +417,7 @@ fn compile_plane_layers(
     }
 
     // 3. Bands (filled/hatched ribbons or multi-ring even-odd polygons)
-    if let Some(arr) = obj.get("bands").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("bands") {
         for (bi, bv) in arr.iter().enumerate() {
             let b_obj = bv
                 .as_object()
@@ -451,7 +430,7 @@ fn compile_plane_layers(
     }
 
     // 4. Iso-contours (`iso_contours` -> `LayerKind::Contours`)
-    if let Some(arr) = obj.get("iso_contours").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("iso_contours") {
         for (ci, cv) in arr.iter().enumerate() {
             let c_obj = cv
                 .as_object()
@@ -467,15 +446,15 @@ fn compile_plane_layers(
     }
 
     // 5. Explicit contour curves OR paired `{label, obs, exp, ...}` multi-experiment entries
-    if let Some(arr) = obj.get("contours").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("contours") {
         for (ci, cv) in arr.iter().enumerate() {
             let c_obj = cv
                 .as_object()
                 .ok_or_else(|| format!("plane2d contours[{ci}] must be a JSON object"))?;
             let has_obs = c_obj.get("obs").is_some_and(|x| !x.is_null());
             let has_exp = c_obj.get("exp").is_some_and(|x| !x.is_null());
-            let base_z = c_obj.get("zorder").and_then(Value::as_f64).unwrap_or(8.0);
-            let width = c_obj.get("width").and_then(Value::as_f64).unwrap_or(2.2);
+            let base_z = c_obj.f64_at("zorder").unwrap_or(8.0);
+            let width = c_obj.f64_at("width").unwrap_or(2.2);
 
             if has_obs || has_exp {
                 // Paired observed / expected contour curves
@@ -644,8 +623,7 @@ fn compile_region_entry(
         );
     }
     let kind = r_obj
-        .get("kind")
-        .or_else(|| r_obj.get("type"))
+        .first_of(&["kind", "type"])
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase());
     match kind.as_deref() {
@@ -776,13 +754,9 @@ fn compile_forbidden_wedge(
     let src = v
         .as_object()
         .ok_or_else(|| format!("{ctx} must be an object"))?;
-    let slope = src.get("slope").and_then(Value::as_f64).unwrap_or(1.0);
-    let intercept = src.get("intercept").and_then(Value::as_f64).unwrap_or(0.0);
-    let side = src
-        .get("side")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_else(|| "above".into());
+    let slope = src.f64_at("slope").unwrap_or(1.0);
+    let intercept = src.f64_at("intercept").unwrap_or(0.0);
+    let side = src.word_at("side").unwrap_or_else(|| "above".into());
     let above = !matches!(side.as_str(), "below" | "lower" | "bottom" | "right");
     let (xmin, xmax, ymin, ymax) = bounds;
 
@@ -838,26 +812,18 @@ fn compile_forbidden_wedge(
         "edge_width".into(),
         src.get("edge_width").cloned().unwrap_or_else(|| json!(1.3)),
     );
-    if let Some(leg_lbl) = src
-        .get("legend_label")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(leg_lbl) = src.str_at("legend_label").filter(|s| !s.is_empty()) {
         band.insert("label".into(), json!(leg_lbl));
     }
     layers.push(Value::Object(band));
 
     // Place slanted text label cleanly along the diagonal boundary line when `text` or `label` is set.
     let diag_text = src
-        .get("text")
-        .or_else(|| src.get("label"))
+        .first_of(&["text", "label"])
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
     if let Some(txt) = diag_text {
-        let (ax, ay) = if let (Some(tx), Some(ty)) = (
-            src.get("text_x").and_then(Value::as_f64),
-            src.get("text_y").and_then(Value::as_f64),
-        ) {
+        let (ax, ay) = if let (Some(tx), Some(ty)) = (src.f64_at("text_x"), src.f64_at("text_y")) {
             (tx, ty)
         } else if bnd.len() >= 2 {
             let (p0, p1) = if bnd[0].0 <= bnd[1].0 {
@@ -1002,7 +968,7 @@ fn estimate_plane_bounds(
                         self.push_y(y);
                     }
                 }
-                if let Some(segs) = m.get("segments").and_then(Value::as_array) {
+                if let Some(segs) = m.array_at("segments") {
                     for s in segs {
                         if let Some(pts) = s.as_array() {
                             for p in pts {
@@ -1047,7 +1013,7 @@ fn estimate_plane_bounds(
                 b.push_y(v);
             }
         }
-        if let Some(sc) = hm.get("scatter").and_then(Value::as_array) {
+        if let Some(sc) = hm.array_at("scatter") {
             for item in sc {
                 if let Some(a) = item.as_array() {
                     if let Some(x) = a.first().and_then(Value::as_f64) {
@@ -1061,7 +1027,7 @@ fn estimate_plane_bounds(
         }
     }
 
-    if let Some(arr) = obj.get("contours").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("contours") {
         for c in arr {
             b.scan_pts(c);
             if let Some(o) = c.get("obs") {
@@ -1072,7 +1038,7 @@ fn estimate_plane_bounds(
             }
         }
     }
-    if let Some(arr) = obj.get("bands").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("bands") {
         for band in arr {
             if let Some(m) = band.as_object() {
                 for k in ["x", "x_lo", "x_hi"] {

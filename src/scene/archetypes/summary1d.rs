@@ -7,13 +7,13 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::json::Fields as _;
 use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 
 use super::{
     build_legend_value, copy_figure_meta, copy_if_present, f64_slice_to_json, parse_f64_vec,
-    parse_range, parse_root_object, push_annotations, push_hlines, push_vlines,
-    resolve_sym_or_asym,
+    parse_root_object, push_annotations, push_hlines, push_vlines, resolve_sym_or_asym,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema summary1d`.
@@ -138,15 +138,12 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         .ok_or_else(|| "summary1d spec must be a JSON object".to_string())?;
 
     let orient = obj
-        .get("orientation")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
+        .word_at("orientation")
         .unwrap_or_else(|| "horizontal".into());
     let horizontal = !matches!(orient.as_str(), "vertical" | "vert" | "v");
 
     let labels: Vec<String> = obj
-        .get("labels")
-        .or_else(|| obj.get("categories"))
+        .first_of(&["labels", "categories"])
         .and_then(Value::as_array)
         .ok_or_else(|| "summary1d missing string array \"labels\"".to_string())?
         .iter()
@@ -243,7 +240,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     }
 
     // 4. Multi-series points / error rows (NO series cap, automatic non-overlapping dodge!)
-    if let Some(series_arr) = obj.get("series").and_then(Value::as_array) {
+    if let Some(series_arr) = obj.array_at("series") {
         let m = series_arr.len();
         let dodge_step = if m > 1 {
             (0.52 / (m - 1) as f64).min(0.20)
@@ -334,11 +331,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 let dodge = (si as f64 - (m.saturating_sub(1)) as f64 * 0.5) * dodge_step;
                 let x_positions: Vec<f64> = (0..n).map(|k| k as f64 + 0.5 + dodge).collect();
 
-                if s_obj
-                    .get("connect")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                {
+                if s_obj.bool_at("connect").unwrap_or(false) {
                     layers.push(json!({
                         "kind": "curve",
                         "zorder": 8.0,
@@ -417,8 +410,8 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     push_annotations(&mut layers, obj.get("annotations"), 14.0)?;
 
     // 6. Configure categorical + numeric axes according to orientation
-    let val_range = parse_range(obj.get("range"));
-    let val_log = obj.get("log").and_then(Value::as_bool).unwrap_or(false);
+    let val_range = obj.range_at("range");
+    let val_log = obj.bool_at("log").unwrap_or(false);
 
     let mut x_axis = Map::new();
     let mut y_axis = Map::new();
@@ -433,30 +426,28 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 json!((0.032 * (12.0 / n as f64).sqrt()).clamp(0.015, 0.032)),
             );
         }
-        if let Some(yt) = obj.get("y_title").and_then(Value::as_str) {
+        if let Some(yt) = obj.str_at("y_title") {
             y_axis.insert("title".into(), json!(yt));
         }
-        if let Some(xt) = obj.get("x_title").and_then(Value::as_str) {
+        if let Some(xt) = obj.str_at("x_title") {
             x_axis.insert("title".into(), json!(xt));
         }
-        if let Some((lo, hi)) = parse_range(obj.get("x_range")).or(val_range) {
+        if let Some((lo, hi)) = obj.range_at("x_range").or(val_range) {
             x_axis.insert("range".into(), json!([lo, hi]));
         }
-        if val_log || obj.get("log_x").and_then(Value::as_bool).unwrap_or(false) {
+        if val_log || obj.bool_at("log_x").unwrap_or(false) {
             x_axis.insert("log".into(), json!(true));
         }
     } else {
         x_axis.insert("categories".into(), json!(labels));
         if let Some(ang) = obj
-            .get("label_angle")
-            .or_else(|| obj.get("x_label_angle"))
+            .first_of(&["label_angle", "x_label_angle"])
             .filter(|x| !x.is_null())
         {
             x_axis.insert("label_angle".into(), ang.clone());
         }
         if let Some(lsz) = obj
-            .get("label_size")
-            .or_else(|| obj.get("x_label_size"))
+            .first_of(&["label_size", "x_label_size"])
             .filter(|x| !x.is_null())
         {
             x_axis.insert("label_size".into(), lsz.clone());
@@ -464,27 +455,23 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         if let Some(br) = obj.get("brackets").filter(|x| !x.is_null()) {
             x_axis.insert("brackets".into(), br.clone());
         }
-        if let Some(xt) = obj.get("x_title").and_then(Value::as_str) {
+        if let Some(xt) = obj.str_at("x_title") {
             x_axis.insert("title".into(), json!(xt));
         }
-        if let Some(yt) = obj.get("y_title").and_then(Value::as_str) {
+        if let Some(yt) = obj.str_at("y_title") {
             y_axis.insert("title".into(), json!(yt));
         }
-        if let Some((lo, hi)) = parse_range(obj.get("y_range")).or(val_range) {
+        if let Some((lo, hi)) = obj.range_at("y_range").or(val_range) {
             y_axis.insert("range".into(), json!([lo, hi]));
         }
-        if val_log || obj.get("log_y").and_then(Value::as_bool).unwrap_or(false) {
+        if val_log || obj.bool_at("log_y").unwrap_or(false) {
             y_axis.insert("log".into(), json!(true));
         }
     }
 
     let mut panel = Map::new();
     panel.insert("id".into(), json!("summary"));
-    if let Some(title) = obj
-        .get("title")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(title) = obj.str_at("title").filter(|s| !s.is_empty()) {
         panel.insert("title".into(), json!(title));
     }
     panel.insert("x_axis".into(), Value::Object(x_axis));
@@ -576,10 +563,8 @@ fn compile_ref_band(rb: &Value, horizontal: bool, layers: &mut Vec<Value>) -> Re
         ) {
             (a, b)
         } else if let (Some(val), Some(err)) = (
-            m.get("value").and_then(Value::as_f64),
-            m.get("err")
-                .or_else(|| m.get("error"))
-                .and_then(Value::as_f64),
+            m.f64_at("value"),
+            m.first_of(&["err", "error"]).and_then(Value::as_f64),
         ) {
             (val - err.abs(), val + err.abs())
         } else {

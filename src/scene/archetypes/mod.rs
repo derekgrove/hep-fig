@@ -20,6 +20,7 @@ pub mod table2d;
 
 use serde_json::{json, Map, Value};
 
+use crate::json::Fields as _;
 use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 use crate::stats::{beta_incomplete, gamma_p, normal_quantile};
@@ -136,12 +137,6 @@ pub(crate) fn parse_opt_f64_vec(
     }
 }
 
-pub(crate) fn parse_range(v: Option<&Value>) -> Option<(f64, f64)> {
-    let arr = v?.as_array()?;
-    let (lo, hi) = (arr.first()?.as_f64()?, arr.get(1)?.as_f64()?);
-    (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
-}
-
 pub(crate) fn f64_slice_to_json(vals: &[f64]) -> Value {
     Value::Array(
         vals.iter()
@@ -167,9 +162,7 @@ pub(crate) fn push_vlines(
             obj.insert("x".into(), json!(x));
         } else if let Some(src) = item.as_object() {
             let x = src
-                .get("x")
-                .or_else(|| src.get("pos"))
-                .or_else(|| src.get("value"))
+                .first_of(&["x", "pos", "value"])
                 .and_then(Value::as_f64)
                 .ok_or_else(|| format!("vlines[{i}] missing numeric \"x\""))?;
             obj.insert("x".into(), json!(x));
@@ -221,9 +214,7 @@ pub(crate) fn push_hlines(
             obj.insert("y".into(), json!(y));
         } else if let Some(src) = item.as_object() {
             let y = src
-                .get("y")
-                .or_else(|| src.get("pos"))
-                .or_else(|| src.get("value"))
+                .first_of(&["y", "pos", "value"])
                 .and_then(Value::as_f64)
                 .ok_or_else(|| format!("hlines[{i}] missing numeric \"y\""))?;
             obj.insert("y".into(), json!(y));

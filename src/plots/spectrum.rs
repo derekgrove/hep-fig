@@ -9,12 +9,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::json::Fields as _;
 use crate::render::pad::PadRect;
 use crate::render::{Canvas, Color, Stroke};
 
 use super::{
     draw_annotations, draw_axes_with_grid, draw_marker_with_edge, draw_meta_header, draw_ref_lines,
-    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks, resolve_color,
+    json_f64_vec, json_opt_f64_vec, parse_marker, place_legend, redraw_frame_ticks,
     LegendObstacles, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
 };
 
@@ -109,20 +110,13 @@ impl SpectrumSpec {
         let meta = Meta::from_json(&v, "p_{T} [GeV/c]", "R_{AA}", false);
         let theme = meta.theme;
 
-        let arr = v
-            .get("series")
-            .and_then(Value::as_array)
-            .ok_or("missing array \"series\"")?;
+        let arr = v.array_at("series").ok_or("missing array \"series\"")?;
         if arr.is_empty() {
             return Err("\"series\" cannot be empty".into());
         }
         let mut series = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("Data")
-                .to_string();
+            let label = item.str_at("label").unwrap_or("Data").to_string();
             let x = json_f64_vec(item, "x")?;
             let y = json_f64_vec(item, "y")?;
             if x.is_empty() || x.len() != y.len() {
@@ -149,23 +143,13 @@ impl SpectrumSpec {
             {
                 return Err(format!("series[{i}] uncertainty array length mismatch"));
             }
-            let box_width = item
-                .get("box_width")
-                .and_then(Value::as_f64)
-                .filter(|&w| w > 0.0);
-            let color = theme.parse_color(item.get("color").and_then(Value::as_str), i);
+            let box_width = item.f64_at("box_width").filter(|&w| w > 0.0);
+            let color = theme.parse_color(item.str_at("color"), i);
             let marker = parse_marker(item.get("marker"), Some(MARKERS[i % MARKERS.len()]))
                 .unwrap_or(MARKERS[i % MARKERS.len()]);
-            let marker_size = item
-                .get("marker_size")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.25)
-                .clamp(0.2, 4.0);
-            let marker_edge_color = item
-                .get("marker_edge_color")
-                .and_then(Value::as_str)
-                .and_then(|s| resolve_color(s, Some(theme)));
-            let clip_markers = item.get("clip_markers").and_then(Value::as_bool);
+            let marker_size = item.f64_at("marker_size").unwrap_or(1.25).clamp(0.2, 4.0);
+            let marker_edge_color = item.color_at("marker_edge_color", theme);
+            let clip_markers = item.bool_at("clip_markers");
             series.push(SpectrumSeries {
                 label,
                 x,
@@ -184,13 +168,9 @@ impl SpectrumSpec {
         }
 
         let mut theory = Vec::new();
-        if let Some(tarr) = v.get("theory").and_then(Value::as_array) {
+        if let Some(tarr) = v.array_at("theory") {
             for (i, item) in tarr.iter().enumerate() {
-                let label = item
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Theory")
-                    .to_string();
+                let label = item.str_at("label").unwrap_or("Theory").to_string();
                 let x = json_f64_vec(item, "x")?;
                 let y = json_f64_vec(item, "y")?;
                 if x.len() < 2 || x.len() != y.len() {
@@ -200,15 +180,9 @@ impl SpectrumSpec {
                 }
                 let err_lo = json_opt_f64_vec(item, "err_lo")?;
                 let err_hi = json_opt_f64_vec(item, "err_hi")?;
-                let color =
-                    theme.parse_color(item.get("color").and_then(Value::as_str), series.len() + i);
-                let style =
-                    LineStyle::parse(item.get("style").and_then(Value::as_str), LineStyle::Solid);
-                let fill_alpha = item
-                    .get("fill_alpha")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.22)
-                    .clamp(0.0, 1.0);
+                let color = theme.parse_color(item.str_at("color"), series.len() + i);
+                let style = LineStyle::parse(item.str_at("style"), LineStyle::Solid);
+                let fill_alpha = item.f64_at("fill_alpha").unwrap_or(0.22).clamp(0.0, 1.0);
                 theory.push(TheoryCurve {
                     label,
                     x,
@@ -222,25 +196,14 @@ impl SpectrumSpec {
             }
         }
 
-        let ref_line = v.get("ref_line").and_then(Value::as_f64);
-        let norm_err = v
-            .get("norm_err")
-            .and_then(Value::as_f64)
-            .map(f64::abs)
-            .filter(|&e| e > 0.0);
-        let norm_label = v
-            .get("norm_label")
-            .and_then(Value::as_str)
-            .map(String::from)
-            .unwrap_or_else(|| {
-                norm_err
-                    .map(|e| format!("Global norm. (#pm {:.1}%)", e * 100.0))
-                    .unwrap_or_default()
-            });
-        let legend_pos = LegendPos::parse(
-            v.get("legend_pos").and_then(Value::as_str),
-            LegendPos::BottomRight,
-        );
+        let ref_line = v.f64_at("ref_line");
+        let norm_err = v.f64_at("norm_err").map(f64::abs).filter(|&e| e > 0.0);
+        let norm_label = v.str_at("norm_label").map(String::from).unwrap_or_else(|| {
+            norm_err
+                .map(|e| format!("Global norm. (#pm {:.1}%)", e * 100.0))
+                .unwrap_or_default()
+        });
+        let legend_pos = LegendPos::parse(v.str_at("legend_pos"), LegendPos::BottomRight);
         Ok(SpectrumSpec {
             meta,
             series,

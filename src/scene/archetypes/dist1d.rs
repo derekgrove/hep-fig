@@ -6,15 +6,15 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::json::Fields as _;
 use crate::render::Canvas;
 use crate::scene::{draw, FigureSpec};
 use crate::shapes::garwood;
 
 use super::{
     build_legend_value, copy_figure_meta, copy_if_present, cousins_highland_significance,
-    f64_slice_to_json, parse_f64_vec, parse_opt_f64_vec, parse_range, parse_root_object,
-    push_annotations, push_arrows, push_hlines, push_hspans, push_vlines, push_vspans,
-    resolve_sym_or_asym,
+    f64_slice_to_json, parse_f64_vec, parse_opt_f64_vec, parse_root_object, push_annotations,
+    push_arrows, push_hlines, push_hspans, push_vlines, push_vspans, resolve_sym_or_asym,
 };
 
 /// Strict valid JSON schema and minimal example for `hep-fig schema dist1d`.
@@ -144,8 +144,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         .ok_or_else(|| "dist1d spec must be a JSON object".to_string())?;
 
     let categories: Vec<String> = obj
-        .get("categories")
-        .and_then(Value::as_array)
+        .array_at("categories")
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
@@ -180,7 +179,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     let mut top_layers: Vec<Value> = Vec::new();
 
     // Stack layer (`hist_stack`)
-    if let Some(stack_arr) = obj.get("stack").and_then(Value::as_array) {
+    if let Some(stack_arr) = obj.array_at("stack") {
         if !stack_arr.is_empty() {
             let mut series_out = Vec::with_capacity(stack_arr.len());
             let mut totals: Option<Vec<f64>> = None;
@@ -268,7 +267,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     // Overlays & Signals (unstacked `hist` layers)
     let mut first_overlay_model: Option<(Vec<f64>, Option<super::ErrorPair>)> = None;
     for (key, is_signal) in [("overlays", false), ("signals", true)] {
-        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+        if let Some(arr) = obj.array_at(key) {
             for (oi, ov) in arr.iter().enumerate() {
                 let o_obj = ov
                     .as_object()
@@ -366,7 +365,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         if let Some(exp_n) = inferred_n {
             if n != exp_n
                 && d_obj_opt
-                    .and_then(|o| o.get("edges").or_else(|| o.get("x")))
+                    .and_then(|o| o.first_of(&["edges", "x"]))
                     .is_none()
             {
                 return Err(format!("data.values length ({n}) != expected {exp_n} bins"));
@@ -478,9 +477,9 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     }
 
     // Resolve effective X domain `(xmin, xmax, log_x)` for cut arrows and shared axes.
-    let log_x = obj.get("log_x").and_then(Value::as_bool).unwrap_or(false);
-    let log_y = obj.get("log_y").and_then(Value::as_bool).unwrap_or(false);
-    let x_range = parse_range(obj.get("x_range"));
+    let log_x = obj.bool_at("log_x").unwrap_or(false);
+    let log_y = obj.bool_at("log_y").unwrap_or(false);
+    let x_range = obj.range_at("x_range");
     let (eff_xmin, eff_xmax) = if let Some(r) = x_range {
         r
     } else if let Some(ref e) = explicit_edges {
@@ -492,35 +491,22 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     };
 
     // Cut arrows: vertical cut line at `x` + crisp horizontal arrow at `y_frac` (axes coords).
-    if let Some(ca_arr) = obj.get("cut_arrows").and_then(Value::as_array) {
+    if let Some(ca_arr) = obj.array_at("cut_arrows") {
         for (ci, cv) in ca_arr.iter().enumerate() {
             let ca = cv
                 .as_object()
                 .ok_or_else(|| format!("cut_arrows[{ci}] must be a JSON object"))?;
             let x = ca
-                .get("x")
-                .and_then(Value::as_f64)
+                .f64_at("x")
                 .filter(|v| v.is_finite())
                 .ok_or_else(|| format!("cut_arrows[{ci}] missing numeric \"x\""))?;
-            let dir = ca
-                .get("direction")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .unwrap_or_else(|| "right".into());
-            let y_frac = ca
-                .get("y_frac")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.75)
-                .clamp(0.08, 0.94);
-            let len_frac = ca
-                .get("length_frac")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.085)
-                .clamp(0.03, 0.25);
-            let color = ca.get("color").and_then(Value::as_str).unwrap_or("#BD1F01");
-            let width = ca.get("width").and_then(Value::as_f64).unwrap_or(2.0);
-            let style = ca.get("style").and_then(Value::as_str).unwrap_or("dashed");
-            let label = ca.get("label").and_then(Value::as_str).unwrap_or("");
+            let dir = ca.word_at("direction").unwrap_or_else(|| "right".into());
+            let y_frac = ca.f64_at("y_frac").unwrap_or(0.75).clamp(0.08, 0.94);
+            let len_frac = ca.f64_at("length_frac").unwrap_or(0.085).clamp(0.03, 0.25);
+            let color = ca.str_at("color").unwrap_or("#BD1F01");
+            let width = ca.f64_at("width").unwrap_or(2.0);
+            let style = ca.str_at("style").unwrap_or("dashed");
+            let label = ca.str_at("label").unwrap_or("");
 
             // Vertical line at the cut location
             top_layers.push(json!({
@@ -572,13 +558,9 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
     // Reference lines, spans, arrows, annotations (collecting any `span_pads: true` vlines)
     let mut spanned_vlines: Vec<Value> = Vec::new();
-    if let Some(arr) = obj.get("vlines").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("vlines") {
         for item in arr {
-            if item
-                .get("span_pads")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+            if item.bool_at("span_pads").unwrap_or(false) {
                 let mut cloned = item.clone();
                 if let Some(m) = cloned.as_object_mut() {
                     m.remove("label");
@@ -596,7 +578,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 
     // 2. Collect bottom pad specs (`bottom_pads`, `bottom_pad`, `ratio`, `pull`, `significance`).
     let mut bottom_specs: Vec<Value> = Vec::new();
-    if let Some(arr) = obj.get("bottom_pads").and_then(Value::as_array) {
+    if let Some(arr) = obj.array_at("bottom_pads") {
         bottom_specs.extend(arr.iter().cloned());
     }
     if let Some(bp) = obj.get("bottom_pad").filter(|x| !x.is_null()) {
@@ -636,11 +618,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     // Top panel
     let mut top_panel = Map::new();
     top_panel.insert("id".into(), json!("main"));
-    if let Some(title) = obj
-        .get("title")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(title) = obj.str_at("title").filter(|s| !s.is_empty()) {
         top_panel.insert("title".into(), json!(title));
     }
 
@@ -662,12 +640,9 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
     let mut top_y = Map::new();
     top_y.insert(
         "title".into(),
-        json!(obj
-            .get("y_title")
-            .and_then(Value::as_str)
-            .unwrap_or("Events / bin")),
+        json!(obj.str_at("y_title").unwrap_or("Events / bin")),
     );
-    if let Some(r) = parse_range(obj.get("y_range")) {
+    if let Some(r) = obj.range_at("y_range") {
         top_y.insert("range".into(), json!([r.0, r.1]));
     }
     if log_y {
@@ -691,11 +666,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         let bp = bv
             .as_object()
             .ok_or_else(|| format!("bottom_pads[{bi}] must be a JSON object"))?;
-        let kind = bp
-            .get("kind")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .unwrap_or_else(|| "ratio".into());
+        let kind = bp.word_at("kind").unwrap_or_else(|| "ratio".into());
         let is_last = bi + 1 == n_bot;
 
         let mut pad_layers: Vec<Value> = Vec::new();
@@ -796,10 +767,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 }
 
                 // Data / Model points
-                let offscale = bp
-                    .get("offscale_arrows")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
+                let offscale = bp.bool_at("offscale_arrows").unwrap_or(true);
                 if let Some(ref vals) = bp_explicit_vals {
                     let errs = resolve_sym_or_asym(
                         bv,
@@ -1021,11 +989,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     .ok_or_else(|| format!("bottom_pads[{bi}].prefit missing \"values\""))?,
                 &format!("bottom_pads[{bi}].prefit.values"),
             )?;
-            if pf
-                .get("divide_by_model")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+            if pf.bool_at("divide_by_model").unwrap_or(false) {
                 if let Some(model) = eff_model {
                     for (v, &m) in vals.iter_mut().zip(model) {
                         *v = if m > 0.0 && m.is_finite() {
@@ -1060,11 +1024,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 pf.get("width").cloned().unwrap_or_else(|| json!(1.9)),
             );
             copy_if_present(&mut layer, pf, &["draw", "alpha"]);
-            if layer
-                .get("label")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty())
-            {
+            if layer.str_at("label").is_some_and(|s| !s.is_empty()) {
                 has_labeled_overlay = true;
             }
             pad_layers.push(Value::Object(layer));
@@ -1082,11 +1042,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                         })?,
                         &format!("bottom_pads[{bi}].{list_key}[{oi}].values"),
                     )?;
-                    if o_obj
-                        .get("divide_by_model")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                    {
+                    if o_obj.bool_at("divide_by_model").unwrap_or(false) {
                         if let Some(model) = eff_model {
                             for (v, &m) in vals.iter_mut().zip(model) {
                                 *v = if m > 0.0 && m.is_finite() {
@@ -1128,11 +1084,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                     );
                     layer.entry("style").or_insert_with(|| json!("dashed"));
                     layer.entry("width").or_insert_with(|| json!(1.8));
-                    if layer
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty())
-                    {
+                    if layer.str_at("label").is_some_and(|s| !s.is_empty()) {
                         has_labeled_overlay = true;
                     }
                     pad_layers.push(Value::Object(layer));
@@ -1140,7 +1092,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
             }
         }
 
-        if let Some(arr) = bp.get("curves").and_then(Value::as_array) {
+        if let Some(arr) = bp.array_at("curves") {
             for (ci, cv) in arr.iter().enumerate() {
                 let c_obj = cv
                     .as_object()
@@ -1148,11 +1100,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
                 let mut layer = c_obj.clone();
                 layer.insert("kind".into(), json!("curve"));
                 layer.entry("zorder").or_insert_with(|| json!(8.8));
-                if layer
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty())
-                {
+                if layer.str_at("label").is_some_and(|s| !s.is_empty()) {
                     has_labeled_overlay = true;
                 }
                 pad_layers.push(Value::Object(layer));
@@ -1183,12 +1131,9 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         let mut pad_y = Map::new();
         pad_y.insert(
             "title".into(),
-            json!(bp
-                .get("y_title")
-                .and_then(Value::as_str)
-                .unwrap_or(default_y_title)),
+            json!(bp.str_at("y_title").unwrap_or(default_y_title)),
         );
-        if let Some(r) = parse_range(bp.get("y_range")).or(auto_y_range) {
+        if let Some(r) = bp.range_at("y_range").or(auto_y_range) {
             pad_y.insert("range".into(), json!([r.0, r.1]));
         }
         pad_panel.insert("y_axis".into(), Value::Object(pad_y));
@@ -1216,12 +1161,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
         pad_panel.insert("layers".into(), Value::Array(pad_layers));
 
         panels.push(Value::Object(pad_panel));
-        heights.push(
-            bp.get("height")
-                .and_then(Value::as_f64)
-                .filter(|&h| h > 0.0)
-                .unwrap_or(1.0),
-        );
+        heights.push(bp.f64_at("height").filter(|&h| h > 0.0).unwrap_or(1.0));
     }
 
     // 4. Assemble root FigureSpec JSON and parse strictly via `FigureSpec::from_value`.
@@ -1246,7 +1186,7 @@ pub fn compile_value(v: &Value) -> Result<FigureSpec, String> {
 }
 
 fn attach_x_axis_labels(x_axis: &mut Map<String, Value>, src: &Map<String, Value>) {
-    if let Some(xt) = src.get("x_title").and_then(Value::as_str) {
+    if let Some(xt) = src.str_at("x_title") {
         x_axis.insert("title".into(), json!(xt));
     }
     if let Some(ang) = src.get("x_label_angle") {
