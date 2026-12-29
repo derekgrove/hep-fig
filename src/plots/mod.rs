@@ -16,13 +16,10 @@ pub mod massfit;
 pub mod matrix;
 pub mod nll;
 pub mod overlay;
-mod pads;
 pub mod roc;
 mod sheet;
 pub mod spectrum;
 pub mod theme;
-
-use std::path::Path;
 
 use serde_json::Value;
 
@@ -244,16 +241,17 @@ pub struct Annotation {
     pub bg: Option<(Color, f64)>,
 }
 
-fn parse_align(v: Option<&Value>, default: u8) -> u8 {
+/// ROOT's text alignment code, given as such or in words; centred both ways if it is neither.
+pub(crate) fn parse_align(v: Option<&Value>) -> u8 {
+    const CENTERED: u8 = 22;
     let Some(v) = v else {
-        return default;
+        return CENTERED;
     };
     if let Some(code @ 11..=33) = v.as_u64() {
         return code as u8;
     }
     match v.as_str().map(dashed_word).as_deref() {
         Some("left" | "center-left" | "middle-left") => 12,
-        Some("center" | "centre" | "middle") => 22,
         Some("right" | "center-right" | "middle-right") => 32,
         Some("bottom-left" | "lower-left") => 11,
         Some("bottom-center" | "bottom") => 21,
@@ -261,7 +259,7 @@ fn parse_align(v: Option<&Value>, default: u8) -> u8 {
         Some("top-left" | "upper-left") => 13,
         Some("top-center" | "top") => 23,
         Some("top-right" | "upper-right") => 33,
-        _ => default,
+        _ => CENTERED,
     }
 }
 
@@ -295,7 +293,7 @@ impl Annotation {
             angle_data: item.field("angle_data").and_then(direction).or_else(slope),
             color: item.color_at("color", theme).unwrap_or(Color::BLACK),
             size: item.clamped_at("size", 0.032, 0.010, 0.12),
-            align: parse_align(item.get("align"), 22),
+            align: parse_align(item.get("align")),
             clip: item
                 .bool_at("clip")
                 .unwrap_or(coords == AnnotationCoords::Data),
@@ -1862,17 +1860,6 @@ pub fn place_unified_legend(
     )
 }
 
-/// What `parse` makes of the text of the file at `path`; errors name the file.
-pub(crate) fn load_spec<T>(
-    path: &Path,
-    parse: impl Fn(&str) -> Result<T, String>,
-) -> Result<T, String> {
-    std::fs::read_to_string(path)
-        .map_err(|e| e.to_string())
-        .and_then(|text| parse(&text))
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// Extract a numeric array from JSON field `key`.
 pub fn json_f64_vec(v: &Value, key: &str) -> Result<Vec<f64>, String> {
     let arr = v
@@ -1893,6 +1880,35 @@ pub fn json_opt_f64_vec(v: &Value, key: &str) -> Result<Option<Vec<f64>>, String
         None | Some(Value::Null) => Ok(None),
         Some(_) => json_f64_vec(v, key).map(Some),
     }
+}
+
+/// The decimals under "precision", 2 if not given. No double has more than 1074.
+pub(crate) fn precision(v: &Value) -> usize {
+    let given = v.get("precision").and_then(Value::as_u64);
+    given.map_or(2, |n| n.min(1074) as usize)
+}
+
+/// The smallest and largest of the finite `values`, if there are any.
+pub(crate) fn extremes(values: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
+    values
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .fold(None, |range, v| match range {
+            None => Some((v, v)),
+            Some((lo, hi)) => Some((v.min(lo), v.max(hi))),
+        })
+}
+
+/// The indices of `x` in rising order of x.
+pub(crate) fn rising_order(x: &[f64]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..x.len()).collect();
+    order.sort_by(|&a, &b| x[a].total_cmp(&x[b]));
+    order
+}
+
+/// The colour of an `#RRGGBB` constant.
+pub(crate) fn hex(code: &str) -> Color {
+    Color::hex(code).expect("a colour constant")
 }
 
 /// Exact Clopper-Pearson binomial confidence interval (68.27% CL, one-sigma) for `k` passed out of `n`.
@@ -2577,5 +2593,22 @@ mod tests {
             }
             std::fs::write(p, &png).unwrap();
         }
+    }
+
+    #[test]
+    fn extremes_skip_what_is_not_finite() {
+        let values = [f64::NAN, 2.0, f64::INFINITY, -1.0, f64::NEG_INFINITY];
+        assert_eq!(extremes(values), Some((-1.0, 2.0)));
+        assert_eq!(extremes([f64::NAN]), None);
+        assert_eq!(extremes([]), None);
+    }
+
+    #[test]
+    fn decimals_stop_where_a_double_does() {
+        let precision_of = |v: Value| precision(&serde_json::json!({ "precision": v }));
+        assert_eq!(precision_of(3.into()), 3);
+        assert_eq!(precision_of(u64::MAX.into()), 1074);
+        assert_eq!(precision_of((-1).into()), 2);
+        assert_eq!(precision_of("3".into()), 2);
     }
 }

@@ -8,12 +8,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields as _;
+use crate::files;
+use crate::json::{self, Fields as _};
 use crate::render::Color;
 
-use super::pads::{self, extremes, page, row, Figure, Marker};
+use super::sheet::{Margins, Marker, Sheet};
 use super::{
-    json_f64_vec, parse_marker, Canvas, LegendObstacles, LegendPos, LineStyle, Meta,
+    extremes, json_f64_vec, parse_marker, Canvas, LegendObstacles, LegendPos, LineStyle, Meta,
     RichLegendItem, Theme, H, W,
 };
 
@@ -82,7 +83,7 @@ pub struct RocSpec {
 
 impl RocSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v = pads::parse_json(text)?;
+        let v = json::parse(text)?;
         let rejection = v.bool_at("rejection").unwrap_or(false);
         let (y_title, legend_pos) = if rejection {
             (
@@ -131,7 +132,7 @@ impl RocSpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        pads::load(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     /// What the y axis shows for a background efficiency.
@@ -194,17 +195,17 @@ pub fn trapezoidal_auc(sig_eff: &[f64], bkg_eff: &[f64]) -> f64 {
 }
 
 /// A working point's marker, and its label on the side that has room for it.
-fn draw_working_point(fig: &mut Figure, wp: &WorkingPoint, y: f64, color: Color) {
+fn draw_working_point(fig: &mut Sheet, wp: &WorkingPoint, y: f64, color: Color) {
     let marker = Marker {
         style: wp.marker,
         size: wp.marker_size,
         color,
         edge: wp.marker_edge_color,
+        clip: wp.clip_markers.unwrap_or(fig.meta.clip_markers),
     };
-    let clip = wp.clip_markers.unwrap_or(fig.meta.clip_markers);
     let (px, py) = fig.at(wp.sig_eff, y);
     fig.obstacles.push_point(px, py, 1.2);
-    fig.marker((wp.sig_eff, y), marker, clip);
+    fig.marker((wp.sig_eff, y), marker);
     if wp.label.is_empty() {
         return;
     }
@@ -224,12 +225,15 @@ fn draw_working_point(fig: &mut Figure, wp: &WorkingPoint, y: f64, color: Color)
 /// Render ROC / classifier performance curves.
 pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
     let meta = &spec.meta;
-    let (canvas, rect) = page(meta, W, H);
-    let (xmin, xmax) = meta.x_range.unwrap_or((0.0, 1.0));
-    let (ymin, ymax) = meta.y_range.unwrap_or_else(|| spec.y_range());
-    let mut frame = rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
-    (frame.logx, frame.logy) = (meta.log_x, meta.log_y);
-    let mut fig = Figure::new(canvas, rect, meta, frame);
+    let margins = Margins {
+        left: 0.14,
+        right: 0.04,
+        bottom: 0.13,
+        top: 0.08,
+    };
+    let x_range = meta.x_range.unwrap_or((0.0, 1.0));
+    let y_range = meta.y_range.unwrap_or_else(|| spec.y_range());
+    let mut fig = Sheet::new(meta, (W, H), margins, x_range, y_range);
     fig.obstacles = LegendObstacles::with_prefer(&if spec.rejection {
         [
             LegendPos::TopRight,
@@ -245,10 +249,10 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
             LegendPos::BottomLeft,
         ]
     });
-    fig.axes(true);
+    fig.axes(true, meta.grid);
 
     fig.begin_clip();
-    fig.ref_lines();
+    fig.ref_lines(&meta.vlines, &meta.hlines);
     // a random guess passes signal and background alike
     let random_line = (Color(0.55, 0.55, 0.55), 1.6, LineStyle::Dashed);
     if spec.show_random {
@@ -283,16 +287,16 @@ pub fn draw(spec: &RocSpec) -> Result<Canvas, String> {
         };
         rows.push(RichLegendItem {
             line: Some((c.color, 2.6, c.style)),
-            ..row(label)
+            ..RichLegendItem::text(&label)
         });
     }
     if spec.show_random {
         rows.push(RichLegendItem {
             line: Some(random_line),
-            ..row("Random classifier")
+            ..RichLegendItem::text("Random classifier")
         });
     }
-    fig.legend(spec.legend_pos, &rows, 0.032, 18.0, header_bottom);
+    fig.legend(header_bottom, spec.legend_pos, &rows, 0.032, 18.0);
     Ok(fig.canvas)
 }
 

@@ -8,12 +8,14 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields as _;
+use crate::files;
+use crate::json::{self, Fields as _};
+use crate::render::axis::{self, Divisions};
 use crate::render::pad::Frame;
-use crate::render::{axis, marker, Color, Stroke};
+use crate::render::{marker, Color, Stroke};
 
-use super::pads::{self, extremes, hex, page, within, Figure, Marker};
-use super::{parse_marker, Canvas, LineStyle, Meta, Theme};
+use super::sheet::{page, within, Marker, Sheet};
+use super::{extremes, hex, parse_marker, precision, Canvas, LineStyle, Meta, Theme};
 
 pub const SCHEMA: &str = r##"{
   "command": "hep-fig forest <spec.json> --out <file>",
@@ -92,7 +94,7 @@ const REFERENCE: &str = "#3D9350";
 
 impl ForestSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v = pads::parse_json(text)?;
+        let v = json::parse(text)?;
         let meta = Meta::from_json(&v, "Measured value", "", false);
         let items = v.array_at("entries").ok_or("missing array \"entries\"")?;
         if items.is_empty() {
@@ -113,13 +115,13 @@ impl ForestSpec {
             ref_err: v.f64_at("ref_err").map(f64::abs),
             ref_label: v.str_at("ref_label").unwrap_or("SM prediction").to_string(),
             show_values: v.bool_at("show_values").unwrap_or(true),
-            precision: pads::precision(&v),
+            precision: precision(&v),
             unit: v.string_at("unit"),
         })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        pads::load(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     /// The x range that holds every error bar and the reference band, with some room on both sides.
@@ -200,8 +202,20 @@ fn row_middle(rows: &Frame, i: usize) -> f64 {
     rows.top + (i as f64 + 0.5) * ROW
 }
 
+/// Ticks on the bottom edge of the frame, and shorter ones on its top edge.
+fn draw_x_ticks(fig: &mut Sheet, divisions: &Divisions) {
+    let (f, pen) = (fig.frame, fig.frame_pen());
+    let longest = fig.meta.theme.x_tick_size * (f.x1 - f.x0) / fig.rect.w * fig.rect.h;
+    for t in &divisions.ticks {
+        let x = f.x0 + t.at * (f.x1 - f.x0);
+        let length = longest * 0.5f64.powi(t.rank as i32);
+        fig.canvas.line(x, f.bottom - length, x, f.bottom, &pen);
+        fig.canvas.line(x, f.top, x, f.top + length * 0.65, &pen);
+    }
+}
+
 /// The band and line of the reference value.
-fn draw_reference(fig: &mut Figure, spec: &ForestSpec) {
+fn draw_reference(fig: &mut Sheet, spec: &ForestSpec) {
     let Some(value) = spec.ref_value else {
         return;
     };
@@ -217,7 +231,7 @@ fn draw_reference(fig: &mut Figure, spec: &ForestSpec) {
 }
 
 /// One row: its tint and divider, the error bars and the marker.
-fn draw_entry(fig: &mut Figure, e: &ForestEntry, y: f64) {
+fn draw_entry(fig: &mut Sheet, e: &ForestEntry, y: f64) {
     let (f, unit) = (fig.frame, fig.canvas.line_unit());
     let (top, bottom) = (y - 0.5 * ROW, y + 0.5 * ROW);
     if e.bold {
@@ -251,14 +265,14 @@ fn draw_entry(fig: &mut Figure, e: &ForestEntry, y: f64) {
         size: if e.bold { 1.45 } else { 1.3 },
         color: e.color,
         edge: e.marker_edge_color,
+        clip: e.clip_markers.unwrap_or(fig.meta.clip_markers),
     };
-    let clip = e.clip_markers.unwrap_or(fig.meta.clip_markers);
     let inside = within(e.value, f.xmin, f.xmax);
-    fig.marker_at((fig.px(e.value), y), inside, marker, clip);
+    fig.marker_at((fig.px(e.value), y), inside, marker);
 }
 
 /// The key at height `y`, in the strip above the rows: what the bars mean, and the reference.
-fn draw_key(fig: &mut Figure, spec: &ForestSpec, y: f64) {
+fn draw_key(fig: &mut Sheet, spec: &ForestSpec, y: f64) {
     let unit = fig.canvas.line_unit();
     let size = 0.032;
     let mut x = fig.frame.x0 + 16.0;
@@ -293,7 +307,7 @@ fn draw_key(fig: &mut Figure, spec: &ForestSpec, y: f64) {
 }
 
 /// `size`, or less if the widest of `texts` would not fit into `room` pixels.
-fn fitted_size(fig: &Figure, texts: &[String], size: f64, room: f64) -> f64 {
+fn fitted_size(fig: &Sheet, texts: &[String], size: f64, room: f64) -> f64 {
     let widths = texts.iter().map(|text| fig.text_width(text, size));
     let widest = widths.fold(0.0f64, f64::max);
     if widest > room {
@@ -304,7 +318,7 @@ fn fitted_size(fig: &Figure, texts: &[String], size: f64, room: f64) -> f64 {
 }
 
 /// The names of the entries left of the frame, with the dividers going on beside them.
-fn draw_names(fig: &mut Figure, spec: &ForestSpec) {
+fn draw_names(fig: &mut Sheet, spec: &ForestSpec) {
     let rows = fig.frame;
     let names: Vec<String> = spec
         .entries
@@ -329,7 +343,7 @@ fn draw_names(fig: &mut Figure, spec: &ForestSpec) {
 }
 
 /// The values of the entries right of the frame.
-fn draw_readouts(fig: &mut Figure, spec: &ForestSpec) {
+fn draw_readouts(fig: &mut Sheet, spec: &ForestSpec) {
     let rows = fig.frame;
     let readouts: Vec<String> = spec
         .entries
@@ -349,23 +363,24 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     let meta = &spec.meta;
     let n = spec.entries.len();
     let height = (TOP + (KEY + n as f64 * ROW) + BOTTOM).max(400.0);
-    let (canvas, rect) = page(meta, 960.0, height);
+    let (canvas, rect) = page(meta, (960.0, height));
     let (xmin, xmax) = meta.x_range.unwrap_or_else(|| spec.x_range());
     let right_margin = if spec.show_values { 0.23 } else { 0.04 };
     let (bottom, top) = (BOTTOM / rect.h, TOP / rect.h);
     let frame = rect.frame(0.23, right_margin, bottom, top, xmin, xmax, 0.0, n as f64);
-    let mut fig = Figure::new(canvas, rect, meta, frame);
+    let mut fig = Sheet::with_frame(canvas, rect, meta, frame);
     let whole = fig.frame;
     let rows = Frame {
         top: whole.top + KEY,
         ..whole
     };
     let xdiv = axis::linear(whole.xmin, whole.xmax, 508);
-    fig.x_axis(&xdiv, 0.010, rows.top);
+    let grid_to = meta.theme.grid.then_some(rows.top);
+    fig.x_axis(&xdiv, 0.010, grid_to);
 
     fig.frame = rows;
     fig.begin_clip();
-    fig.ref_lines();
+    fig.ref_lines(&meta.vlines, &meta.hlines);
     draw_reference(&mut fig, spec);
     for (i, e) in spec.entries.iter().enumerate() {
         draw_entry(&mut fig, e, row_middle(&rows, i));
@@ -379,9 +394,9 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
     draw_key(&mut fig, spec, whole.top + 0.5 * KEY);
 
     fig.frame = whole;
-    fig.x_ticks(&xdiv, meta.theme.x_tick_size, 0.65);
-    fig.box_frame(None, Some(&fig.frame_pen()));
-    fig.unclipped_markers();
+    draw_x_ticks(&mut fig, &xdiv);
+    fig.outline_frame();
+    fig.whole_markers();
     fig.frame = rows;
     fig.annotations(false);
 
@@ -399,7 +414,7 @@ pub fn draw(spec: &ForestSpec) -> Result<Canvas, String> {
         fig.text(text, x, whole.top - 10.0, size, align)
             .draw(&mut fig.canvas, &fig.pad);
     }
-    fig.x_title();
+    fig.x_title(rows.bottom + 54.0);
     Ok(fig.canvas)
 }
 

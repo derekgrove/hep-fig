@@ -6,13 +6,14 @@
 
 use std::path::Path;
 
-use crate::json::Fields as _;
+use crate::files;
+use crate::json::{self, Fields as _};
 use crate::render::Color;
 
-use super::pads::{self, extremes, hex, page, row, Figure, Marker};
+use super::sheet::{Margins, Marker, Sheet};
 use super::{
-    json_f64_vec, json_opt_f64_vec, parse_marker, Canvas, LegendPos, LineStyle, Meta,
-    RichLegendItem, H, W,
+    extremes, hex, json_f64_vec, json_opt_f64_vec, parse_marker, rising_order, Canvas, LegendPos,
+    LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -105,7 +106,7 @@ pub struct BrazilSpec {
 
 impl BrazilSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v = pads::parse_json(text)?;
+        let v = json::parse(text)?;
         let x = json_f64_vec(&v, "x")?;
         if x.len() < 2 {
             return Err("brazil plot needs at least 2 points in \"x\"".into());
@@ -182,12 +183,12 @@ impl BrazilSpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        pads::load(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     /// The spec with its points in rising order of x, so that no band folds back.
     fn sorted(&self) -> Self {
-        let order = pads::rising_order(&self.x);
+        let order = rising_order(&self.x);
         let sort = |column: &Vec<f64>| order.iter().map(|&i| column[i]).collect::<Vec<f64>>();
         BrazilSpec {
             x: sort(&self.x),
@@ -239,7 +240,7 @@ impl BrazilSpec {
     fn legend_rows(&self) -> Vec<RichLegendItem> {
         let band = |label: &str, color: Color| RichLegendItem {
             fill: Some((color, 1.0)),
-            ..row(label)
+            ..RichLegendItem::text(label)
         };
         let mut rows = Vec::new();
         if self.obs.is_some() {
@@ -249,12 +250,12 @@ impl BrazilSpec {
                     .obs_marker
                     .map(|m| (m, self.obs_marker_size.min(1.0), Color::BLACK)),
                 marker_edge: self.obs_marker_edge_color,
-                ..row(&self.obs_label)
+                ..RichLegendItem::text(&self.obs_label)
             });
         }
         rows.push(RichLegendItem {
             line: Some((Color::BLACK, 2.5, LineStyle::Dashed)),
-            ..row(&self.exp_label)
+            ..RichLegendItem::text(&self.exp_label)
         });
         rows.push(band(&self.band_1s_label, self.band_1s_color));
         if self.exp_m2.is_some() && self.exp_p2.is_some() {
@@ -266,7 +267,7 @@ impl BrazilSpec {
             rows.push(RichLegendItem {
                 fill: has_band.then_some((self.theory_band_color, 0.45)),
                 line: (!style.is_none()).then_some((self.theory_color, 2.5, style)),
-                ..row(&self.theory_label)
+                ..RichLegendItem::text(&self.theory_label)
             });
         }
         rows.retain(|r| !r.label.is_empty());
@@ -275,7 +276,7 @@ impl BrazilSpec {
 }
 
 /// The outline between the curves `lo` and `hi`, in pixels; the legend avoids the band with `weight`.
-fn band(fig: &mut Figure, x: &[f64], lo: &[f64], hi: &[f64], weight: f64) -> Vec<(f64, f64)> {
+fn band(fig: &mut Sheet, x: &[f64], lo: &[f64], hi: &[f64], weight: f64) -> Vec<(f64, f64)> {
     let below: Vec<_> = x.iter().zip(lo).map(|(&x, &y)| fig.at(x, y)).collect();
     let mut outline: Vec<_> = x.iter().zip(hi).map(|(&x, &y)| fig.at(x, y)).collect();
     for (b, a) in below.windows(2).zip(outline.windows(2)) {
@@ -289,7 +290,11 @@ fn band(fig: &mut Figure, x: &[f64], lo: &[f64], hi: &[f64], weight: f64) -> Vec
 /// Render a 1D Brazil-band exclusion limit figure.
 pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
     let mut spec = spec.sorted();
-    let mut rows: Vec<RichLegendItem> = spec.legend_title.iter().map(row).collect();
+    let mut rows: Vec<RichLegendItem> = spec
+        .legend_title
+        .iter()
+        .map(|title| RichLegendItem::text(title))
+        .collect();
     // taken out of `meta`, where they would replace the title too
     match spec.meta.legend_entries.take() {
         Some(entries) => rows.extend(entries),
@@ -297,13 +302,16 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
     }
     let (spec, meta, x) = (&spec, &spec.meta, &spec.x);
 
-    let (canvas, rect) = page(meta, W, H);
-    let (xmin, xmax) = meta.x_range.unwrap_or((x[0], x[x.len() - 1]));
-    let (ymin, ymax) = meta.y_range.unwrap_or_else(|| spec.y_range());
-    let mut frame = rect.frame(0.145, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
-    (frame.logx, frame.logy) = (meta.log_x, meta.log_y);
-    let mut fig = Figure::new(canvas, rect, meta, frame);
-    fig.axes(true);
+    let margins = Margins {
+        left: 0.145,
+        right: 0.04,
+        bottom: 0.13,
+        top: 0.08,
+    };
+    let x_range = meta.x_range.unwrap_or((x[0], x[x.len() - 1]));
+    let y_range = meta.y_range.unwrap_or_else(|| spec.y_range());
+    let mut fig = Sheet::new(meta, (W, H), margins, x_range, y_range);
+    fig.axes(true, meta.grid);
 
     fig.begin_clip();
     if let (Some(lo), Some(hi)) = (&spec.exp_m2, &spec.exp_p2) {
@@ -315,14 +323,14 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
     if let Some(y) = spec.ref_line {
         fig.level(y, (Color(0.35, 0.35, 0.35), 1.8, LineStyle::Dotted));
     }
-    fig.ref_lines();
+    fig.ref_lines(&meta.vlines, &meta.hlines);
     if let (Some(lo), Some(hi)) = (&spec.theory_down, &spec.theory_up) {
         let outline = band(&mut fig, x, lo, hi, 0.40);
         fig.canvas
             .fill_alpha(&outline, spec.theory_band_color, 0.45);
     }
 
-    let curve = |fig: &mut Figure, y: &[f64], color: Color, style: LineStyle| {
+    let curve = |fig: &mut Sheet, y: &[f64], color: Color, style: LineStyle| {
         let pixels = x.iter().zip(y).map(|(&x, &y)| fig.at(x, y)).collect();
         fig.curve(pixels, (color, 2.5, style), 1.0);
     };
@@ -342,18 +350,19 @@ pub fn draw(spec: &BrazilSpec) -> Result<Canvas, String> {
                 size: spec.obs_marker_size,
                 color: Color::BLACK,
                 edge: spec.obs_marker_edge_color,
+                clip: meta.clip_markers,
             };
             for (&x, &y) in x.iter().zip(obs) {
                 let (px, py) = fig.at(x, y);
                 fig.obstacles.push_point(px, py, 1.0);
-                fig.marker((x, y), marker, meta.clip_markers);
+                fig.marker((x, y), marker);
             }
         }
     }
     fig.finish_frame();
 
     let header_bottom = fig.header();
-    fig.legend(spec.legend_pos, &rows, 0.033, 14.0, header_bottom);
+    fig.legend(header_bottom, spec.legend_pos, &rows, 0.033, 14.0);
     Ok(fig.canvas)
 }
 

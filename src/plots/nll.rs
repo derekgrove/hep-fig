@@ -6,13 +6,14 @@
 
 use std::path::Path;
 
-use crate::json::Fields as _;
+use crate::files;
+use crate::json::{self, Fields as _};
 use crate::render::Color;
 
-use super::pads::{self, extremes, page, row, Figure};
+use super::sheet::{page, Sheet};
 use super::{
-    draw_header_above, json_f64_vec, Canvas, LegendObstacles, LegendPos, LineStyle, Meta,
-    RichLegendItem, H, W,
+    draw_header_above, extremes, json_f64_vec, rising_order, Canvas, LegendObstacles, LegendPos,
+    LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r#"{
@@ -64,7 +65,7 @@ const STYLES: [LineStyle; 4] = [
 
 impl NllSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v = pads::parse_json(text)?;
+        let v = json::parse(text)?;
         let meta = Meta::from_json(&v, "#mu", "#minus2 #Delta ln L", false);
         let items = v.array_at("curves").ok_or("missing \"curves\" array")?;
         if items.is_empty() {
@@ -106,14 +107,14 @@ impl NllSpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        pads::load(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 }
 
 /// Render a 1D profile-likelihood scan figure.
 pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
     let meta = &spec.meta;
-    let (canvas, rect) = page(meta, W, H);
+    let (canvas, rect) = page(meta, (W, H));
     let (xmin, xmax) = meta.x_range.unwrap_or_else(|| {
         extremes(spec.curves.iter().flat_map(|c| c.x.iter().copied())).unwrap_or((0.0, 1.0))
     });
@@ -124,7 +125,7 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
         (0.0, highest.min(10.0).max(least))
     });
     let frame = rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
-    let mut fig = Figure::new(canvas, rect, meta, frame);
+    let mut fig = Sheet::with_frame(canvas, rect, meta, frame);
     fig.obstacles = LegendObstacles::with_prefer(&[
         LegendPos::TopCenter,
         LegendPos::TopRight,
@@ -132,7 +133,7 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
         LegendPos::BottomRight,
         LegendPos::BottomLeft,
     ]);
-    fig.axes(true);
+    fig.axes(true, meta.grid);
 
     fig.begin_clip();
     if spec.show_cl_lines {
@@ -147,9 +148,9 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
             }
         }
     }
-    fig.ref_lines();
+    fig.ref_lines(&meta.vlines, &meta.hlines);
     for c in &spec.curves {
-        let order = pads::rising_order(&c.x);
+        let order = rising_order(&c.x);
         let pixels = order.iter().map(|&i| fig.at(c.x[i], c.y[i])).collect();
         fig.curve(pixels, (c.color, 2.8, c.style), 1.0);
     }
@@ -161,11 +162,11 @@ pub fn draw(spec: &NllSpec) -> Result<Canvas, String> {
         .iter()
         .map(|c| RichLegendItem {
             line: Some((c.color, 2.6, c.style)),
-            ..row(&c.label)
+            ..RichLegendItem::text(&c.label)
         })
         .collect();
     let f = fig.frame;
-    let placed = fig.legend(spec.legend_pos, &rows, 0.033, 16.0, f.top);
+    let placed = fig.legend(f.top, spec.legend_pos, &rows, 0.033, 16.0);
     if let Some(label) = &spec.best_fit_label {
         let y = match placed {
             Some((LegendPos::TopCenter, legend)) => legend.3 + 22.0,

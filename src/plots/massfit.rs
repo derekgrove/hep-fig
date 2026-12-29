@@ -9,14 +9,15 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields;
+use crate::files;
+use crate::json::{self, Fields};
 use crate::render::{Canvas, Color, Stroke};
 
 use super::binning::rising;
-use super::sheet::{LowerAxes, LowerPad, Margins, MarkerLook, Sheet};
+use super::sheet::{page, LowerAxes, LowerPad, Marker, Sheet};
 use super::{
-    json_f64_vec, json_opt_f64_vec, load_spec, parse_marker, Experiment, LegendPos, LineStyle,
-    Meta, RichLegendItem, Theme, W,
+    json_f64_vec, json_opt_f64_vec, parse_marker, Experiment, LegendPos, LineStyle, Meta,
+    RichLegendItem, Theme, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -157,7 +158,7 @@ impl FitComponent {
 
 impl MassFitSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let v = json::parse(text)?;
         let meta = Meta::from_json(&v, "Invariant mass [GeV]", "Candidates / bin", false);
         let theme = meta.theme;
 
@@ -229,7 +230,7 @@ impl MassFitSpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        load_spec(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     fn x_range(&self) -> (f64, f64) {
@@ -253,8 +254,8 @@ impl MassFitSpec {
         }
     }
 
-    fn marker(&self, size: f64) -> MarkerLook {
-        MarkerLook {
+    fn marker(&self, size: f64) -> Marker {
+        Marker {
             style: self.data_marker,
             size,
             color: Color::BLACK,
@@ -294,113 +295,102 @@ pub fn draw(spec: &MassFitSpec) -> Result<Canvas, String> {
     } else {
         (700.0, 0.13)
     };
-    let margins = Margins {
-        left: 0.145,
-        right: 0.04,
-        bottom,
-        top: 0.08,
-    };
-    let x_range = meta.x_range.unwrap_or_else(|| spec.x_range());
-    let y_range = meta.y_range.unwrap_or_else(|| spec.y_range());
-    let mut s = Sheet::new(meta, (W, height), margins, x_range, y_range);
+    let (canvas, rect) = page(meta, (W, height));
+    let (xmin, xmax) = meta.x_range.unwrap_or_else(|| spec.x_range());
+    let (ymin, ymax) = meta.y_range.unwrap_or_else(|| spec.y_range());
+    let mut frame = rect.frame(0.145, 0.04, bottom, 0.08, xmin, xmax, ymin, ymax);
     // the x axis of a mass fit is always linear
-    s.f.logx = false;
+    frame.logy = meta.log_y;
+    let mut s = Sheet::with_frame(canvas, rect, meta, frame);
     s.axes(!spec.show_pulls, meta.grid);
     s.begin_clip();
     s.ref_lines(&meta.vlines, &meta.hlines);
 
     for component in &spec.components {
         if let Some((color, alpha)) = component.fill() {
-            let mut area = s.curve(&component.x, &component.y);
+            let mut area = s.pixels(&component.x, &component.y);
             if let (Some(&(left, _)), Some(&(right, _))) = (area.first(), area.last()) {
-                area.insert(0, (left, s.f.bottom));
-                area.push((right, s.f.bottom));
+                area.insert(0, (left, s.frame.bottom));
+                area.push((right, s.frame.bottom));
             }
-            s.c.fill_alpha(&area, color, alpha);
+            s.canvas.fill_alpha(&area, color, alpha);
         }
     }
     for component in &spec.components {
-        let points = s.curve(&component.x, &component.y);
-        let pen = component.style.stroke(&s.c, component.color, 2.2);
-        s.c.polyline(&points, &pen);
-        s.obstacles.push_polyline(points, 0.7);
+        let points = s.pixels(&component.x, &component.y);
+        s.curve(points, (component.color, 2.2, component.style), 0.7);
     }
-    let points = s.curve(&spec.fit_x, &spec.fit_y);
-    let pen = LineStyle::Solid.stroke(&s.c, spec.fit_color, 2.8);
-    s.c.polyline(&points, &pen);
-    s.obstacles.push_polyline(points, 1.0);
+    let points = s.pixels(&spec.fit_x, &spec.fit_y);
+    s.curve(points, (spec.fit_color, 2.8, LineStyle::Solid), 1.0);
 
-    let pen = Stroke::solid(Color::BLACK, 1.8 * s.c.line_unit());
+    let pen = Stroke::solid(Color::BLACK, 1.8 * s.canvas.line_unit());
     for (i, &x) in spec.x.iter().enumerate() {
         let (y, error) = (spec.counts[i], spec.errors[i]);
         if s.shows(y) {
-            let look = spec.marker(spec.data_marker_size);
-            s.data_point((x, y), (y - error, y + error), &pen, look);
+            let marker = spec.marker(spec.data_marker_size);
+            s.data_point((x, y), (y - error, y + error), &pen, marker);
         }
     }
-    s.end_clip();
-
+    s.finish_frame();
     let header_bottom = s.header();
     let items = spec.legend_items();
     s.legend(header_bottom, spec.legend_pos, &items, 0.032, 20.0);
     if spec.show_pulls {
         draw_pulls(&mut s, spec);
     }
-    Ok(s.c)
+    Ok(s.canvas)
 }
 
 /// The lower pad with the pull of every bin, on bands for one and two standard deviations.
 fn draw_pulls(s: &mut Sheet, spec: &MassFitSpec) {
     let theme = s.meta.theme;
-    let pad = LowerPad::new(s, spec.pull_range);
-    let f = pad.f;
+    let pad = LowerPad::open(s, spec.pull_range);
     pad.axes(
         s,
         LowerAxes {
             y_label_size: 0.033,
             y_tick_size: theme.y_tick_size * 0.85,
-            x_grid: theme.grid,
+            grid: (theme.grid, false),
         },
     );
-    pad.begin_clip(s);
+    let f = s.frame;
+    s.begin_clip();
     for (sigmas, color) in [
         (2.0, Color(0.92, 0.92, 0.92)),
         (1.0, Color(0.84, 0.86, 0.90)),
     ] {
         if f.ymax >= sigmas && f.ymin <= -sigmas {
-            let (top, bottom) = (f.py(sigmas), f.py(-sigmas));
-            s.c.root_box(f.x0, top, f.x1, bottom, color, 1.0);
+            let (top, bottom) = (s.py(sigmas), s.py(-sigmas));
+            s.canvas.root_box(f.x0, top, f.x1, bottom, color, 1.0);
         }
     }
     pad.vlines(s);
-    let guide = LineStyle::Dashed.stroke(&s.c, Color(0.55, 0.55, 0.55), 1.1);
     for level in [-3.0, 3.0] {
         if level > f.ymin && level < f.ymax {
-            s.c.line(f.x0, f.py(level), f.x1, f.py(level), &guide);
+            s.level(level, (Color(0.55, 0.55, 0.55), 1.1, LineStyle::Dashed));
         }
     }
-    let zero = f.py(0.0);
-    let pen = Stroke::solid(Color(0.35, 0.35, 0.35), 1.2 * s.c.line_unit());
-    s.c.line(f.x0, zero, f.x1, zero, &pen);
+    s.level(0.0, (Color(0.35, 0.35, 0.35), 1.2, LineStyle::Solid));
 
-    let pen = Stroke::solid(Color::BLACK, 1.5 * s.c.line_unit());
-    let look = spec.marker((spec.data_marker_size * 0.9).clamp(0.2, 4.0));
+    let pen = Stroke::solid(Color::BLACK, 1.5 * s.canvas.line_unit());
+    let marker = spec.marker((spec.data_marker_size * 0.9).clamp(0.2, 4.0));
     for ((&x, &half_width), &pull) in spec.x.iter().zip(&spec.x_hw).zip(&spec.pulls) {
         if !pull.is_finite() {
             continue;
         }
-        let y = f.py(pull);
         if spec.pull_bars {
-            let (x0, x1) = (f.px(x - 0.82 * half_width), f.px(x + 0.82 * half_width));
+            let (x0, x1) = (s.px(x - 0.82 * half_width), s.px(x + 0.82 * half_width));
+            let (y, zero) = (s.py(pull), s.py(0.0));
             let color = Color(0.45, 0.48, 0.54);
-            s.c.root_box(x0, y.min(zero), x1, y.max(zero), color, 0.85);
+            s.canvas
+                .root_box(x0, y.min(zero), x1, y.max(zero), color, 0.85);
         } else {
-            let pixel_x = f.px(x);
-            s.c.line(pixel_x, f.py(pull - 1.0), pixel_x, f.py(pull + 1.0), &pen);
-            s.marker(f, (pixel_x, y), (x, pull), look);
+            let (pixel_x, low, high) = (s.px(x), s.py(pull - 1.0), s.py(pull + 1.0));
+            s.canvas.line(pixel_x, low, pixel_x, high, &pen);
+            s.marker((x, pull), marker);
         }
     }
-    pad.end_clip(s, theme.x_tick_size * 0.85, theme.y_tick_size * 0.85);
+    pad.finish_frame(s, theme.x_tick_size * 0.85, theme.y_tick_size * 0.85);
     pad.titles(s, f.bottom + 54.0, &spec.pull_title, f.x0 - 82.0);
 }
 

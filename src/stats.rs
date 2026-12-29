@@ -115,7 +115,7 @@ fn continued_fraction(b0: f64, term: impl Fn(f64) -> (f64, f64)) -> f64 {
         c = nonzero(b_n + a_n / c);
         let step = c * d;
         value *= step;
-        if (step - 1.0).abs() <= f64::EPSILON {
+        if (step - 1.0).abs() <= f64::EPSILON || step.is_nan() {
             break;
         }
     }

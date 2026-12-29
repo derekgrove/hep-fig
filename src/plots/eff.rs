@@ -8,15 +8,14 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields as _;
-use crate::render::axis::{self, Side, VerticalAxis};
-use crate::render::pad::Frame;
+use crate::files;
+use crate::json::{self, Fields as _};
 use crate::render::{Color, Stroke};
 
-use super::pads::{self, page, row, Figure, Marker};
+use super::sheet::{LowerAxes, LowerPad, Margins, Marker, Sheet};
 use super::{
-    clopper_pearson, dotted_grid, draw_ref_lines, json_opt_f64_vec, parse_marker, Canvas,
-    LegendObstacles, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, Theme, H, W,
+    clopper_pearson, json_opt_f64_vec, parse_marker, Canvas, LegendObstacles, LegendPos, LineStyle,
+    Meta, RichLegendItem, Theme, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -87,7 +86,7 @@ const DEFAULT_MARKERS: [i32; 6] = [20, 24, 21, 22, 23, 33];
 
 impl EffSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v = pads::parse_json(text)?;
+        let v = json::parse(text)?;
         let meta = Meta::from_json(&v, "p_{T} [GeV]", "Efficiency", false);
         let items = v.array_at("series").ok_or("missing array \"series\"")?;
         if items.is_empty() {
@@ -115,7 +114,7 @@ impl EffSpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        pads::load(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     /// The x range from the left end of the first bin to the right end of the last. A log axis starts at 0.001, or a
@@ -263,7 +262,7 @@ impl EffSeries {
 }
 
 /// Point `i` of `s` at height `y`: its bin width, its error bar from `lo` to `hi` and a marker of `size`.
-fn draw_point(fig: &mut Figure, s: &EffSeries, i: usize, y: f64, (lo, hi): (f64, f64), size: f64) {
+fn draw_point(fig: &mut Sheet, s: &EffSeries, i: usize, y: f64, (lo, hi): (f64, f64), size: f64) {
     let x = s.x[i];
     let least = if fig.frame.logx {
         1e-6
@@ -285,120 +284,74 @@ fn draw_point(fig: &mut Figure, s: &EffSeries, i: usize, y: f64, (lo, hi): (f64,
         size,
         color: s.color,
         edge: s.marker_edge_color,
+        clip: s.clip_markers.unwrap_or(fig.meta.clip_markers),
     };
-    let clip = s.clip_markers.unwrap_or(fig.meta.clip_markers);
-    fig.marker((x, y), marker, clip);
+    fig.marker((x, y), marker);
 }
 
 /// The lower pad: every other series divided by the reference.
-fn draw_ratio(fig: &mut Figure, spec: &EffSpec) {
-    let (meta, theme) = (fig.meta, fig.meta.theme);
+fn draw_ratio(fig: &mut Sheet, spec: &EffSpec) {
+    let theme = fig.meta.theme;
     let ratios = spec.ratios();
-    let (ymin, ymax) = spec.ratio_range.unwrap_or_else(|| {
+    let range = spec.ratio_range.unwrap_or_else(|| {
         let lowest = ratios.iter().map(|r| r.lo).fold(1.0, f64::min);
         let highest = ratios.iter().map(|r| r.hi).fold(1.0, f64::max);
         let reach = (1.0 - lowest).max(highest - 1.0).max(0.08);
         let reach = (reach * 1.25).clamp(0.12, 0.6);
         ((1.0 - reach).max(0.0), 1.0 + reach)
     });
-    fig.open_frame(Frame {
-        top: fig.rect.y(1.0 - 0.69),
-        bottom: fig.rect.y(0.12),
-        ymin,
-        ymax,
-        logy: false,
-        ..fig.frame
-    });
-    let f = fig.frame;
-
-    let xdiv = if f.logx {
-        axis::log(f.xmin, f.xmax, 6, (f.x1 - f.x0) / fig.rect.w)
-    } else {
-        axis::linear(f.xmin, f.xmax, 510)
-    };
-    let ydiv = axis::linear(f.ymin, f.ymax, 505);
-    let pen = fig.frame_pen();
-    fig.x_axis(&xdiv, 0.008, f.top);
-    let grid = dotted_grid(&fig.canvas);
-    VerticalAxis {
-        x: f.x0,
-        bottom: f.bottom,
-        top: f.top,
-        canvas: (fig.rect.w, fig.rect.h),
-        side: Side::Left,
-        divisions: &ydiv,
-        log: false,
-        tick_size: theme.y_tick_size * 0.9,
-        label_size: 0.034,
-        label_offset: 0.008,
-        font: theme.font,
-        grid_to: theme.grid.then_some(f.x1),
-    }
-    .draw(&mut fig.canvas, &fig.pad, &pen, &grid);
-
+    let pad = LowerPad::open(fig, range);
+    pad.axes(
+        fig,
+        LowerAxes {
+            y_label_size: 0.034,
+            y_tick_size: theme.y_tick_size * 0.9,
+            grid: (theme.grid, theme.grid),
+        },
+    );
     fig.begin_clip();
-    // the vertical lines go on through this pad, without their labels
-    let vlines: Vec<RefLine> = meta
-        .vlines
-        .iter()
-        .map(|line| RefLine {
-            label: String::new(),
-            ..line.clone()
-        })
-        .collect();
-    draw_ref_lines(&mut fig.canvas, &fig.pad, &f, &vlines, &[], theme);
+    pad.vlines(fig);
     fig.level(1.0, (Color(0.35, 0.35, 0.35), 1.4, LineStyle::Dashed));
     for r in &ratios {
         let size = (r.series.marker_size * 0.96).max(0.2);
         draw_point(fig, r.series, r.point, r.value, (r.lo, r.hi), size);
     }
-    fig.canvas.end_clip();
-
-    fig.x_ticks(&xdiv, 0.020, 1.0);
-    let longest = 0.022 * (f.bottom - f.top) / fig.rect.h * fig.rect.w;
-    for t in &ydiv.ticks {
-        let y = f.bottom - t.at * (f.bottom - f.top);
-        let len = longest * 0.5f64.powi(t.rank as i32);
-        fig.canvas.line(f.x0, y, f.x0 + len, y, &pen);
-        fig.canvas.line(f.x1 - len, y, f.x1, y, &pen);
-    }
-    fig.box_frame(None, Some(&pen));
-    fig.unclipped_markers();
-    fig.x_title();
-    let middle = 0.5 * (f.top + f.bottom);
-    fig.text(&spec.ratio_title, f.x0 - 82.0, middle, 0.036, 22)
-        .angle(90.0)
-        .draw(&mut fig.canvas, &fig.pad);
+    pad.finish_frame(fig, 0.020, 0.022);
+    let (left, bottom) = (fig.frame.x0, fig.frame.bottom);
+    pad.titles(fig, bottom + 54.0, &spec.ratio_title, left - 82.0);
 }
 
 /// Render efficiency / trigger turn-on curves with optional lower scale-factor ratio pad.
 pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
     let meta = &spec.meta;
-    let (height, bottom_margin) = if spec.ratio { (780.0, 0.34) } else { (H, 0.13) };
-    let (canvas, rect) = page(meta, W, height);
-    let (xmin, xmax) = meta.x_range.unwrap_or_else(|| spec.x_range());
+    let (height, bottom) = if spec.ratio { (780.0, 0.34) } else { (H, 0.13) };
+    let margins = Margins {
+        left: 0.14,
+        right: 0.04,
+        bottom,
+        top: 0.08,
+    };
+    let x_range = meta.x_range.unwrap_or_else(|| spec.x_range());
     let highest = if meta.theme.label_loc.is_inside() {
         1.32
     } else {
         1.15
     };
-    let (ymin, ymax) = meta.y_range.unwrap_or((0.0, highest));
-    let mut frame = rect.frame(0.14, 0.04, bottom_margin, 0.08, xmin, xmax, ymin, ymax);
-    (frame.logx, frame.logy) = (meta.log_x, meta.log_y);
-    let mut fig = Figure::new(canvas, rect, meta, frame);
+    let y_range = meta.y_range.unwrap_or((0.0, highest));
+    let mut fig = Sheet::new(meta, (W, height), margins, x_range, y_range);
     fig.obstacles = LegendObstacles::with_prefer(&[
         LegendPos::BottomRight,
         LegendPos::TopLeft,
         LegendPos::TopRight,
         LegendPos::BottomLeft,
     ]);
-    fig.axes(!spec.ratio);
+    fig.axes(!spec.ratio, meta.grid);
 
     fig.begin_clip();
     if let Some(y) = spec.plateau {
         fig.level(y, (Color(0.45, 0.45, 0.45), 1.5, LineStyle::Dashed));
     }
-    fig.ref_lines();
+    fig.ref_lines(&meta.vlines, &meta.hlines);
     // the first series, usually data, ends up on top
     for s in spec.series.iter().rev() {
         for i in 0..s.x.len() {
@@ -419,10 +372,10 @@ pub fn draw(spec: &EffSpec) -> Result<Canvas, String> {
             line: Some((s.color, 1.8, LineStyle::Solid)),
             marker: Some((s.marker, s.marker_size.min(1.2), s.color)),
             marker_edge: s.marker_edge_color,
-            ..row(&s.label)
+            ..RichLegendItem::text(&s.label)
         })
         .collect();
-    fig.legend(spec.legend_pos, &rows, 0.032, 18.0, header_bottom);
+    fig.legend(header_bottom, spec.legend_pos, &rows, 0.032, 18.0);
     if spec.ratio {
         draw_ratio(&mut fig, spec);
     }

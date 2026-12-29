@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::files;
-use crate::json::Fields as _;
+use crate::json::{self, Fields as _};
 
 /// One nuisance parameter.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,7 +73,7 @@ fn triple(v: &Value, what: &str) -> Result<[f64; 3], String> {
 
 /// Parse an impacts JSON document.
 pub fn parse(text: &str) -> Result<Impacts, String> {
-    let json: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    let json = json::parse(text)?;
     let list = |key: &str| {
         json.array_at(key)
             .ok_or_else(|| format!("no \"{key}\" list: not a combineTool impacts.json"))

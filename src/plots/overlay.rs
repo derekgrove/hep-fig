@@ -7,15 +7,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields;
-use crate::render::pad::Frame;
+use crate::files;
+use crate::json::{self, Fields};
 use crate::render::{Canvas, Color, Stroke};
 
 use super::binning::rising;
 use super::sheet::{log_axis_start, title_tops_header, LowerAxes, LowerPad, Margins, Sheet};
-use super::{
-    json_f64_vec, json_opt_f64_vec, load_spec, LegendPos, LineStyle, Meta, RichLegendItem, W,
-};
+use super::{json_f64_vec, json_opt_f64_vec, LegendPos, LineStyle, Meta, RichLegendItem, W};
 
 pub const SCHEMA: &str = r##"{
   "command": "hep-fig overlay <spec.json> --out <file>",
@@ -148,7 +146,7 @@ impl Contents {
 
 impl OverlaySpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let v = json::parse(text)?;
         let normalize = v.bool_at("normalize").unwrap_or(false);
         let default_y = if normalize {
             "Normalized events"
@@ -194,7 +192,7 @@ impl OverlaySpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        load_spec(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     /// The y range with all contents and errors in it, and room above them for the labels and the legend.
@@ -273,7 +271,8 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
     s.begin_clip();
     s.ref_lines(&meta.vlines, &meta.hlines);
 
-    let columns = columns(&s.f, edges);
+    let columns = edges.windows(2);
+    let columns: Vec<(f64, f64)> = columns.map(|w| (s.px(w[0]), s.px(w[1]))).collect();
     let floor = s.floor();
     // 1. Uncertainty bands, or filled bins for series without errors
     for (series, contents) in spec.series.iter().zip(&contents) {
@@ -288,12 +287,12 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
                 let low = (v - error).max(floor);
                 (low, s.y_above_floor(low), 0.7)
             } else {
-                (floor, s.f.bottom, 0.65)
+                (floor, s.frame.bottom, 0.65)
             };
             let high = (v + error).max(floor);
             if high > low {
                 let top = s.y_above_floor(high);
-                s.c.root_box(x0, top, x1, bottom, series.color, alpha);
+                s.canvas.root_box(x0, top, x1, bottom, series.color, alpha);
                 s.obstacles.push_rect(x0, top, x1, bottom, weight);
             }
         }
@@ -302,18 +301,15 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
     for (series, contents) in spec.series.iter().zip(&contents) {
         let mut outline = Vec::with_capacity(2 * columns.len());
         for (&v, &(x0, x1)) in contents.values.iter().zip(&columns) {
-            let y = s.y(v);
+            let y = s.edge_y(v);
             outline.extend([(x0, y), (x1, y)]);
             if v > floor {
-                s.obstacles.push_rect(x0, y, x1, s.f.bottom, 0.15);
+                s.obstacles.push_rect(x0, y, x1, s.frame.bottom, 0.15);
             }
         }
-        let pen = series.style.stroke(&s.c, series.color, 2.4);
-        s.c.polyline(&outline, &pen);
-        s.obstacles.push_polyline(outline, 1.0);
+        s.curve(outline, (series.color, 2.4, series.style), 1.0);
     }
-    s.end_clip();
-
+    s.finish_frame();
     let header_bottom = s.header();
     s.title();
     let items: Vec<RichLegendItem> = spec.series.iter().map(OverlaySeries::legend_item).collect();
@@ -321,13 +317,7 @@ pub fn draw(spec: &OverlaySpec) -> Result<Canvas, String> {
     if spec.ratio {
         draw_ratios(&mut s, spec, &contents, &columns);
     }
-    Ok(s.c)
-}
-
-/// The left and right pixel of every bin.
-fn columns(f: &Frame, edges: &[f64]) -> Vec<(f64, f64)> {
-    let x = |edge: f64| f.px(f.ux(edge));
-    edges.windows(2).map(|w| (x(w[0]), x(w[1]))).collect()
+    Ok(s.canvas)
 }
 
 /// The lower pad with every series divided by the reference.
@@ -336,18 +326,17 @@ fn draw_ratios(s: &mut Sheet, spec: &OverlaySpec, contents: &[Contents], columns
     let range = spec
         .ratio_range
         .unwrap_or_else(|| spec.auto_ratio_range(contents));
-    let pad = LowerPad::new(s, range);
-    let f = pad.f;
+    let pad = LowerPad::open(s, range);
     pad.grid(s);
     pad.axes(
         s,
         LowerAxes {
             y_label_size: 0.034,
             y_tick_size: theme.y_tick_size * 0.9,
-            x_grid: false,
+            grid: (false, false),
         },
     );
-    pad.begin_clip(s);
+    s.begin_clip();
     pad.vlines(s);
 
     // the reference's own relative uncertainty
@@ -355,44 +344,44 @@ fn draw_ratios(s: &mut Sheet, spec: &OverlaySpec, contents: &[Contents], columns
         let (base, error) = (reference.values[bin], reference.error(bin));
         if base > 0.0 && error > 0.0 {
             let relative = error / base;
-            let (top, bottom) = (f.py(1.0 + relative), f.py(1.0 - relative));
+            let (top, bottom) = (s.py(1.0 + relative), s.py(1.0 - relative));
             let color = spec.series[spec.ratio_ref].color;
-            s.c.root_box(x0, top, x1, bottom, color, 0.22);
+            s.canvas.root_box(x0, top, x1, bottom, color, 0.22);
         }
     }
-    let unity = LineStyle::Dashed.stroke(&s.c, Color(0.35, 0.35, 0.35), 1.4);
-    s.c.line(f.x0, f.py(1.0), f.x1, f.py(1.0), &unity);
+    s.level(1.0, (Color(0.35, 0.35, 0.35), 1.4, LineStyle::Dashed));
 
     for (i, (series, contents)) in spec.series.iter().zip(contents).enumerate() {
         if i == spec.ratio_ref {
             continue;
         }
-        let pen = series.style.stroke(&s.c, series.color, 2.2);
-        let bar = Stroke::solid(series.color, 1.4 * s.c.line_unit());
+        let pen = series.style.stroke(&s.canvas, series.color, 2.2);
+        let bar = Stroke::solid(series.color, 1.4 * s.canvas.line_unit());
         // the outline breaks where there is no ratio
         let mut outline = Vec::new();
         for (bin, &(x0, x1)) in columns.iter().enumerate() {
             let (v, base) = (contents.values[bin], reference.values[bin]);
             if !(base > 0.0 && v.is_finite()) {
-                s.c.polyline(&outline, &pen);
+                s.canvas.polyline(&outline, &pen);
                 outline.clear();
                 continue;
             }
             let ratio = v / base;
-            outline.extend([(x0, f.py(ratio)), (x1, f.py(ratio))]);
+            outline.extend([(x0, s.py(ratio)), (x1, s.py(ratio))]);
             let error = contents.error(bin);
             if error > 0.0 {
                 let (x, error) = (0.5 * (x0 + x1), error / base);
-                s.c.line(x, f.py(ratio - error), x, f.py(ratio + error), &bar);
+                let (low, high) = (s.py(ratio - error), s.py(ratio + error));
+                s.canvas.line(x, low, x, high, &bar);
             }
         }
-        s.c.polyline(&outline, &pen);
+        s.canvas.polyline(&outline, &pen);
     }
-    pad.end_clip(s, theme.x_tick_size, theme.y_tick_size * 0.9);
+    pad.finish_frame(s, theme.x_tick_size, theme.y_tick_size * 0.9);
 
-    let (w, h) = (s.pad_rect.w, s.pad_rect.h);
-    let x_title_y = f.bottom + 54.0 * (h / 780.0).clamp(0.75, 1.15);
-    let title_x = f.x0 - 82.0 * (w / W).clamp(0.75, 1.15);
+    let (w, h) = (s.rect.w, s.rect.h);
+    let x_title_y = s.frame.bottom + 54.0 * (h / 780.0).clamp(0.75, 1.15);
+    let title_x = s.frame.x0 - 82.0 * (w / W).clamp(0.75, 1.15);
     pad.titles(
         s,
         x_title_y.min(h - 14.0),

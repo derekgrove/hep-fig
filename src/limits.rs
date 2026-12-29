@@ -8,10 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use crate::files;
-use crate::json::Fields as _;
+use crate::json::{self, Fields as _};
 
 /// The limits of one mass point.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,7 +62,7 @@ pub fn masses(name: &str) -> Result<(f64, f64), String> {
 
 /// Parse a limits JSON document; `name` names the figures.
 pub fn parse(text: &str, name: &str) -> Result<Limits, String> {
-    let json: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    let json = json::parse(text)?;
     let entries = json
         .as_object()
         .ok_or("expected {\"<mass point>\": {\"exp0\": r, ...}}")?;

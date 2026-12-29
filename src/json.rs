@@ -5,6 +5,11 @@ use serde_json::{Map, Value};
 use crate::plots::{resolve_color, Theme};
 use crate::render::Color;
 
+/// The JSON value of a text.
+pub(crate) fn parse(text: &str) -> Result<Value, String> {
+    serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))
+}
+
 /// An axis range: `[lo, hi]` with `lo < hi`, both finite.
 pub(crate) fn rising_pair(v: &Value) -> Option<(f64, f64)> {
     let pair = v.as_array()?;

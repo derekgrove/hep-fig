@@ -12,16 +12,19 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields;
+use crate::files;
+use crate::json::{self, Fields};
 use crate::render::axis::{format_g, pixel as pix};
 use crate::render::{Canvas, Color, Latex, Stroke};
 use crate::shapes::garwood;
 
 use super::binning::{clamps_flow, extent, find_bin, log_bins, make_edges, rising, sample_range};
-use super::sheet::{given_range, log_axis_start, title_tops_header, Margins, MarkerLook, Sheet};
+use super::sheet::{
+    given_range, log_axis_start, on_frame, title_tops_header, Margins, Marker, Sheet,
+};
 use super::{
-    draw_hatch_rect, json_f64_vec, json_opt_f64_vec, load_spec, parse_marker, HatchStyle,
-    LegendPos, LineStyle, Meta, RefLine, RichLegendItem, H, W,
+    draw_hatch_rect, json_f64_vec, json_opt_f64_vec, parse_marker, HatchStyle, LegendPos,
+    LineStyle, Meta, RefLine, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -584,7 +587,7 @@ fn same_edges(a: &[f64], b: &[f64]) -> bool {
 
 impl HistSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let v = json::parse(text)?;
         let normalize = NormMode::parse(&v);
         let default_y = match normalize {
             NormMode::Unit => "Normalized events",
@@ -651,7 +654,7 @@ impl HistSpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        load_spec(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     /// The bins of every series as they are drawn: accumulated, normalized and stacked.
@@ -746,11 +749,11 @@ struct Bin {
 impl Bin {
     /// Pixel x of the left and right edge.
     fn sides(&self, s: &Sheet) -> (f64, f64) {
-        (s.x(self.left), s.x(self.right))
+        (s.edge_x(self.left), s.edge_x(self.right))
     }
 
     fn middle(&self, s: &Sheet) -> f64 {
-        0.5 * (s.x(self.left) + s.x(self.right))
+        0.5 * (s.edge_x(self.left) + s.edge_x(self.right))
     }
 
     /// The numbers that scale together.
@@ -844,8 +847,8 @@ impl HistSeries {
         self.err_lo.is_some() && matches!(self.error_style, ErrorStyle::Band | ErrorStyle::Hatch)
     }
 
-    fn marker_look(&self, style: i32, meta: &Meta) -> MarkerLook {
-        MarkerLook {
+    fn marker_look(&self, style: i32, meta: &Meta) -> Marker {
+        Marker {
             style,
             size: self.marker_size,
             color: self.color,
@@ -886,7 +889,7 @@ impl HistSeries {
             DrawMode::Bar | DrawMode::None => {}
         }
         if shows_errors && self.error_style == ErrorStyle::Bars {
-            let pen = Stroke::solid(error_color, 1.5 * s.c.line_unit());
+            let pen = Stroke::solid(error_color, 1.5 * s.canvas.line_unit());
             for bin in bins {
                 draw_error_bar(s, bin, &pen, 0.6);
             }
@@ -898,7 +901,7 @@ impl HistSeries {
         let bar = self.draw == DrawMode::Bar;
         let alpha = self.fill_alpha.unwrap_or(if bar { 0.75 } else { 0.0 });
         let outline = (bar && !self.style.is_none())
-            .then(|| self.style.stroke(&s.c, self.color, self.line_width));
+            .then(|| self.style.stroke(&s.canvas, self.color, self.line_width));
         let weight = if bar {
             0.85
         } else if alpha > 0.0 || !self.hatch.is_none() {
@@ -919,15 +922,25 @@ impl HistSeries {
                 let gap = 0.5 * (width - width * self.bar_width);
                 (x0, x1) = (x0 + gap, x1 - gap);
             }
-            let (y0, y1) = (s.y(high), s.y(low));
+            let (y0, y1) = (s.edge_y(high), s.edge_y(low));
             if alpha > 0.0 {
-                s.c.root_box(x0, y0, x1, y1, self.fill_color, alpha);
+                s.canvas.root_box(x0, y0, x1, y1, self.fill_color, alpha);
             }
             if !self.hatch.is_none() {
-                draw_hatch_rect(&mut s.c, x0, y0, x1, y1, self.color, self.hatch, 9.0, 0.75);
+                draw_hatch_rect(
+                    &mut s.canvas,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    self.color,
+                    self.hatch,
+                    9.0,
+                    0.75,
+                );
             }
             if let Some(pen) = &outline {
-                s.c.rect(x0, y0, x1 - x0, y1 - y0, None, Some(pen));
+                s.canvas.rect(x0, y0, x1 - x0, y1 - y0, None, Some(pen));
             }
             s.obstacles.push_rect(x0, y0, x1, y1, weight);
         }
@@ -938,11 +951,14 @@ impl HistSeries {
         let (Some(first), Some(last), true) = (bins.first(), bins.last(), self.filled()) else {
             return;
         };
-        let bottom = s.y(s.floor());
-        let mut area: Vec<_> = bins.iter().map(|b| (b.middle(s), s.y(b.top))).collect();
+        let bottom = s.edge_y(s.floor());
+        let mut area: Vec<_> = bins
+            .iter()
+            .map(|b| (b.middle(s), s.edge_y(b.top)))
+            .collect();
         area.extend([(last.middle(s), bottom), (first.middle(s), bottom)]);
         let alpha = self.fill_alpha.unwrap_or(0.0);
-        s.c.fill_alpha(&area, self.fill_color, alpha);
+        s.canvas.fill_alpha(&area, self.fill_color, alpha);
     }
 
     fn draw_error_band(&self, s: &mut Sheet, bins: &[Bin], color: Color) {
@@ -955,12 +971,12 @@ impl HistSeries {
             let high = (bin.top + err_hi).max(floor);
             if high > low {
                 let (x0, x1) = bin.sides(s);
-                let (y0, y1) = (s.y(high), s.y(low));
+                let (y0, y1) = (s.edge_y(high), s.edge_y(low));
                 if self.error_style == ErrorStyle::Band {
-                    s.c.root_box(x0, y0, x1, y1, color, 0.22);
+                    s.canvas.root_box(x0, y0, x1, y1, color, 0.22);
                 } else {
                     let hatch = self.error_hatch;
-                    draw_hatch_rect(&mut s.c, x0, y0, x1, y1, color, hatch, 8.0, 0.78);
+                    draw_hatch_rect(&mut s.canvas, x0, y0, x1, y1, color, hatch, 8.0, 0.78);
                 }
                 s.obstacles.push_rect(x0, y0, x1, y1, 0.7);
             }
@@ -973,31 +989,31 @@ impl HistSeries {
         }
         let mut outline = Vec::with_capacity(2 * bins.len() + 2);
         for bin in bins {
-            let ((x0, x1), y) = (bin.sides(s), s.y(bin.top));
+            let ((x0, x1), y) = (bin.sides(s), s.edge_y(bin.top));
             outline.extend([(x0, y), (x1, y)]);
         }
         if self.draw == DrawMode::StepFilled && !self.stacked {
             // the outline goes down to the axis at both ends
             if let (Some(&(left, _)), Some(&(right, _))) = (outline.first(), outline.last()) {
-                let bottom = s.y(s.floor());
+                let bottom = s.edge_y(s.floor());
                 outline.insert(0, (left, bottom));
                 outline.push((right, bottom));
             }
         }
-        let pen = self.style.stroke(&s.c, self.color, self.line_width);
-        s.c.polyline(&outline, &pen);
-        s.obstacles.push_polyline(outline, 1.0);
+        s.curve(outline, (self.color, self.line_width, self.style), 1.0);
     }
 
     /// The line through the tops of the bins.
     fn draw_line(&self, s: &mut Sheet, bins: &[Bin]) {
         let shown = bins.iter().filter(|bin| s.shows(bin.top));
-        let points: Vec<_> = shown.map(|bin| (bin.middle(s), s.y(bin.top))).collect();
-        if !self.style.is_none() {
-            let pen = self.style.stroke(&s.c, self.color, self.line_width);
-            s.c.polyline(&points, &pen);
+        let points: Vec<_> = shown
+            .map(|bin| (bin.middle(s), s.edge_y(bin.top)))
+            .collect();
+        if self.style.is_none() {
+            s.obstacles.push_polyline(points, 1.0);
+        } else {
+            s.curve(points, (self.color, self.line_width, self.style), 1.0);
         }
-        s.obstacles.push_polyline(points, 1.0);
     }
 
     fn draw_markers(&self, s: &mut Sheet, bins: &[Bin]) {
@@ -1014,12 +1030,12 @@ impl HistSeries {
     fn draw_points(&self, s: &mut Sheet, bins: &[Bin], error_color: Color) {
         let look = self.marker_look(self.marker.unwrap_or(20), s.meta);
         let width = (self.line_width * 0.78).max(1.2);
-        let pen = Stroke::solid(error_color, width * s.c.line_unit());
+        let pen = Stroke::solid(error_color, width * s.canvas.line_unit());
         for bin in bins {
             let shown = s.shows(bin.top);
             if shown && self.x_err {
-                let ((x0, x1), y) = (bin.sides(s), s.y(bin.top));
-                s.c.line(x0, y, x1, y, &pen);
+                let ((x0, x1), y) = (bin.sides(s), s.edge_y(bin.top));
+                s.canvas.line(x0, y, x1, y, &pen);
             }
             if self.error_style == ErrorStyle::Bars {
                 draw_error_bar(s, bin, &pen, 0.7);
@@ -1069,11 +1085,11 @@ impl HistSeries {
     }
 }
 
-fn draw_marker(s: &mut Sheet, bin: &Bin, look: MarkerLook) {
-    let (x, y) = (bin.middle(s), s.y(bin.top));
+fn draw_marker(s: &mut Sheet, bin: &Bin, look: Marker) {
+    let (x, y) = (bin.middle(s), s.edge_y(bin.top));
     s.obstacles.push_point(x, y, 1.0);
     let at = (0.5 * (bin.left + bin.right), bin.top);
-    s.marker(s.f, (x, y), at, look);
+    s.marker_at((x, y), on_frame(&s.frame, at), look);
 }
 
 /// The vertical error bar of a bin. An empty bin has no place on a log axis, but its upper error still shows, from
@@ -1082,10 +1098,10 @@ fn draw_error_bar(s: &mut Sheet, bin: &Bin, pen: &Stroke, weight: f64) {
     let (y0, y1) = match (bin.err_lo, bin.err_hi) {
         (_, Some(err_hi)) if !s.shows(bin.top) => {
             let high = bin.top + err_hi.max(0.0);
-            if !high.is_finite() || high <= s.f.ymin {
+            if !high.is_finite() || high <= s.frame.ymin {
                 return;
             }
-            (s.f.bottom, s.y(high))
+            (s.frame.bottom, s.edge_y(high))
         }
         (Some(err_lo), Some(err_hi)) => (
             s.y_above_floor(bin.top - err_lo),
@@ -1094,7 +1110,7 @@ fn draw_error_bar(s: &mut Sheet, bin: &Bin, pen: &Stroke, weight: f64) {
         _ => return,
     };
     let x = bin.middle(s);
-    s.c.line(x, y0, x, y1, pen);
+    s.canvas.line(x, y0, x, y1, pen);
     s.obstacles.push_segment((x, y0), (x, y1), weight);
 }
 
@@ -1123,14 +1139,15 @@ fn draw_stats_box(s: &mut Sheet, stats: HistStats, top: f64) {
     let row_height = (TEXT_SIZE * pad.height * 1.45).max(22.0);
     let width = pad_x + names + 22.0 + values + pad_x;
     let height = 2.0 * pad_y + rows.len() as f64 * row_height;
-    let right = s.f.x1 - 18.0;
+    let right = s.frame.x1 - 18.0;
     let left = right - width;
-    let border = Stroke::solid(Color(0.55, 0.55, 0.55), s.c.line_unit());
-    s.c.rect(left, top, width, height, Some(Color::WHITE), Some(&border));
+    let border = Stroke::solid(Color(0.55, 0.55, 0.55), s.canvas.line_unit());
+    s.canvas
+        .rect(left, top, width, height, Some(Color::WHITE), Some(&border));
     for (i, (name, value)) in rows.iter().enumerate() {
         let y = pix(top + pad_y + (i as f64 + 0.5) * row_height);
-        Latex::new(name, pix(left + pad_x), y, TEXT_SIZE, font, 12).draw(&mut s.c, &pad);
-        Latex::new(value, pix(right - pad_x), y, TEXT_SIZE, font, 32).draw(&mut s.c, &pad);
+        Latex::new(name, pix(left + pad_x), y, TEXT_SIZE, font, 12).draw(&mut s.canvas, &pad);
+        Latex::new(value, pix(right - pad_x), y, TEXT_SIZE, font, 32).draw(&mut s.canvas, &pad);
     }
 }
 
@@ -1154,8 +1171,7 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
         bins.retain(|bin| !meta.log_x || bin.right > 0.0);
         series.draw(&mut s, &bins);
     }
-    s.end_clip();
-
+    s.finish_frame();
     let header_bottom = s.header();
     s.title();
     let labelled = spec.series.iter().filter(|s| !s.label.is_empty());
@@ -1165,11 +1181,11 @@ pub fn draw(spec: &HistSpec) -> Result<Canvas, String> {
         let top = match placed {
             Some((LegendPos::TopRight, legend)) => legend.3 + 10.0,
             _ if meta.theme.label_loc.is_inside_right() => header_bottom + 6.0,
-            _ => s.f.top + 16.0,
+            _ => s.frame.top + 16.0,
         };
         draw_stats_box(&mut s, spec.series[0].stats, top);
     }
-    Ok(s.c)
+    Ok(s.canvas)
 }
 
 #[cfg(test)]

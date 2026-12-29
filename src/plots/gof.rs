@@ -8,13 +8,14 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields as _;
+use crate::files;
+use crate::json::{self, Fields as _};
 use crate::render::{Color, Stroke};
 use crate::stats::ln_gamma;
 
-use super::pads::{self, hex, page, row, Figure, Pen};
+use super::sheet::{page, Pen, Sheet};
 use super::{
-    json_f64_vec, json_opt_f64_vec, Canvas, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
+    hex, json_f64_vec, json_opt_f64_vec, Canvas, LegendPos, LineStyle, Meta, RichLegendItem, H, W,
 };
 
 pub const SCHEMA: &str = r#"{
@@ -53,7 +54,7 @@ pub struct GofSpec {
 
 impl GofSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v = pads::parse_json(text)?;
+        let v = json::parse(text)?;
         let observed = v.f64_at("observed").ok_or("missing numeric \"observed\"")?;
         let meta = Meta::from_json(&v, "Test statistic t", "Toy experiments", false);
         let (edges, counts, tail, n_toys) = match json_opt_f64_vec(&v, "toys")? {
@@ -95,7 +96,7 @@ impl GofSpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        pads::load(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 }
 
@@ -155,7 +156,7 @@ fn chi2_pdf(x: f64, k: f64) -> f64 {
 
 /// The bins, filled with `fill` and from the observed value on with `tail_fill` as well, under their `outline`.
 fn draw_toys(
-    fig: &mut Figure,
+    fig: &mut Sheet,
     spec: &GofSpec,
     fill: (Color, f64),
     tail_fill: (Color, f64),
@@ -182,7 +183,7 @@ fn draw_toys(
 }
 
 /// The χ² density with `ndof` degrees of freedom, scaled to the area of the toys.
-fn draw_chi2(fig: &mut Figure, spec: &GofSpec, ndof: f64, line: Pen) {
+fn draw_chi2(fig: &mut Sheet, spec: &GofSpec, ndof: f64, line: Pen) {
     let f = fig.frame;
     let area: f64 = bins(&spec.edges, &spec.counts)
         .map(|(left, right, count)| count * (right - left))
@@ -198,7 +199,7 @@ fn draw_chi2(fig: &mut Figure, spec: &GofSpec, ndof: f64, line: Pen) {
 }
 
 /// An arrow from the point (`x`, `y`) of the plot down onto the axis.
-fn draw_arrow(fig: &mut Figure, x: f64, y: f64, color: Color) {
+fn draw_arrow(fig: &mut Sheet, x: f64, y: f64, color: Color) {
     let (x, top) = fig.at(x, y);
     let tip = fig.frame.bottom - 3.0;
     let shaft = Stroke::solid(color, 3.0 * fig.canvas.line_unit());
@@ -211,7 +212,7 @@ fn draw_arrow(fig: &mut Figure, x: f64, y: f64, color: Color) {
 /// Render a goodness-of-fit test-statistic distribution with shaded tail and observed arrow.
 pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
     let (meta, edges, counts, observed) = (&spec.meta, &spec.edges, &spec.counts, spec.observed);
-    let (canvas, rect) = page(meta, W, H);
+    let (canvas, rect) = page(meta, (W, H));
     let (first, last) = (edges[0], edges[edges.len() - 1]);
     let (xmin, xmax) = meta.x_range.unwrap_or_else(|| {
         let span = (last - first).max(1.0);
@@ -234,8 +235,8 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
     let (ymin, ymax) = meta.y_range.unwrap_or((0.0, highest * headroom));
     let mut frame = rect.frame(0.14, 0.04, 0.13, 0.08, xmin, xmax, ymin, ymax);
     frame.logy = meta.log_y;
-    let mut fig = Figure::new(canvas, rect, meta, frame);
-    fig.axes(true);
+    let mut fig = Sheet::with_frame(canvas, rect, meta, frame);
+    fig.axes(true, meta.grid);
 
     let toy_fill = (hex("#3F90DA"), 0.30);
     let toy_outline = (hex("#1B4F8A"), 2.0, LineStyle::Solid);
@@ -246,12 +247,12 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
         RichLegendItem {
             fill: Some(toy_fill),
             line: Some(toy_outline),
-            ..row(format!("Toys (N = {})", spec.n_toys))
+            ..RichLegendItem::text(&format!("Toys (N = {})", spec.n_toys))
         },
         RichLegendItem {
             fill: Some(tail_fill),
             line: Some((observed_color, 2.8, LineStyle::Solid)),
-            ..row(format!(
+            ..RichLegendItem::text(&format!(
                 "{} = {observed:.2}  (p = {:.3})",
                 spec.stat_label, spec.p_value
             ))
@@ -259,21 +260,21 @@ pub fn draw(spec: &GofSpec) -> Result<Canvas, String> {
     ];
 
     fig.begin_clip();
-    fig.ref_lines();
+    fig.ref_lines(&meta.vlines, &meta.hlines);
     draw_toys(&mut fig, spec, toy_fill, tail_fill, toy_outline);
     if let Some(ndof) = spec.ndof {
         draw_chi2(&mut fig, spec, ndof, chi2_line);
         let decimals = usize::from((ndof - ndof.round()).abs() >= 1e-6);
         rows.push(RichLegendItem {
             line: Some(chi2_line),
-            ..row(format!("#chi^{{2}} (n_{{dof}} = {ndof:.decimals$})"))
+            ..RichLegendItem::text(&format!("#chi^{{2}} (n_{{dof}} = {ndof:.decimals$})"))
         });
     }
     draw_arrow(&mut fig, observed, highest * 0.44, observed_color);
     fig.finish_frame();
 
     let header_bottom = fig.header();
-    fig.legend(spec.legend_pos, &rows, 0.032, 18.0, header_bottom);
+    fig.legend(header_bottom, spec.legend_pos, &rows, 0.032, 18.0);
     Ok(fig.canvas)
 }
 

@@ -9,13 +9,14 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields;
+use crate::files;
+use crate::json::{self, Fields};
 use crate::render::{Canvas, Color, Stroke};
 
-use super::sheet::{Margins, MarkerLook, Sheet};
+use super::sheet::{Margins, Marker, Sheet};
 use super::{
-    json_f64_vec, json_opt_f64_vec, load_spec, parse_marker, LegendObstacles, LegendPos, LineStyle,
-    Meta, RichLegendItem, Theme, H, W,
+    json_f64_vec, json_opt_f64_vec, parse_marker, LegendObstacles, LegendPos, LineStyle, Meta,
+    RichLegendItem, Theme, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -198,7 +199,7 @@ impl TheoryCurve {
 
 impl SpectrumSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let v = json::parse(text)?;
         let meta = Meta::from_json(&v, "p_{T} [GeV/c]", "R_{AA}", false);
         let theme = meta.theme;
         let items = v.array_at("series").ok_or("missing array \"series\"")?;
@@ -243,7 +244,7 @@ impl SpectrumSpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        load_spec(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     fn x_range(&self) -> (f64, f64) {
@@ -313,8 +314,8 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
         draw_boxes(&mut s, series);
     }
     for series in &spec.series {
-        let pen = Stroke::solid(series.color, 1.9 * s.c.line_unit());
-        let look = MarkerLook {
+        let pen = Stroke::solid(series.color, 1.9 * s.canvas.line_unit());
+        let marker = Marker {
             style: series.marker,
             size: series.marker_size,
             color: series.color,
@@ -323,10 +324,10 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
         };
         for (i, (&x, &y)) in series.x.iter().zip(&series.y).enumerate() {
             let bar = (y - series.stat_lo[i], y + series.stat_hi[i]);
-            s.data_point((x, y), bar, &pen, look);
+            s.data_point((x, y), bar, &pen, marker);
         }
     }
-    s.end_clip();
+    s.finish_frame();
     let header_bottom = s.header();
 
     let mut items: Vec<RichLegendItem> = spec
@@ -342,21 +343,18 @@ pub fn draw(spec: &SpectrumSpec) -> Result<Canvas, String> {
         });
     }
     s.legend(header_bottom, spec.legend_pos, &items, 0.031, 20.0);
-    Ok(s.c)
+    Ok(s.canvas)
 }
 
 /// The dashed line at `y`, with a box for the normalization uncertainty at its right end.
 fn draw_reference(s: &mut Sheet, y: f64, norm_err: Option<f64>) {
-    let f = s.f;
-    let pen = LineStyle::Dashed.stroke(&s.c, Color(0.42, 0.42, 0.42), 1.6);
-    let pixel = f.py(f.uy(y));
-    s.c.line(f.x0, pixel, f.x1, pixel, &pen);
+    s.level(y, (Color(0.42, 0.42, 0.42), 1.6, LineStyle::Dashed));
     if let Some(error) = norm_err {
-        let (x, half_width) = (f.x1 - 15.0, 9.0);
-        let (top, bottom) = (f.py(f.uy(y + error)), s.y_above_floor(y - error));
-        let outline = Stroke::solid(Color(0.35, 0.35, 0.35), 1.0 * s.c.line_unit());
+        let (x, half_width) = (s.frame.x1 - 15.0, 9.0);
+        let (top, bottom) = (s.py(y + error), s.y_above_floor(y - error));
+        let outline = Stroke::solid(Color(0.35, 0.35, 0.35), 1.0 * s.canvas.line_unit());
         let fill = (NORM_COLOR, 0.55);
-        outlined_box(&mut s.c, x, half_width, (top, bottom), fill, &outline);
+        outlined_box(&mut s.canvas, x, half_width, (top, bottom), fill, &outline);
         s.obstacles
             .push_rect(x - half_width, top, x + half_width, bottom, 0.9);
     }
@@ -366,10 +364,10 @@ fn draw_theory(s: &mut Sheet, curve: &TheoryCurve) {
     if let Some((low, high)) = curve.errors() {
         let upper: Vec<f64> = curve.y.iter().zip(high).map(|(y, e)| y + e).collect();
         let lower: Vec<f64> = curve.y.iter().zip(low).map(|(y, e)| y - e).collect();
-        let upper = s.curve(&curve.x, &upper);
-        let lower = s.curve(&curve.x, &lower);
+        let upper = s.pixels(&curve.x, &upper);
+        let lower = s.pixels(&curve.x, &lower);
         let band: Vec<_> = upper.iter().chain(lower.iter().rev()).copied().collect();
-        s.c.fill_alpha(&band, curve.color, curve.fill_alpha);
+        s.canvas.fill_alpha(&band, curve.color, curve.fill_alpha);
         for (upper, lower) in upper.windows(2).zip(lower.windows(2)) {
             let top = upper[0].1.min(upper[1].1);
             let bottom = lower[0].1.max(lower[1].1);
@@ -377,16 +375,14 @@ fn draw_theory(s: &mut Sheet, curve: &TheoryCurve) {
                 .push_rect(upper[0].0, top, upper[1].0, bottom, 0.5);
         }
     }
-    let points = s.curve(&curve.x, &curve.y);
-    let pen = curve.style.stroke(&s.c, curve.color, 2.3);
-    s.c.polyline(&points, &pen);
-    s.obstacles.push_polyline(points, 0.9);
+    let points = s.pixels(&curve.x, &curve.y);
+    s.curve(points, (curve.color, 2.3, curve.style), 0.9);
 }
 
 /// The boxes of the systematic uncertainties.
 fn draw_boxes(s: &mut Sheet, series: &SpectrumSeries) {
-    let f = s.f;
-    let outline = Stroke::solid(series.color, 1.15 * s.c.line_unit());
+    let f = s.frame;
+    let outline = Stroke::solid(series.color, 1.15 * s.canvas.line_unit());
     let half_width = match series.box_width {
         Some(width) if !f.logx => 0.5 * width / (f.xmax - f.xmin) * (f.x1 - f.x0),
         _ => 6.5,
@@ -396,10 +392,10 @@ fn draw_boxes(s: &mut Sheet, series: &SpectrumSeries) {
         if low <= 0.0 && high <= 0.0 {
             continue;
         }
-        let x = f.px(f.ux(x));
+        let x = s.px(x);
         let (top, bottom) = (s.y_above_floor(y + high), s.y_above_floor(y - low));
         let fill = (series.color, 0.16);
-        outlined_box(&mut s.c, x, half_width, (top, bottom), fill, &outline);
+        outlined_box(&mut s.canvas, x, half_width, (top, bottom), fill, &outline);
         s.obstacles
             .push_rect(x - half_width, top, x + half_width, bottom, 0.8);
     }

@@ -5,7 +5,8 @@ use serde_json::Value;
 use crate::json::Fields;
 use crate::plots::cmap::RasterMode;
 use crate::plots::{
-    parse_legend_band_lines, parse_marker, resolve_color, AnnotationCoords, LineStyle, Theme,
+    parse_align, parse_legend_band_lines, parse_marker, resolve_color, AnnotationCoords, LineStyle,
+    Theme,
 };
 use crate::render::Color;
 use crate::scene::fields::{
@@ -667,7 +668,7 @@ fn annotation(l: &mut LayerJson) -> Result<LayerKind, String> {
             .or_else(|| l.f64_at("slope").map(|slope| (1.0, slope))),
         color: l.color_or("color", Color::BLACK),
         size: l.number("size", 0.032, 0.010..=0.12),
-        align: text_align(l.field("align")),
+        align: parse_align(l.field("align")),
         clip: l
             .bool_at("clip")
             .unwrap_or(coords == AnnotationCoords::Data),
@@ -683,30 +684,5 @@ fn coords(l: &LayerJson) -> AnnotationCoords {
         Some("axes" | "frame" | "rel" | "relative") => AnnotationCoords::Axes,
         Some("ndc" | "canvas" | "figure") => AnnotationCoords::Ndc,
         _ => AnnotationCoords::Data,
-    }
-}
-
-/// ROOT's text alignment code, given as such or in words; centred both ways if it is neither.
-fn text_align(v: Option<&Value>) -> u8 {
-    const CENTERED: u8 = 22;
-    let Some(v) = v else {
-        return CENTERED;
-    };
-    if let Some(code @ 11..=33) = v.as_u64() {
-        return code as u8;
-    }
-    let words = v
-        .as_str()
-        .map(|s| s.trim().to_ascii_lowercase().replace(['_', ' '], "-"));
-    match words.as_deref() {
-        Some("left" | "center-left" | "middle-left") => 12,
-        Some("right" | "center-right" | "middle-right") => 32,
-        Some("bottom-left" | "lower-left") => 11,
-        Some("bottom-center" | "bottom") => 21,
-        Some("bottom-right" | "lower-right") => 31,
-        Some("top-left" | "upper-left") => 13,
-        Some("top-center" | "top") => 23,
-        Some("top-right" | "upper-right") => 33,
-        _ => CENTERED,
     }
 }

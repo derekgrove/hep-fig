@@ -9,7 +9,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields as _;
+use crate::files;
+use crate::json::{self, Fields as _};
 use crate::render::pad::{Frame, PadRect};
 use crate::render::zaxis::PaletteAxis;
 use crate::render::{Color, Latex, Stroke};
@@ -18,8 +19,8 @@ use super::cmap::{
     color_index_for, luminance, parse_custom_palette, quantize_colors, resolve_palette_colors,
     NamedPalette,
 };
-use super::pads::{self, extremes, page, Figure};
-use super::{draw_header_above, json_opt_f64_vec, Canvas, Meta};
+use super::sheet::{page, Sheet};
+use super::{draw_header_above, extremes, json_opt_f64_vec, precision, Canvas, Meta};
 
 pub const SCHEMA: &str = r#"{
   "command": "hep-fig matrix <spec.json> --out <file>",
@@ -74,7 +75,7 @@ pub struct MatrixSpec {
 
 impl MatrixSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v = pads::parse_json(text)?;
+        let v = json::parse(text)?;
         let meta = Meta::from_json(&v, "", "", false);
         let strings = |key: &str| -> Result<Vec<String>, String> {
             v.array_at(key)
@@ -133,13 +134,13 @@ impl MatrixSpec {
                 .str_at("z_title")
                 .unwrap_or("Correlation coefficient")
                 .to_string(),
-            precision: pads::precision(&v),
+            precision: precision(&v),
             show_values: v.bool_at("show_values").unwrap_or(true),
         })
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        pads::load(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     /// The range of the colour scale: as given, or what holds all the values.
@@ -326,7 +327,7 @@ fn cell_text(value: f64, precision: usize) -> String {
 
 /// The colour of every cell, and its value if wanted, as large as it fits.
 fn draw_cells(
-    fig: &mut Figure,
+    fig: &mut Sheet,
     spec: &MatrixSpec,
     layout: &Layout,
     colors: &[Color],
@@ -399,16 +400,16 @@ pub fn draw(spec: &MatrixSpec) -> Result<Canvas, String> {
         colors = quantize_colors(&colors, n);
     }
 
-    let (canvas, rect) = page(meta, 920.0, 780.0);
+    let (canvas, rect) = page(meta, (920.0, 780.0));
     let layout = Layout::new(spec, &rect);
-    let mut fig = Figure::new(canvas, rect, meta, layout.frame);
+    let mut fig = Sheet::with_frame(canvas, rect, meta, layout.frame);
     let (zmin, zmax) = spec.z_range();
     draw_cells(&mut fig, spec, &layout, &colors, (zmin, zmax));
     fig.begin_clip();
-    fig.ref_lines();
+    fig.ref_lines(&meta.vlines, &meta.hlines);
     fig.annotations(true);
     fig.canvas.end_clip();
-    fig.box_frame(None, Some(&fig.frame_pen()));
+    fig.outline_frame();
     fig.annotations(false);
 
     let f = fig.frame;

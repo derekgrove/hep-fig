@@ -9,6 +9,7 @@
 
 use serde_json::Value;
 
+use crate::json;
 use crate::render::axis::pixel as pix;
 use crate::render::pad::Frame;
 use crate::render::{Canvas, Color, Latex, Pad};
@@ -439,7 +440,7 @@ pub fn apply_json_overrides(
     if experiment.is_none() && status.is_none() {
         return Ok(text.to_string());
     }
-    let mut v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    let mut v = json::parse(text)?;
     let Some(obj) = v.as_object_mut() else {
         return Err("expected a top-level JSON object".into());
     };

@@ -17,7 +17,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::json::Fields;
+use crate::files;
+use crate::json::{self, Fields};
 use crate::render::axis::{format_g, pixel as pix};
 use crate::render::pad::Frame;
 use crate::render::zaxis::PaletteAxis;
@@ -30,8 +31,8 @@ use super::sheet::{
 };
 use super::{
     draw_grid_lines, draw_marker_with_edge, frame_divisions, json_f64_vec, json_opt_f64_vec,
-    load_spec, parse_explicit_legend_entries, parse_legend_band_lines, parse_marker,
-    AnnotationCoords, GridConfig, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, Theme, H, W,
+    parse_explicit_legend_entries, parse_legend_band_lines, parse_marker, AnnotationCoords,
+    GridConfig, LegendPos, LineStyle, Meta, RefLine, RichLegendItem, Theme, H, W,
 };
 
 pub const SCHEMA: &str = r##"{
@@ -710,7 +711,7 @@ impl Hist2dOverlay {
 
 impl Hist2dSpec {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        let v = json::parse(text)?;
         let meta = Meta::from_json(&v, "x", "y", false);
         let theme = meta.theme;
         let mut grid = Grid::from_json(&v, &meta)?;
@@ -800,7 +801,7 @@ impl Hist2dSpec {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        load_spec(path, Self::from_json)
+        files::read(path, Self::from_json)
     }
 
     fn has_grid(&self) -> bool {
@@ -879,15 +880,23 @@ impl Hist2dSpec {
     }
 
     fn draw_grid(&self, s: &mut Sheet, color: Color, alpha: f64) {
-        let (x_ticks, y_ticks) = frame_divisions(&s.f, &s.pad_rect, 510);
+        let (x_ticks, y_ticks) = frame_divisions(&s.frame, &s.rect, 510);
         let grid = self.meta.grid;
-        draw_grid_lines(&mut s.c, &s.f, &x_ticks, &y_ticks, grid, color, alpha);
+        draw_grid_lines(
+            &mut s.canvas,
+            &s.frame,
+            &x_ticks,
+            &y_ticks,
+            grid,
+            color,
+            alpha,
+        );
     }
 
     fn draw_heatmap(&self, s: &mut Sheet, scale: &ColorScale) -> Result<(), String> {
-        let f = s.f;
-        let columns = spans(&self.x_edges, f.logx, |x| s.x(x), |x| f.px(f.ux(x)));
-        let rows = spans(&self.y_edges, f.logy, |y| s.y(y), |y| f.py(f.uy(y)));
+        let f = s.frame;
+        let columns = spans(&self.x_edges, f.logx, |x| s.edge_x(x), |x| s.px(x));
+        let rows = spans(&self.y_edges, f.logy, |y| s.edge_y(y), |y| s.py(y));
         if self.draw == Hist2dDraw::Box || self.show_values {
             self.draw_cells(s, scale, &columns, &rows);
             return Ok(());
@@ -918,7 +927,7 @@ impl Hist2dSpec {
                 .collect();
             for run in cells.chunk_by(|a, b| a.map(|cell| cell.0) == b.map(|cell| cell.0)) {
                 if let (Some((color, x0, _)), Some((_, _, x1))) = (run[0], run[run.len() - 1]) {
-                    s.c.root_box(x0, y1, x1, y0, scale.colors[color], 1.0);
+                    s.canvas.root_box(x0, y1, x1, y0, scale.colors[color], 1.0);
                 }
             }
         }
@@ -928,7 +937,7 @@ impl Hist2dSpec {
     fn draw_cells(&self, s: &mut Sheet, scale: &ColorScale, columns: &[Span], rows: &[Span]) {
         let n = columns.len().max(rows.len()).max(6);
         let text_size = (0.030 * (12.0 / n as f64).sqrt()).clamp(0.014, 0.032);
-        let pen = Stroke::solid(self.box_color, 1.1 * s.c.line_unit());
+        let pen = Stroke::solid(self.box_color, 1.1 * s.canvas.line_unit());
         for (values, row) in self.values.iter().zip(rows) {
             let Some((y0, y1)) = *row else { continue };
             for (&z, column) in values.iter().zip(columns) {
@@ -938,15 +947,17 @@ impl Hist2dSpec {
                 let (x, y) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
                 let color = scale.index(z);
                 let background = if self.draw == Hist2dDraw::Colz {
-                    s.c.root_box(x0, y1, x1, y0, scale.colors[color], 1.0);
+                    s.canvas.root_box(x0, y1, x1, y0, scale.colors[color], 1.0);
                     scale.colors[color]
                 } else {
                     let t = color as f64 / (scale.colors.len() - 1).max(1) as f64;
                     let side = t.sqrt().clamp(0.08, 0.94);
                     let w = 0.5 * (x1 - x0).abs() * side;
                     let h = 0.5 * (y0 - y1).abs() * side;
-                    s.c.root_box(x - w, y - h, x + w, y + h, self.box_color, 0.40);
-                    s.c.rect(x - w, y - h, 2.0 * w, 2.0 * h, None, Some(&pen));
+                    s.canvas
+                        .root_box(x - w, y - h, x + w, y + h, self.box_color, 0.40);
+                    s.canvas
+                        .rect(x - w, y - h, 2.0 * w, 2.0 * h, None, Some(&pen));
                     Color::WHITE
                 };
                 if self.show_values {
@@ -959,7 +970,7 @@ impl Hist2dSpec {
                     let font = self.meta.theme.font;
                     Latex::new(&text, pix(x), pix(y), text_size, font, 22)
                         .color(color)
-                        .draw(&mut s.c, &s.pad);
+                        .draw(&mut s.canvas, &s.pad);
                 }
             }
         }
@@ -973,7 +984,7 @@ impl Hist2dSpec {
         columns: &[Span],
         rows: &[Span],
     ) -> Result<(), String> {
-        let f = s.f;
+        let f = s.frame;
         let (nx, ny) = (columns.len(), rows.len());
         let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let rgba = |z: f64| {
@@ -990,7 +1001,7 @@ impl Hist2dSpec {
                 .collect();
             let (w, h) = (f.x1 - f.x0, f.bottom - f.top);
             return s
-                .c
+                .canvas
                 .raster_rgba(f.x0, f.top, w, h, nx as u32, ny as u32, &image);
         }
         let (w, h) = ((f.x1 - f.x0).max(1.0), (f.bottom - f.top).max(1.0));
@@ -1021,7 +1032,8 @@ impl Hist2dSpec {
             }
         }
         let (image_w, image_h) = (image_w as u32, image_h as u32);
-        s.c.raster_rgba(f.x0, f.top, w, h, image_w, image_h, &image)
+        s.canvas
+            .raster_rgba(f.x0, f.top, w, h, image_w, image_h, &image)
     }
 
     fn draw_contours(&self, s: &mut Sheet, scale: &ColorScale) {
@@ -1040,18 +1052,19 @@ impl Hist2dSpec {
         } else {
             Color::WHITE
         });
-        let pen = self.contour_style.stroke(&s.c, color, self.contour_width);
-        let f = s.f;
-        let x = centers(&self.x_edges, f.logx, |x| f.px(f.ux(x)));
-        let y = centers(&self.y_edges, f.logy, |y| f.py(f.uy(y)));
+        let pen = self
+            .contour_style
+            .stroke(&s.canvas, color, self.contour_width);
+        let x = centers(&self.x_edges, s.frame.logx, |x| s.px(x));
+        let y = centers(&self.y_edges, s.frame.logy, |y| s.py(y));
         for level in levels {
-            draw_contour(&mut s.c, &x, &y, &self.values, level, &pen);
+            draw_contour(&mut s.canvas, &x, &y, &self.values, level, &pen);
         }
     }
 
     /// Draw the lines and markers that the frame cuts (`clipping`), or those that it does not.
     fn draw_overlays(&self, s: &mut Sheet, clipping: bool) {
-        let f = s.f;
+        let f = s.frame;
         let mut overlays: Vec<&Hist2dOverlay> = self.overlays.iter().collect();
         overlays.sort_by_key(|overlay| overlay.zorder);
         for overlay in overlays {
@@ -1062,13 +1075,13 @@ impl Hist2dSpec {
                     .clone()
                     .filter_map(|(x, y)| to_pixel(&f, x, y))
                     .collect();
-                overlay.draw_line(&mut s.c, &line);
+                overlay.draw_line(&mut s.canvas, &line);
             }
             if let Some(marker) = overlay.marker.filter(|_| clips_markers == clipping) {
                 // without clipping, those of a clipped line are still left out beyond the frame
                 let shown = points.filter(|&at| clipping || !overlay.clip || on_frame(&f, at));
                 for at in shown.filter_map(|(x, y)| to_pixel(&f, x, y)) {
-                    overlay.draw_marker(&mut s.c, marker, at);
+                    overlay.draw_marker(&mut s.canvas, marker, at);
                 }
             }
         }
@@ -1077,13 +1090,13 @@ impl Hist2dSpec {
     fn draw_bands(&self, s: &mut Sheet, above_overlays: bool) {
         for band in &self.bands {
             if band.above_overlays == above_overlays {
-                band.draw(&mut s.c, &s.f);
+                band.draw(&mut s.canvas, &s.frame);
             }
         }
     }
 
     fn draw_legend(&self, s: &mut Sheet, header_bottom: f64) {
-        let f = s.f;
+        let f = s.frame;
         let items = self.legend_entries.clone().unwrap_or_else(|| {
             let bands = self.bands.iter().map(Hist2dBand::legend_item);
             let overlays = self.overlays.iter().map(Hist2dOverlay::legend_item);
@@ -1353,17 +1366,17 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
     spec.draw_bands(&mut s, true);
     s.end_clip();
     spec.draw_overlays(&mut s, false);
-
+    s.annotations(false);
     let header_bottom = s.header();
     s.title();
     spec.draw_legend(&mut s, header_bottom);
     if spec.show_colorbar {
         PaletteAxis {
-            x1: s.f.x1 + 14.0,
-            x2: s.f.x1 + 42.0,
-            bottom: s.f.bottom,
-            top: s.f.top,
-            canvas: (s.pad_rect.w, s.pad_rect.h),
+            x1: s.frame.x1 + 14.0,
+            x2: s.frame.x1 + 42.0,
+            bottom: s.frame.bottom,
+            top: s.frame.top,
+            canvas: (s.rect.w, s.rect.h),
             colors: &scale.colors,
             ndivz: scale.divisions,
             hmin: scale.min,
@@ -1377,9 +1390,9 @@ pub fn draw(spec: &Hist2dSpec) -> Result<Canvas, String> {
             title_size: 0.038,
             title_offset: 1.55,
         }
-        .draw(&mut s.c, &s.pad);
+        .draw(&mut s.canvas, &s.pad);
     }
-    Ok(s.c)
+    Ok(s.canvas)
 }
 
 #[cfg(test)]
