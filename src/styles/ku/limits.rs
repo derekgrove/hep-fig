@@ -31,6 +31,9 @@ const RIGHT: f64 = 0.2;
 const BOTTOM: f64 = 0.15;
 const TOP: f64 = 0.07;
 const NDIVZ: i32 = 20;
+/// An axis of whole masses has one bin per GeV up to this many, and [`COARSE_BINS`] beyond.
+const MAX_GEV_BINS: f64 = 5000.0;
+const COARSE_BINS: usize = 2000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -160,21 +163,24 @@ impl<'a> Plane<'a> {
             };
             (x, y)
         } else {
-            let axis = |bins: i64, min: i64, max: i64| Axis {
-                n: bins.max(1) as usize,
-                min: min as f64,
-                max: max as f64,
+            // one bin per GeV; whole numbers of any size, so the arithmetic stays in f64
+            let axis = |bins: f64, min: f64, max: f64| Axis {
+                n: if bins <= MAX_GEV_BINS {
+                    bins.max(1.0) as usize
+                } else {
+                    COARSE_BINS
+                },
+                min,
+                max,
             };
-            let max_mp = self.max_mp.round() as i64;
-            let min_mc = self.min_mc.round() as i64;
-            let max_mc = self.max_mc.round() as i64;
-            let min_dm = self.min_dm.round() as i64;
-            let max_dm = self.max_dm.round() as i64;
-            let x = axis(max_mp + 2, 0, max_mp + 1);
+            let (max_mp, min_mc) = (self.max_mp.round(), self.min_mc.round());
+            let max_mc = self.max_mc.round();
+            let (min_dm, max_dm) = (self.min_dm.round(), self.max_dm.round());
+            let x = axis(max_mp + 2.0, 0.0, max_mp + 1.0);
             let y = if dm {
-                axis(max_dm + 1 - min_dm, min_dm + 1, max_dm + 1)
+                axis(max_dm + 1.0 - min_dm, min_dm + 1.0, max_dm + 1.0)
             } else {
-                axis(max_mp + 1 - min_mc, min_mc + 1, max_mc + 1)
+                axis(max_mp + 1.0 - min_mc, min_mc + 1.0, max_mc + 1.0)
             };
             (x, y)
         };
@@ -194,31 +200,28 @@ impl<'a> Plane<'a> {
                     .collect()
             })
             .collect();
-        // from the right: columns left to right, each top down, once the column has had a covered cell
-        for i in 0..x.n {
-            let (left, right) = c.split_at_mut(i + 1);
-            let column = &mut left[i];
+        // from the right: down each column, a cell under a covered one takes the nearest value right of it
+        let mut nearest = vec![0.0; y.n];
+        for column in c.iter_mut().rev() {
             let mut covered = false;
-            for j in (0..y.n).rev() {
-                if column[j] > 0.0 {
-                    covered = true;
-                } else if covered {
-                    if let Some(v) = right.iter().map(|r| r[j]).find(|&v| v > 0.0) {
-                        column[j] = v;
-                    }
+            for (v, near) in column.iter_mut().zip(&mut nearest).rev() {
+                if *v > 0.0 {
+                    (covered, *near) = (true, *v);
+                } else if covered && *near > 0.0 {
+                    *v = *near;
                 }
             }
         }
-        // from above: rows bottom up, each left to right, once the row has had a covered cell
-        for j in 0..y.n {
+        // from above: along each row, a cell right of a covered one takes the nearest value above it
+        let mut nearest = vec![0.0; x.n];
+        for j in (0..y.n).rev() {
             let mut covered = false;
-            for column in c.iter_mut() {
-                if column[j] > 0.0 {
-                    covered = true;
-                } else if covered {
-                    if let Some(&v) = column[j + 1..].iter().find(|&&v| v > 0.0) {
-                        column[j] = v;
-                    }
+            for (column, near) in c.iter_mut().zip(&mut nearest) {
+                let v = &mut column[j];
+                if *v > 0.0 {
+                    (covered, *near) = (true, *v);
+                } else if covered && *near > 0.0 {
+                    *v = *near;
                 }
             }
         }
@@ -1220,5 +1223,17 @@ mod tests {
         let lhcb_figs = draw(&Ku::new(), &limits, &lhcb_opts).unwrap();
         let lhcb_svg = lhcb_figs[0].pages[0].svg();
         assert!(lhcb_svg.contains("LHCb") && lhcb_svg.contains("TeX Gyre Termes"));
+    }
+
+    #[test]
+    fn whole_masses_get_a_bin_per_gev_up_to_a_limit() {
+        let grid = |mp: f64| {
+            let h = Plane::new(&[point(mp, mp - 10.0, [2.0; 4])]).hist(Kind::Exp, false);
+            ((h.x.n, h.x.max), (h.y.n, h.y.min, h.y.max))
+        };
+        assert_eq!(grid(300.0), ((302, 301.0), (11, 291.0, 291.0)));
+        assert_eq!(grid(4998.0), ((5000, 4999.0), (11, 4989.0, 4989.0)));
+        assert_eq!(grid(4999.0), ((2000, 5000.0), (11, 4990.0, 4990.0)));
+        assert_eq!(grid(1e300).0, (2000, 1e300));
     }
 }
