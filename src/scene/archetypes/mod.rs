@@ -1006,4 +1006,75 @@ mod tests {
         assert!(summary1d::compile_json("{}").is_err());
         assert!(compile_json("bogus", "{}").is_err());
     }
+
+    #[test]
+    fn a_null_field_stands_or_leaves_the_default() {
+        let src = object(json!({"color": null, "width": 3}));
+        assert_eq!(field_or(&src, "color", "red"), Value::Null);
+        assert_eq!(field_or(&src, "style", "solid"), json!("solid"));
+        let mut layer = object(json!({"color": "red", "width": 1}));
+        copy_if_present(&mut layer, &src, &["color", "width", "style"]);
+        assert_eq!(Value::Object(layer), json!({"color": "red", "width": 3}));
+    }
+
+    #[test]
+    fn reference_lines_are_numbers_or_objects_with_several_names() {
+        let lines = |src: Value| {
+            let mut layers = Vec::new();
+            push_lines(&mut layers, &object(src), 7.0).map(|()| layers)
+        };
+        let expected =
+            json!({"kind": "vline", "x": 2, "zorder": 7.0, "style": null, "width": null});
+        for line in [
+            json!(2),
+            json!({"x": 2}),
+            json!({"pos": 2}),
+            json!({"value": 2}),
+        ] {
+            let mut line = lines(json!({"vlines": [line]})).unwrap().remove(0);
+            line["x"] = json!(line["x"].as_f64().unwrap() as i64);
+            assert_eq!(line, expected);
+        }
+        let dashed = lines(json!({"hlines": [{"y": 1, "line_style": "dashed", "zorder": 3}]}));
+        let dashed = &dashed.unwrap()[0];
+        assert_eq!(
+            (&dashed["style"], &dashed["zorder"]),
+            (&json!("dashed"), &json!(3))
+        );
+        assert_eq!(
+            lines(json!({"vlines": [1, "2"]})).unwrap_err(),
+            "vlines[1] must be a number or object"
+        );
+        assert_eq!(
+            lines(json!({"hlines": [{"x": 1}]})).unwrap_err(),
+            "hlines[0] missing numeric \"y\""
+        );
+    }
+
+    #[test]
+    fn a_legend_is_one_field_or_several_flat_ones() {
+        let legend = |src: Value| legend_value(&object(src));
+        assert_eq!(
+            legend(json!({"legend": false, "legend_pos": "top"})),
+            Some(json!(false))
+        );
+        assert_eq!(
+            legend(json!({"legend": null, "legend_pos": "top", "legend_ncol": 2})),
+            Some(json!({"pos": "top", "ncol": 2}))
+        );
+        assert_eq!(legend(json!({"legend_color": "red"})), None);
+    }
+
+    #[test]
+    fn counting_errors_go_by_the_name_of_the_mode() {
+        let values = [4.0, 0.0, -1.0];
+        let roots = vec![2.0, 0.0, 0.0];
+        assert_eq!(
+            counting_errors("sqrt", &values),
+            Some((roots.clone(), roots))
+        );
+        let (lo, hi) = counting_errors("garwood", &values).unwrap();
+        assert_eq!((lo[0], hi[0]), garwood(4.0));
+        assert_eq!(counting_errors("none", &values), None);
+    }
 }

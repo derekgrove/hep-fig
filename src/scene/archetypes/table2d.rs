@@ -253,3 +253,84 @@ fn push_dividers(layers: &mut Vec<Value>, spec: &Object, ny: f64) -> Result<(), 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::LayerKind;
+
+    fn table(nx: usize, label: &str) -> FigureSpec {
+        let labels = vec![label; nx];
+        compile_value(&json!({"x_labels": labels, "y_labels": ["r"], "values": [vec![1; nx]]}))
+            .unwrap()
+    }
+
+    #[test]
+    fn labels_turn_and_shrink_with_their_number() {
+        for (nx, label, angle) in [
+            (4, "short", 0.0),
+            (4, "longer", -45.0),
+            (5, "a", -45.0),
+            (8, "ten letter", -90.0),
+            (12, "a", -90.0),
+        ] {
+            let figure = table(nx, label);
+            assert_eq!(
+                figure.panels[0].x_axis.label_angle,
+                Some(angle),
+                "{nx} {label}"
+            );
+        }
+        assert_eq!(table(8, "a").panels[0].x_axis.label_size, Some(0.032));
+        assert_eq!(table(32, "a").panels[0].x_axis.label_size, Some(0.016));
+        assert_eq!(table(100, "a").panels[0].x_axis.label_size, Some(0.015));
+    }
+
+    #[test]
+    fn rows_and_row_dividers_count_from_the_top() {
+        let figure = compile_value(&json!({
+            "x_labels": ["x"], "y_labels": ["top", "mid", "low"], "values": [[1], [2], [-3]],
+            "dividers_y": [1, {"pos": 3, "color": "red"}],
+        }))
+        .unwrap();
+        let panel = &figure.panels[0];
+        assert_eq!(panel.y_axis.categories, ["low", "mid", "top"]);
+        let positions: Vec<f64> = panel
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.kind {
+                LayerKind::HLine { y, .. } => Some(*y),
+                LayerKind::Heatmap { values, .. } => Some(values[0][0]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions, [-3.0, 2.0, 0.0]);
+    }
+
+    #[test]
+    fn a_grid_of_another_shape_than_its_labels_is_refused() {
+        for (values, message) in [
+            (json!(null), "table2d missing 2D array \"values\""),
+            (
+                json!([]),
+                "table2d \"values\" has 0 rows, expected 2 to match y_labels",
+            ),
+            (json!([[1, 2], 3]), "table2d values[1] must be an array"),
+            (
+                json!([[1, 2], [3]]),
+                "table2d values[1] has 1 columns, expected 2 to match x_labels",
+            ),
+            (
+                json!([[1, 2], [3, "4"]]),
+                "table2d values[1][1] must be a number or null",
+            ),
+        ] {
+            let spec = json!({"x_labels": ["a", "b"], "values": values});
+            assert_eq!(compile_value(&spec).unwrap_err(), message);
+        }
+        assert_eq!(
+            compile_value(&json!({"x_labels": ["a", 2]})).unwrap_err(),
+            "table2d \"x_labels\"[1] must be a string"
+        );
+    }
+}

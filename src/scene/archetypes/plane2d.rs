@@ -709,3 +709,127 @@ impl Extents {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::LayerKind;
+
+    fn compiled(spec: Value) -> FigureSpec {
+        compile_value(&spec).unwrap()
+    }
+
+    #[test]
+    fn a_half_plane_cuts_the_rectangle_along_the_line() {
+        let square = [(0.0, 2.0), (0.0, 2.0)];
+        let (polygon, line) = clip_to_half_plane(square, 1.0, 1.0, true);
+        assert_eq!(polygon, [(1.0, 2.0), (0.0, 2.0), (0.0, 1.0)]);
+        assert_eq!(line, [(1.0, 2.0), (0.0, 1.0)]);
+        let (polygon, line) = clip_to_half_plane(square, 1.0, 1.0, false);
+        assert_eq!(polygon.len(), 5);
+        assert_eq!(line.len(), 2);
+        // The diagonal meets two corners, each of them once.
+        let (_, line) = clip_to_half_plane(square, 1.0, 0.0, true);
+        assert_eq!(line, [(0.0, 0.0), (2.0, 2.0)]);
+        assert_eq!(clip_to_half_plane(square, 0.0, 5.0, true), (vec![], vec![]));
+        assert_eq!(clip_to_half_plane(square, 0.0, -5.0, true).0.len(), 4);
+    }
+
+    #[test]
+    fn a_region_reads_the_same_in_all_its_forms() {
+        for (kind, fields) in [
+            ("vspan", json!({"x0": 1, "x1": 2, "color": "red"})),
+            ("hspan", json!({"y0": 1, "y1": 2, "color": "red"})),
+            ("forbidden_wedge", json!({"slope": 2, "text": "t"})),
+        ] {
+            let mut with_kind = fields.clone();
+            with_kind["kind"] = json!(kind);
+            let wrapped = json!({kind: fields});
+            let figures = [
+                json!([with_kind]),
+                json!([wrapped]),
+                json!([fields]),
+                wrapped,
+            ]
+            .map(|regions| compiled(json!({"regions": regions})));
+            for figure in &figures {
+                assert_eq!(figure, &figures[0], "{kind}");
+            }
+        }
+        assert_eq!(
+            compile_value(&json!({"regions": [{"kind": "disc"}]})).unwrap_err(),
+            "regions[0]: unknown region kind Some(\"disc\") (use vspan, hspan, or forbidden_wedge)"
+        );
+    }
+
+    #[test]
+    fn the_bounds_come_from_the_data_where_no_range_is_given() {
+        let spec = object(json!({
+            "y_range": [0, 1],
+            "heatmap": {"scatter": [[-1, 7, 0], [2]]},
+            "contours": [{"obs": [[[3, 1], ["x", 100]]], "exp": {"segments": [[[4, 1]]]}}, {"x": [5, null]}],
+            "bands": [{"x_lo": [0, 6], "x_hi": [0, "7"]}, {"polygons": [[[-3, 0], [0, 0]]]}, 5],
+        }));
+        assert_eq!(Plane::new(&spec, None).bounds, [(-3.0, 6.0), (0.0, 1.0)]);
+        assert_eq!(Plane::new(&Object::new(), None).bounds, [(0.0, 1.0); 2]);
+    }
+
+    #[test]
+    fn an_observed_and_an_expected_curve_share_their_look_but_one_label() {
+        let figure = compiled(json!({"contours": [
+            {"label": "both", "color": "red", "width": 2, "obs": [[0, 0], [1, 1]], "exp": [[[0, 0], [2, 2]]]},
+            {"label": "expected", "exp": {"x": [0, 1], "y": [0, 1]}, "zorder": 3},
+        ]}));
+        let curves: Vec<_> = figure.panels[0]
+            .layers
+            .iter()
+            .map(|layer| match &layer.kind {
+                LayerKind::Curve {
+                    label,
+                    width,
+                    segments,
+                    ..
+                } => (label.as_str(), *width, layer.zorder, segments.len()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            curves,
+            [
+                ("", 1.7, 7.9, 1),
+                ("both", 2.0, 8.0, 1),
+                ("expected", 2.2 * 0.85, 2.9, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_inset_repeats_the_main_layers_without_their_text() {
+        let spec = json!({
+            "x_range": [0, 4], "y_range": [0, 4], "log_x": false,
+            "contours": [{"label": "c", "x": [0, 1], "y": [0, 1]}],
+            "annotations": [{"text": "a", "x": 1, "y": 1}],
+            "colorbar": {"show": true, "title": "z"},
+            "inset": {"x_range": [0, 1]},
+        });
+        let figure = compiled(spec.clone());
+        let [main, inset] = &figure.panels[..] else {
+            panic!("{} panels", figure.panels.len())
+        };
+        assert_eq!((main.layers.len(), inset.layers.len()), (2, 1));
+        assert!(
+            matches!(&inset.layers[0].kind, LayerKind::Curve { label, .. } if label.is_empty())
+        );
+        assert_eq!(inset.x_axis.range, Some((0.0, 1.0)));
+        assert_eq!(inset.y_axis.range, Some((0.0, 4.0)));
+        assert!(!inset.colorbar.as_ref().unwrap().show);
+
+        let mut own = spec;
+        own["inset"]["regions"] = json!([{"x0": 0, "x1": 1}]);
+        let figure = compiled(own);
+        assert!(matches!(
+            figure.panels[1].layers[0].kind,
+            LayerKind::VSpan { .. }
+        ));
+    }
+}

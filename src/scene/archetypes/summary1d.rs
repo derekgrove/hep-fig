@@ -416,3 +416,102 @@ fn reference_band(v: &Value, horizontal: bool) -> Result<Value, String> {
     band.insert(to.into(), json!(hi));
     Ok(band.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::LayerKind;
+
+    fn layers(mut spec: Value) -> Vec<LayerKind> {
+        spec["labels"] = json!(["a", "b"]);
+        let mut figure = compile_value(&spec).unwrap();
+        let layers = figure.panels.remove(0).layers;
+        layers.into_iter().map(|layer| layer.kind).collect()
+    }
+
+    #[test]
+    fn the_total_error_is_given_or_combined() {
+        let total = |mut series: Value| {
+            series["values"] = json!([1, 2]);
+            match layers(json!({"series": [series]})).remove(0) {
+                LayerKind::ErrorRows { tot_lo, .. } => tot_lo,
+                other => panic!("{other:?}"),
+            }
+        };
+        let (stat, syst) = (json!([3, 0]), json!([4, 1]));
+        assert_eq!(
+            total(json!({"stat": stat, "syst": syst})),
+            Some(vec![5.0, 1.0])
+        );
+        assert_eq!(
+            total(json!({"stat": stat, "syst": syst, "tot": [9, 9]})),
+            Some(vec![9.0, 9.0])
+        );
+        assert_eq!(total(json!({"syst": syst})), Some(vec![4.0, 1.0]));
+        assert_eq!(
+            total(json!({"stat": stat, "errors": [7, 7]})),
+            Some(vec![7.0, 7.0])
+        );
+        assert_eq!(total(json!({"stat": stat})), None);
+    }
+
+    #[test]
+    fn series_stand_side_by_side_around_the_middle_of_their_row() {
+        let series = vec![json!({"values": [1, 2]}); 3];
+        let rows: Vec<f64> = layers(json!({"series": series}))
+            .into_iter()
+            .map(|layer| match layer {
+                LayerKind::ErrorRows { y_positions, .. } => y_positions.unwrap()[1],
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(rows, [0.7, 0.5, 0.3]);
+    }
+
+    #[test]
+    fn a_reference_band_reads_the_same_in_all_its_forms() {
+        let band = |band: Value| {
+            let spec = json!({"ref_band": band, "bars": {"values": [1, 2]}});
+            layers(spec).remove(0)
+        };
+        let forms = [
+            json!([1, 3]),
+            json!({"lo": 1, "hi": 3}),
+            json!({"x0": 1, "x1": 3}),
+            json!({"value": 2, "err": -1}),
+            json!({"value": 2, "error": 1}),
+        ];
+        for form in forms {
+            assert_eq!(band(form.clone()), band(json!([1, 3])), "{form}");
+        }
+        let error =
+            |band: Value| compile_value(&json!({"labels": ["a"], "ref_band": band})).unwrap_err();
+        assert_eq!(
+            error(json!([1])),
+            "summary1d ref_band array must be [lo, hi]"
+        );
+        assert_eq!(
+            error(json!({"lo": 1})),
+            "summary1d ref_band requires either \"lo\"/\"hi\" or \"value\"/\"err\""
+        );
+        assert_eq!(
+            error(json!(1)),
+            "summary1d \"ref_band\" must be [lo, hi] or an object"
+        );
+    }
+
+    #[test]
+    fn horizontal_bars_run_from_the_top_row_down() {
+        let first_bar = |orientation: &str| {
+            let spec = json!({"orientation": orientation, "bars": [{"values": [1, 2]}]});
+            match layers(spec).remove(0) {
+                LayerKind::Bars {
+                    values, horizontal, ..
+                } => (values[0], horizontal),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(first_bar("horizontal"), (2.0, true));
+        assert_eq!(first_bar("V"), (1.0, false));
+    }
+}

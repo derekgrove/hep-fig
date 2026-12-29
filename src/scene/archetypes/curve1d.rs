@@ -628,3 +628,122 @@ fn curve_ratio(curve: &Graph, reference: &Graph) -> Option<Value> {
     ));
     Some(layer.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graph(x: Vec<f64>, y: Vec<f64>) -> Graph {
+        Graph {
+            is_sorted: x.is_sorted(),
+            x,
+            y,
+            errors: Default::default(),
+            look: Object::new(),
+            right_axis: false,
+        }
+    }
+
+    #[test]
+    fn interpolation_stays_inside_the_points_and_out_of_gaps() {
+        let (xs, ys) = ([0.0, 1.0, 1.0, 3.0, 4.0], [0.0, 2.0, 9.0, 5.0, f64::NAN]);
+        assert_eq!(interp_linear(&xs, &ys, 0.5), Some(1.0));
+        assert_eq!(interp_linear(&xs, &ys, 1.0), Some(2.0));
+        assert_eq!(interp_linear(&xs, &ys, 2.0), Some(7.0));
+        for x in [-0.1, 3.5, 4.0, 5.0, f64::NAN] {
+            assert_eq!(interp_linear(&xs, &ys, x), None, "{x}");
+        }
+        assert_eq!(interp_linear(&[3.0, 1.0], &[0.0, 2.0], 2.0), Some(1.0));
+    }
+
+    /// The short cut for sorted points must not change what the whole list gives.
+    #[test]
+    fn the_points_around_x_are_enough() {
+        let xs: [f64; 10] = [
+            -1e300,
+            -5.0,
+            0.0,
+            1e-13,
+            1.0,
+            1.0,
+            1.0 + 1e-12,
+            2.0,
+            1e9,
+            1e300,
+        ];
+        let ys = [1.0, 2.0, 3.0, 4.0, f64::NAN, 5.0, 6.0, 7.0, 8.0, 9.0];
+        let between = xs.windows(2).map(|w| 0.5 * w[0] + 0.5 * w[1]);
+        let next_to = xs
+            .iter()
+            .flat_map(|x: &f64| [x - 1e-12, x.next_down(), x.next_up(), x + 1e-12]);
+        for x in xs
+            .into_iter()
+            .chain(between)
+            .chain(next_to)
+            .chain([-f64::MAX, f64::MAX, f64::NAN])
+        {
+            let near = around(&xs, x);
+            assert_eq!(
+                interp_linear(&xs[near.clone()], &ys[near], x),
+                interp_linear(&xs, &ys, x),
+                "{x}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_point_is_compared_first_and_zero_is_no_reference() {
+        let reference = graph(vec![0.0, 1.0, 2.0], vec![4.0, 0.0, 2.0]);
+        let other = graph(vec![0.0, 1.0, 1.5], vec![1.0; 3]);
+        assert_eq!(reference.reference_for(&other, 0), Some(4.0));
+        assert_eq!(reference.reference_for(&other, 1), None);
+        assert_eq!(reference.reference_for(&other, 2), Some(1.0));
+    }
+
+    #[test]
+    fn values_come_with_the_first_errors_that_are_given() {
+        let read = |src: Value| values_with_errors(&object(src), "p");
+        let (values, errors, mode) =
+            read(json!({"y": [4, 9], "stat": [1, 2], "err": [3, 4]})).unwrap();
+        assert_eq!(values, [4.0, 9.0]);
+        assert_eq!((errors.0, mode.as_str()), (vec![1.0, 2.0], "explicit"));
+        let (_, errors, mode) = read(json!({"y": [4, 9], "error_mode": "Sqrt"})).unwrap();
+        assert_eq!((errors.0, mode.as_str()), (vec![2.0, 3.0], "sqrt"));
+        let (_, errors, mode) = read(json!({"values": [4]})).unwrap();
+        assert_eq!((errors.0, mode.as_str()), (vec![0.0], "none"));
+
+        let counts = json!({"passed": [5], "total": [10]});
+        let nested = read(json!({"clopper_pearson": counts})).unwrap();
+        assert_eq!(nested, read(counts).unwrap());
+        assert_eq!(nested.0, [0.5]);
+        assert_eq!(
+            read(json!({"passed": [5], "total": []})).unwrap_err(),
+            "p: passed length (1) != total length (0)"
+        );
+        assert_eq!(
+            read(json!({})).unwrap_err(),
+            "p missing \"values\" (or \"y\" / \"clopper_pearson\")"
+        );
+        assert_eq!(
+            read(json!({"y": [1], "stat": [1, 2]})).unwrap_err(),
+            "p.stat_lo length (2) != 1"
+        );
+    }
+
+    #[test]
+    fn brazil_bands_need_equal_lists() {
+        let error = |brazil: Value| compile_value(&json!({"brazil": brazil})).unwrap_err();
+        assert_eq!(
+            error(json!({"x": [1]})),
+            "brazil requires at least 2 points"
+        );
+        assert_eq!(
+            error(json!({"y": [1, 2]})),
+            "brazil missing \"x\" coordinate array"
+        );
+        assert_eq!(
+            error(json!({"x": [1, 2], "exp_p2": [1]})),
+            "brazil.exp_p2 length (1) != coordinate length (2)"
+        );
+    }
+}

@@ -1234,3 +1234,304 @@ fn parse_panel(v: &Value, index: usize, theme: Theme) -> Result<PanelSpec, Strin
             .collect::<Result<_, _>>()?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn theme() -> Theme {
+        Theme::for_experiment(Experiment::Cms, None, None, None, None)
+    }
+
+    fn figure(mut fields: Value) -> Result<FigureSpec, String> {
+        if fields.get("panels").is_none() {
+            fields["panels"] = json!([{}]);
+        }
+        FigureSpec::from_value(&fields)
+    }
+
+    fn panel(panel: Value) -> PanelSpec {
+        figure(json!({"panels": [panel]})).unwrap().panels.remove(0)
+    }
+
+    fn layer(layer: Value) -> Result<LayerKind, String> {
+        let mut figure = figure(json!({"panels": [{"layers": [layer]}]}))?;
+        Ok(figure.panels[0].layers.remove(0).kind)
+    }
+
+    /// The entries that `items` give; `None` stands for one that is left out.
+    fn entries(items: &[Value]) -> Vec<Option<UnifiedLegendEntry>> {
+        let entry = |item: &Value| {
+            let mut item = item.clone();
+            item["label"] = json!("a");
+            parse_unified_entries_opt(Some(&json!([item])), theme())?.pop()
+        };
+        items.iter().map(entry).collect()
+    }
+
+    #[test]
+    fn a_legend_entry_reads_the_same_in_all_its_forms() {
+        let same = [
+            vec![
+                json!({"fill": true, "color": "red"}),
+                json!({"fill": "red", "color": "red"}),
+                json!({"fill": ["red", 0.35], "color": "red"}),
+                json!({"fill": {}, "color": "red"}),
+                json!({"fill": {"color": "red", "alpha": 0.35}, "color": "red", "alpha": 1}),
+            ],
+            vec![
+                json!({"line": true, "line_width": 3, "line_style": "dashed"}),
+                json!({"style": "dashed", "width": 3}),
+                json!({"line": [null, 3, "dashed"]}),
+                json!({"line": {"width": 3, "style": "dashed"}}),
+                json!({"line": {"line_width": 3, "line_style": "dashed", "color": "black"}}),
+            ],
+            vec![
+                json!({"marker": "square", "marker_size": 2, "marker_color": "red"}),
+                json!({"marker": ["square", 2, "red"]}),
+                json!({"marker": {"style": "square", "size": 2, "color": "red"}}),
+            ],
+            vec![
+                json!({"hatch": "///", "hatch_alpha": 0.5, "hatch_color": "red"}),
+                json!({"hatch": [" /// ", "red", 0.5]}),
+                json!({"hatch": {"pattern": "///", "color": "red", "alpha": 0.5}}),
+            ],
+            vec![
+                json!({"fill_edge": "red", "fill_edge_width": 2}),
+                json!({"border": ["red", 2]}),
+                json!({"edge_color": {"color": "red", "width": 2}}),
+            ],
+        ];
+        let plain = entries(&[json!({})]);
+        for forms in same {
+            let entries = entries(&forms);
+            assert!(entries[0].is_some() && entries[0] != plain[0]);
+            for (form, entry) in forms.iter().zip(&entries) {
+                assert_eq!(entry, &entries[0], "{form}");
+            }
+        }
+    }
+
+    #[test]
+    fn legend_entries_without_a_label_or_with_a_broken_list_are_left_out() {
+        let broken = entries(&[
+            json!({"fill": [3]}),
+            json!({"marker": ["none"]}),
+            json!({"marker": {"style": "none"}}),
+        ]);
+        assert!(broken.iter().all(Option::is_none));
+        let list = json!([{"label": ""}, 1, {"label": "h", "header": true, "fill": true}]);
+        let list = parse_unified_entries_opt(Some(&list), theme()).unwrap();
+        assert_eq!(list, [UnifiedLegendEntry::header("h")]);
+        assert!(parse_unified_entries_opt(Some(&json!({})), theme()).is_none());
+    }
+
+    #[test]
+    fn the_layout_follows_the_number_of_main_panels() {
+        let two = json!([{}, {}, {"inset": {"rect": [0, 0, 1, 1]}}]);
+        let layout = |layout: Value, panels: &Value| {
+            figure(json!({"layout": layout, "panels": panels})).map(|f| f.layout)
+        };
+        let auto = layout(Value::Null, &two).unwrap();
+        assert_eq!(
+            (auto.kind, auto.rows, auto.cols),
+            (LayoutKind::StackV, 2, 1)
+        );
+        assert!(auto.shared_x);
+        let one = layout(Value::Null, &json!([{}])).unwrap();
+        assert_eq!(
+            (one.kind, one.rows, one.shared_x),
+            (LayoutKind::Single, 1, false)
+        );
+        let grid =
+            json!({"kind": "GRID", "cols": 2, "gap": -1, "row_gap": 0, "heights": [1, 0, -1, 2]});
+        let grid = layout(grid, &two).unwrap();
+        assert_eq!((grid.kind, grid.rows, grid.cols), (LayoutKind::Grid, 0, 2));
+        assert_eq!((grid.gap, grid.row_gap), (None, Some(0.0)));
+        assert_eq!(grid.heights, [1.0, 2.0]);
+        assert_eq!(
+            layout(json!({"kind": "ring"}), &two).unwrap_err(),
+            "unknown layout.kind 'ring' (use single, stack_v, or grid)"
+        );
+    }
+
+    #[test]
+    fn insets_need_a_rectangle_and_another_panel() {
+        let error = |inset: Value| figure(json!({"panels": [{}, {"inset": inset}]})).unwrap_err();
+        assert_eq!(
+            error(json!({})),
+            "panels[1].inset missing \"rect\": [fx, fy, fw, fh]"
+        );
+        assert_eq!(
+            error(json!({"rect": [0, 0, 1]})),
+            "panels[1].inset.rect must have 4 numbers [fx, fy, fw, fh]"
+        );
+        assert_eq!(
+            error(json!({"rect": [0, null, 1, 1]})),
+            "panels[1].inset.rect[1] is not a finite number"
+        );
+        assert_eq!(
+            error(json!({"rect": [0, 0, 1, 0]})),
+            "panels[1].inset.rect width and height must be positive"
+        );
+        for parent in [1, 2] {
+            assert_eq!(
+                error(json!({"rect": [0, 0, 1, 1], "parent": parent})),
+                format!("panels[1].inset.parent ({parent}) is invalid")
+            );
+        }
+        let only_insets = figure(json!({"panels": [{"inset": {"rect": [0, 0, 1, 1]}}]}));
+        assert_eq!(
+            only_insets.unwrap_err(),
+            "figure spec requires at least one non-inset main panel"
+        );
+    }
+
+    #[test]
+    fn colour_stops_are_even_or_sorted_and_skip_unknown_colours() {
+        let red = Color::hex("#ff0000").unwrap();
+        let stops = |v: Value| {
+            let colorbar = panel(json!({"colorbar": {"custom_stops": v}})).colorbar;
+            colorbar.unwrap().custom_stops
+        };
+        assert_eq!(
+            stops(json!(["#ff0000", "nope", "#ff0000"])),
+            [(0.0, red), (1.0, red)]
+        );
+        assert_eq!(
+            stops(json!([
+                [7, "#ff0000"],
+                [0.5, "#ff0000"],
+                ["x", "#ff0000"],
+                [0.1]
+            ])),
+            [(0.5, red), (1.0, red)]
+        );
+        assert!(stops(json!(["#ff0000"])).is_empty());
+    }
+
+    #[test]
+    fn a_plain_bool_shows_or_hides_colorbar_header_legend_and_grid() {
+        for shown in [true, false] {
+            let panel = panel(json!({
+                "colorbar": shown, "header": shown, "legend": shown, "grid": shown,
+            }));
+            assert_eq!(panel.colorbar.unwrap().show, shown);
+            assert_eq!(panel.header.unwrap().show, shown);
+            assert_eq!(
+                panel.legend.unwrap().placement == LegendPlacement::None,
+                !shown
+            );
+            assert_eq!(
+                (panel.grid.x, panel.grid.y, panel.grid.explicit),
+                (shown, shown, true)
+            );
+        }
+        let bare = panel(json!({"colorbar": "yes", "header": 1, "legend": 1}));
+        assert!(bare.colorbar.is_none() && bare.header.is_none() && bare.legend.is_none());
+        assert!(!bare.grid.explicit);
+    }
+
+    #[test]
+    fn a_bracket_tier_with_a_zero_counts_from_zero() {
+        let spans = |spans: Value| {
+            let mut panel = panel(json!({"x_axis": {"brackets": [{"spans": spans}]}}));
+            panel.x_axis.brackets.remove(0).brackets
+        };
+        let ab = |a: (usize, usize), b: (usize, usize)| {
+            vec![(a.0, a.1, "a".to_string()), (b.0, b.1, "b".to_string())]
+        };
+        assert_eq!(spans(json!([[1, 2, "a"], [3, 4, "b"]])), ab((1, 2), (3, 4)));
+        assert_eq!(
+            spans(json!([{"lo": 0, "hi": 1, "label": "a"}, [2, 3, "b"], [-1, 2], 5])),
+            ab((1, 2), (3, 4))
+        );
+    }
+
+    #[test]
+    fn layers_without_a_colour_take_the_palette_in_turn() {
+        let stack = json!({"kind": "hist_stack", "series": [{"values": [1]}, {"values": [1], "color": "red"}, {"values": [1]}]});
+        let curve = json!({"kind": "curve"});
+        let panel = panel(json!({"layers": [curve, stack, curve]}));
+        let colors: Vec<Color> = panel
+            .layers
+            .iter()
+            .flat_map(|layer| match &layer.kind {
+                LayerKind::HistStack { series, .. } => series.iter().map(|s| s.color).collect(),
+                LayerKind::Curve { color, .. } => vec![*color],
+                _ => Vec::new(),
+            })
+            .collect();
+        let (theme, red) = (theme(), crate::plots::resolve_color("red", None).unwrap());
+        assert_eq!(
+            colors,
+            [
+                theme.color(0),
+                theme.color(1),
+                red,
+                theme.color(2),
+                theme.color(3)
+            ]
+        );
+    }
+
+    #[test]
+    fn curves_break_at_gaps_and_skip_empty_segments() {
+        let curve = layer(json!({
+            "kind": "curve",
+            "segments": [[], [[9, 9]]],
+            "x": [0, 1, null, 3, 4, 5], "y": [0, 1, 2, 3, null, 5],
+        }));
+        let Ok(LayerKind::Curve { segments, .. }) = curve else {
+            panic!("{curve:?}")
+        };
+        assert_eq!(
+            segments,
+            [
+                vec![(9.0, 9.0)],
+                vec![(0.0, 0.0), (1.0, 1.0)],
+                vec![(3.0, 3.0)],
+                vec![(5.0, 5.0)]
+            ]
+        );
+    }
+
+    #[test]
+    fn layers_of_unequal_lists_are_refused() {
+        for (json, message) in [
+            (json!({}), " missing \"kind\""),
+            (json!({"kind": "blob"}), ": unknown layer kind 'blob'"),
+            (json!({"kind": "vline"}), " (vline) missing numeric \"x\""),
+            (
+                json!({"kind": "hist_stack"}),
+                " (hist_stack) missing \"series\" array",
+            ),
+            (
+                json!({"kind": "hist_stack", "series": [{"values": [1]}, {"values": []}]}),
+                ".series[1]: length 0 != 1",
+            ),
+            (
+                json!({"kind": "hist", "values": [1, 2], "edges": [0, 1]}),
+                ": edges length (2) != values + 1 (3)",
+            ),
+            (
+                json!({"kind": "data", "values": [1, 2], "x": [1]}),
+                ": x length (1) != values length (2)",
+            ),
+            (
+                json!({"kind": "data", "values": [1, 2], "errors_hi": [1]}),
+                ": errors_lo length (1) != values length (2)",
+            ),
+            (
+                json!({"kind": "curve", "x": [1], "y": []}),
+                ": x length (1) != y length (0)",
+            ),
+        ] {
+            assert_eq!(
+                layer(json).unwrap_err(),
+                format!("panels[0].layers[0]{message}")
+            );
+        }
+    }
+}

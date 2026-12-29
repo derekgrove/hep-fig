@@ -143,3 +143,58 @@ pub(super) trait SceneFields: Fields {
 }
 
 impl<T: Fields + ?Sized> SceneFields for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn number_lists_have_nan_for_null_and_name_the_wrong_entry() {
+        let list = number_list(&json!([1, null, -2.5]), format_args!("y")).unwrap();
+        assert_eq!((list[0], list[2]), (1.0, -2.5));
+        assert!(list[1].is_nan());
+        let error = |v: Value| number_list(&v, format_args!("y")).unwrap_err();
+        assert_eq!(error(json!([1, "2"])), "\"y\"[1] is not a number");
+        assert_eq!(error(json!(3)), "\"y\" must be an array of numbers");
+    }
+
+    #[test]
+    fn a_missing_error_side_comes_from_the_symmetric_errors_or_the_other_side() {
+        let pair = |v: Value| v.error_pair("o", ["e", "lo", "hi"]).unwrap();
+        let sides = |lo: f64, hi: f64| Some((vec![lo], vec![hi]));
+        assert_eq!(pair(json!({"e": [1]})), sides(1.0, 1.0));
+        assert_eq!(pair(json!({"lo": [2]})), sides(2.0, 2.0));
+        assert_eq!(pair(json!({"hi": [3]})), sides(3.0, 3.0));
+        assert_eq!(pair(json!({"e": [1], "lo": [2]})), sides(2.0, 1.0));
+        assert_eq!(pair(json!({"e": [1], "hi": [3]})), sides(1.0, 3.0));
+        assert_eq!(
+            pair(json!({"e": [1], "lo": [2], "hi": [3]})),
+            sides(2.0, 3.0)
+        );
+        assert_eq!(pair(json!({"e": null})), None);
+        let error = json!({"hi": [true]}).error_pair("o", ["e", "lo", "hi"]);
+        assert_eq!(error.unwrap_err(), "\"o.hi\"[0] is not a number");
+    }
+
+    #[test]
+    fn numbers_are_moved_into_their_range_and_null_is_not_given() {
+        let v = json!({"big": 9, "text": "9", "null": null, "zero": 0});
+        assert_eq!(v.number("big", 0.5, UNIT), 1.0);
+        assert_eq!(v.number("text", 0.5, UNIT), 0.5);
+        assert_eq!(v.positive_at("zero"), None);
+        assert!(v.given("null").is_none() && v.given("zero").is_some());
+        assert_eq!(bin_centers(&[0.0, 1.0, 4.0]), [0.5, 2.5]);
+        assert!(bin_centers(&[]).is_empty());
+    }
+
+    #[test]
+    fn texts_and_hatches_leave_out_what_is_blank() {
+        let v = json!({"one": "a", "list": ["a", 1, ""], "empty": "", "hatch": " /// ", "none": "None"});
+        assert_eq!(v.texts_at("one"), ["a"]);
+        assert_eq!(v.texts_at("list"), ["a", ""]);
+        assert!(v.texts_at("empty").is_empty());
+        assert_eq!(v.hatch_at("hatch").as_deref(), Some("///"));
+        assert!(v.hatch_at("none").is_none() && v.hatch_at("empty").is_none());
+    }
+}

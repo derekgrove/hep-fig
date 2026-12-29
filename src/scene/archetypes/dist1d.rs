@@ -810,3 +810,130 @@ fn push_pad_overlays(
     }
     push_layers(layers, pad, &format!("{owner}."), "curves", "curve", 8.8)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::LayerKind;
+
+    fn error(spec: Value) -> String {
+        compile_value(&spec).unwrap_err()
+    }
+
+    /// The bars of the first pull or significance pad.
+    fn bars(spec: Value) -> Vec<f64> {
+        let figure = compile_value(&spec).unwrap();
+        let mut layers = figure.panels[1].layers.iter();
+        layers
+            .find_map(|layer| match &layer.kind {
+                LayerKind::Bars { values, .. } => Some(values.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn lists_that_do_not_fit_the_bins_are_refused() {
+        assert_eq!(
+            error(json!({"edges": [1]})),
+            "dist1d \"edges\" must contain at least 2 values"
+        );
+        for edges in [json!([0, 2, 1]), json!([0, 0]), json!([0, null, 2])] {
+            assert_eq!(
+                error(json!({"edges": edges})),
+                "dist1d \"edges\" must be finite and strictly increasing"
+            );
+        }
+        assert_eq!(
+            error(json!({"stack": [{"values": [1, 2]}, {"values": [1]}]})),
+            "stack[1].values length (1) != expected 2 bins"
+        );
+        assert_eq!(
+            error(json!({"categories": ["a"], "edges": [0, 1, 2], "data": [1, 2]})),
+            "data.values length (2) != expected 1 bins"
+        );
+        assert_eq!(
+            error(
+                json!({"data": [1], "stack": [{"values": [1]}], "stack_uncertainty": {"errors": []}})
+            ),
+            "stack_uncertainty.errors_lo length (0) != 1"
+        );
+        // An overlay with edges of its own has bins of its own.
+        assert!(compile_value(&json!({
+            "data": [1, 2], "edges": [0, 1, 2], "overlays": [{"edges": [0, 2], "values": [3]}],
+        }))
+        .is_ok());
+    }
+
+    #[test]
+    fn lower_pads_come_from_lists_and_shortcuts() {
+        let figure = compile_value(&json!({
+            "data": [1, 2],
+            "stack": [{"values": [1, 1]}],
+            "significance": {"height": 2},
+            "ratio": true,
+            "bottom_pad": {"kind": " Pull "},
+            "bottom_pads": [{"values": [1, 1]}],
+        }))
+        .unwrap();
+        let ids: Vec<_> = figure
+            .panels
+            .iter()
+            .map(|p| p.id.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            ["main", "ratio_0", "pull_1", "ratio_2", "significance_3"]
+        );
+        assert_eq!(figure.layout.heights, [3.2, 1.0, 1.0, 1.0, 2.0]);
+        assert_eq!(
+            error(json!({"data": [1], "bottom_pad": {"kind": "diff"}})),
+            "bottom_pads[0]: unknown kind 'diff' (use ratio, pull, or significance)"
+        );
+    }
+
+    #[test]
+    fn a_pull_uses_the_errors_towards_the_other_value() {
+        let spec = |data: f64| {
+            json!({
+                "data": {"values": [data, null, 5], "errors_lo": [3, 1, 1], "errors_hi": [6, 1, 1]},
+                "stack": [{"values": [10, 10, 0]}],
+                "stack_uncertainty": {"errors_lo": [8, 1, 1], "errors_hi": [4, 1, 1]},
+                "pull": true,
+            })
+        };
+        // sqrt(3² + 4²) above the model and sqrt(6² + 8²) below it; nothing without data or without a model.
+        assert_eq!(bars(spec(20.0)), [2.0, 0.0, 0.0]);
+        assert_eq!(bars(spec(5.0)), [-0.5, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_ratio_has_gaps_where_there_is_no_model() {
+        let observed = Observed {
+            values: vec![4.0, 1.0, f64::NAN],
+            errors: (vec![2.0; 3], vec![-1.0; 3]),
+            style: &Object::new(),
+        };
+        let (ratios, (lo, hi)) = ratio_to_model(&observed, &[2.0, 0.0, 1.0]);
+        assert_eq!(ratios[0], 2.0);
+        assert!(ratios[1].is_nan() && ratios[2].is_nan());
+        assert_eq!((lo, hi), (vec![1.0, 0.0, 0.0], vec![0.0; 3]));
+    }
+
+    #[test]
+    fn a_cut_arrow_points_to_the_kept_side_and_stays_in_the_frame() {
+        let arrow = |x: f64, direction: &str, log: bool| {
+            let mut layers = Vec::new();
+            let cut = json!({"x": x, "direction": direction, "length_frac": 0.1});
+            let spec = object(json!({"log_x": log}));
+            push_cut_arrow(&mut layers, &spec, &cut, 0, (1.0, 101.0)).unwrap();
+            let end = |arrow: &Value| (arrow.f64_at("x1").unwrap(), arrow.f64_at("x2").unwrap());
+            layers.get(1).map(end)
+        };
+        assert_eq!(arrow(51.0, "right", false), Some((0.5, 0.6)));
+        assert_eq!(arrow(51.0, "left", false), Some((0.5, 0.4)));
+        assert_eq!(arrow(1.0, "left", false), Some((0.0, 0.01)));
+        assert_eq!(arrow(1.0, "right", true), Some((0.0, 0.1)));
+        assert_eq!(arrow(200.0, "right", false), None);
+    }
+}
