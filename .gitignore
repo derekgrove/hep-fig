@@ -7,3 +7,7 @@ __pycache__/
 
 # Local GitLab project avatar source & renders
 .avatar/
+
+# Built by maturin develop and by coverage runs
+python/hep_fig/*.so
+*.profraw
