@@ -54,44 +54,19 @@ impl Experiment {
     /// Format the default experiment + status stamp using ROOT TLatex markup matching each
     /// collaboration's official typography.
     pub fn format_stamp(self, status: &str) -> String {
-        let st = status.trim();
-        match self {
-            Self::Cms => {
-                if st.is_empty() {
-                    "#bf{CMS}".into()
-                } else {
-                    format!("#bf{{CMS}} #it{{{st}}}")
-                }
-            }
-            Self::Atlas => {
-                if st.is_empty() {
-                    "#bf{#it{ATLAS}}".into()
-                } else {
-                    format!("#bf{{#it{{ATLAS}}}} {st}")
-                }
-            }
-            Self::Lhcb => {
-                if st.is_empty() {
-                    "LHCb".into()
-                } else {
-                    format!("LHCb {st}")
-                }
-            }
-            Self::Alice => {
-                if st.is_empty() {
-                    "#bf{ALICE}".into()
-                } else {
-                    format!("#bf{{ALICE}} {st}")
-                }
-            }
-            Self::Dune => {
-                if st.is_empty() {
-                    "#bf{DUNE}".into()
-                } else {
-                    format!("#bf{{DUNE}} {st}")
-                }
-            }
-            Self::None => st.to_string(),
+        let status = status.trim();
+        let name = match self {
+            Self::Cms => "#bf{CMS}",
+            Self::Atlas => "#bf{#it{ATLAS}}",
+            Self::Lhcb => "LHCb",
+            Self::Alice => "#bf{ALICE}",
+            Self::Dune => "#bf{DUNE}",
+            Self::None => return status.to_string(),
+        };
+        match (self, status) {
+            (_, "") => name.to_string(),
+            (Self::Cms, _) => format!("{name} #it{{{status}}}"),
+            _ => format!("{name} {status}"),
         }
     }
 
@@ -223,73 +198,55 @@ impl Theme {
         legend_frame: Option<bool>,
         title_align: Option<TitleAlign>,
     ) -> Self {
+        let base = Theme {
+            experiment,
+            font: 42,
+            label_loc: LabelLoc::AboveLeft,
+            grid: false,
+            legend_frame: false,
+            title_align: TitleAlign::End,
+            frame_width: 1.15,
+            x_tick_size: 0.024,
+            y_tick_size: 0.024,
+        };
         let base = match experiment {
-            Experiment::Cms => Theme {
-                experiment,
-                font: 42,
-                label_loc: LabelLoc::AboveLeft,
-                grid: true,
-                legend_frame: true,
-                title_align: TitleAlign::Center,
-                frame_width: 1.0,
-                x_tick_size: 0.025,
-                y_tick_size: 0.025,
-            },
+            Experiment::Cms | Experiment::None => {
+                let tick_size = if experiment == Experiment::Cms {
+                    0.025
+                } else {
+                    0.024
+                };
+                Theme {
+                    grid: true,
+                    legend_frame: true,
+                    title_align: TitleAlign::Center,
+                    frame_width: 1.0,
+                    x_tick_size: tick_size,
+                    y_tick_size: tick_size,
+                    ..base
+                }
+            }
             Experiment::Atlas => Theme {
-                experiment,
-                font: 42,
                 label_loc: LabelLoc::AtlasInside,
-                grid: false,
-                legend_frame: false,
-                title_align: TitleAlign::End,
-                frame_width: 1.15,
                 x_tick_size: 0.020,
                 y_tick_size: 0.030,
+                ..base
             },
             Experiment::Lhcb => Theme {
-                experiment,
                 font: 132, // TeX Gyre Termes (Times Roman serif, matching mplhep LHCb2)
                 label_loc: LabelLoc::InsideTopLeft,
-                grid: false,
-                legend_frame: false,
-                title_align: TitleAlign::End,
                 frame_width: 1.55,
                 x_tick_size: 0.026,
                 y_tick_size: 0.026,
+                ..base
             },
             Experiment::Alice => Theme {
-                experiment,
-                font: 42,
                 label_loc: LabelLoc::InsideTopLeft,
-                grid: false,
-                legend_frame: false,
-                title_align: TitleAlign::End,
-                frame_width: 1.15,
                 x_tick_size: 0.022,
                 y_tick_size: 0.028,
+                ..base
             },
-            Experiment::Dune => Theme {
-                experiment,
-                font: 42,
-                label_loc: LabelLoc::AboveLeft,
-                grid: false,
-                legend_frame: false,
-                title_align: TitleAlign::End,
-                frame_width: 1.15,
-                x_tick_size: 0.024,
-                y_tick_size: 0.024,
-            },
-            Experiment::None => Theme {
-                experiment,
-                font: 42,
-                label_loc: LabelLoc::AboveLeft,
-                grid: true,
-                legend_frame: true,
-                title_align: TitleAlign::Center,
-                frame_width: 1.0,
-                x_tick_size: 0.024,
-                y_tick_size: 0.024,
-            },
+            Experiment::Dune => base,
         };
         Theme {
             label_loc: label_loc.unwrap_or(base.label_loc),
@@ -329,158 +286,124 @@ impl Theme {
         extra_lines: &[String],
         base_size: f64,
     ) -> f64 {
+        let sub_size = SUB_SIZE * base_size;
+        let line_gap = (sub_size * pad.height * 0.34).max(7.0);
+        let above = pix(f.top - 10.0);
+        let (x_inside, align) = self.header_anchor(f);
+        let mut y = f.top
+            + if self.label_loc == LabelLoc::AboveLeft {
+                24.0
+            } else {
+                22.0
+            };
+        for line in self.header_lines(stamp, lumi, extra_lines, base_size) {
+            let latex = |x: f64, y: f64, align: u8| {
+                Latex::new(line.text, x, y, line.size, self.font, align)
+            };
+            match line.place {
+                HeaderPlace::AboveLeft => latex(pix(f.x0), above, 11).draw(c, pad),
+                HeaderPlace::AboveRight => latex(pix(f.x1), above, 31).draw(c, pad),
+                HeaderPlace::Inside => {
+                    let height = latex(0.0, 0.0, align).size(pad).height();
+                    latex(pix(x_inside), pix(y), align).draw(c, pad);
+                    let step = if line.is_stamp {
+                        (line.size * pad.height * 1.32).max(28.0)
+                    } else {
+                        (sub_size * pad.height * 1.48).max(26.0)
+                    };
+                    y += (height + line_gap).max(step);
+                }
+            }
+        }
+        y
+    }
+
+    /// The header's lines in drawing order, without the empty ones.
+    pub(crate) fn header_lines<'a>(
+        self,
+        stamp: &'a str,
+        lumi: &'a str,
+        extra_lines: &'a [String],
+        base_size: f64,
+    ) -> Vec<HeaderLine<'a>> {
+        use HeaderPlace::{AboveLeft, AboveRight, Inside};
         let stamp_size = match self.experiment {
             Experiment::Lhcb => base_size * 1.18,
             Experiment::Atlas => base_size * 1.08,
             _ => base_size,
         };
-        let sub_size = base_size * 0.84;
-        let status_size = base_size * 0.90;
-        let min_line_step = (sub_size * pad.height * 1.48).max(26.0);
-        let min_stamp_step = (stamp_size * pad.height * 1.32).max(28.0);
-        let line_gap = (sub_size * pad.height * 0.34).max(7.0);
-
-        let draw_stacked_line = |c: &mut Canvas,
-                                 text: &str,
-                                 x: f64,
-                                 cur_y: &mut f64,
-                                 sz: f64,
-                                 min_step: f64,
-                                 align: u8| {
-            let ext = Latex::new(text, 0.0, 0.0, sz, self.font, align).size(pad);
-            Latex::new(text, x, pix(*cur_y), sz, self.font, align).draw(c, pad);
-            *cur_y += (ext.height() + line_gap).max(min_step);
+        let (name, status) = match self.label_loc {
+            LabelLoc::Split | LabelLoc::InsideTopLeftStacked => split_stamp(stamp),
+            _ => (stamp, None),
         };
+        let name_place = match self.label_loc {
+            LabelLoc::AboveLeft | LabelLoc::Split => AboveLeft,
+            _ => Inside,
+        };
+        // the luminosity stays above the frame when CMS puts its name inside
+        let lumi_above = match self.label_loc {
+            LabelLoc::AboveLeft => true,
+            LabelLoc::InsideTopLeft | LabelLoc::InsideTopLeftStacked => {
+                self.experiment == Experiment::Cms
+            }
+            _ => false,
+        };
+        let (lumi_size, lumi_place) = if lumi_above {
+            (base_size * 0.95, AboveRight)
+        } else {
+            (base_size * SUB_SIZE, Inside)
+        };
+        let line = |text, size, place| HeaderLine {
+            text,
+            size,
+            place,
+            is_stamp: false,
+        };
+        let mut lines = vec![
+            HeaderLine {
+                is_stamp: true,
+                ..line(name, stamp_size, name_place)
+            },
+            line(status.unwrap_or(""), base_size * 0.90, Inside),
+            line(lumi, lumi_size, lumi_place),
+        ];
+        lines.extend(
+            extra_lines
+                .iter()
+                .map(|text| line(text.as_str(), base_size * SUB_SIZE, Inside)),
+        );
+        lines.retain(|line| !line.text.is_empty());
+        lines
+    }
 
+    /// Where the header's lines inside the frame start (or end, on the right), and their text alignment.
+    pub(crate) fn header_anchor(self, f: &Frame) -> (f64, u8) {
         match self.label_loc {
-            LabelLoc::AboveLeft => {
-                let y = pix(f.top - 10.0);
-                if !stamp.is_empty() {
-                    Latex::new(stamp, pix(f.x0), y, stamp_size, self.font, 11).draw(c, pad);
-                }
-                if !lumi.is_empty() {
-                    Latex::new(lumi, pix(f.x1), y, base_size * 0.95, self.font, 31).draw(c, pad);
-                }
-                let mut cur_y = f.top + 24.0;
-                let x_in = pix(f.x0 + 22.0);
-                for line in extra_lines {
-                    if !line.is_empty() {
-                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 13);
-                    }
-                }
-                cur_y
-            }
-            LabelLoc::Split => {
-                // Experiment name above frame, secondary status + luminosity + extra lines inside top-left
-                let (primary, secondary) = split_stamp(stamp);
-                if !primary.is_empty() {
-                    Latex::new(
-                        primary,
-                        pix(f.x0),
-                        pix(f.top - 10.0),
-                        stamp_size,
-                        self.font,
-                        11,
-                    )
-                    .draw(c, pad);
-                }
-                let x_in = pix(f.x0 + 24.0);
-                let mut cur_y = f.top + 22.0;
-                if let Some(sec) = secondary {
-                    draw_stacked_line(c, sec, x_in, &mut cur_y, status_size, min_line_step, 13);
-                }
-                if !lumi.is_empty() {
-                    draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 13);
-                }
-                for line in extra_lines {
-                    if !line.is_empty() {
-                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 13);
-                    }
-                }
-                cur_y
-            }
-            LabelLoc::InsideTopLeftStacked => {
-                // Experiment name and status stacked on separate lines inside top-left
-                let (primary, secondary) = split_stamp(stamp);
-                let x_in = pix(f.x0 + 24.0);
-                let mut cur_y = f.top + 22.0;
-                if !primary.is_empty() {
-                    draw_stacked_line(c, primary, x_in, &mut cur_y, stamp_size, min_stamp_step, 13);
-                }
-                if let Some(sec) = secondary {
-                    draw_stacked_line(c, sec, x_in, &mut cur_y, status_size, min_line_step, 13);
-                }
-                if !lumi.is_empty() {
-                    if self.experiment == Experiment::Cms {
-                        Latex::new(
-                            lumi,
-                            pix(f.x1),
-                            pix(f.top - 10.0),
-                            base_size * 0.95,
-                            self.font,
-                            31,
-                        )
-                        .draw(c, pad);
-                    } else {
-                        draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 13);
-                    }
-                }
-                for line in extra_lines {
-                    if !line.is_empty() {
-                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 13);
-                    }
-                }
-                cur_y
-            }
-            LabelLoc::InsideTopLeft | LabelLoc::AtlasInside => {
-                let x_in = pix(f.x0 + 24.0);
-                let mut cur_y = f.top + 22.0;
-                if !stamp.is_empty() {
-                    draw_stacked_line(c, stamp, x_in, &mut cur_y, stamp_size, min_stamp_step, 13);
-                }
-                if !lumi.is_empty() {
-                    if self.label_loc == LabelLoc::InsideTopLeft
-                        && self.experiment == Experiment::Cms
-                    {
-                        // CMS inside-left still keeps lumi above the top-right corner
-                        Latex::new(
-                            lumi,
-                            pix(f.x1),
-                            pix(f.top - 10.0),
-                            base_size * 0.95,
-                            self.font,
-                            31,
-                        )
-                        .draw(c, pad);
-                    } else {
-                        draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 13);
-                    }
-                }
-                for line in extra_lines {
-                    if !line.is_empty() {
-                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 13);
-                    }
-                }
-                cur_y
-            }
-            LabelLoc::InsideTopRight => {
-                let x_in = pix(f.x1 - 24.0);
-                let mut cur_y = f.top + 22.0;
-                if !stamp.is_empty() {
-                    draw_stacked_line(c, stamp, x_in, &mut cur_y, stamp_size, min_stamp_step, 33);
-                }
-                if !lumi.is_empty() {
-                    draw_stacked_line(c, lumi, x_in, &mut cur_y, sub_size, min_line_step, 33);
-                }
-                for line in extra_lines {
-                    if !line.is_empty() {
-                        draw_stacked_line(c, line, x_in, &mut cur_y, sub_size, min_line_step, 33);
-                    }
-                }
-                cur_y
-            }
+            LabelLoc::InsideTopRight => (f.x1 - 24.0, 33),
+            LabelLoc::AboveLeft => (f.x0 + 22.0, 13),
+            _ => (f.x0 + 24.0, 13),
         }
     }
+}
+
+/// Text size of the luminosity and the extra lines in the header, relative to the experiment's name.
+const SUB_SIZE: f64 = 0.84;
+
+/// Where a line of the header goes.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum HeaderPlace {
+    AboveLeft,
+    AboveRight,
+    Inside,
+}
+
+/// A line of the header.
+pub(crate) struct HeaderLine<'a> {
+    pub text: &'a str,
+    pub size: f64,
+    pub place: HeaderPlace,
+    /// The line with the experiment's name, which gets more room.
+    pub is_stamp: bool,
 }
 
 /// Split an experiment+status stamp at the first top-level (brace-depth 0) whitespace, e.g.
