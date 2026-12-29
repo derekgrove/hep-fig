@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use crate::groups::Pattern;
+use crate::render::axis::format_g;
 
 /// The digits `s` starts with.
 pub fn leading_digits(s: &str) -> &str {
@@ -35,14 +36,22 @@ fn r_values(s: &str) -> impl Iterator<Item = i32> + '_ {
     tagged(s, "_R").map(|(_, digits)| digits.parse().unwrap_or(0))
 }
 
+/// An R value in percent: a single digit counts tens.
+fn percent(r: i32) -> i32 {
+    if r < 10 {
+        10 * r
+    } else {
+        r
+    }
+}
+
 /// RISR of a name (section 1): the first two-digit R token, else ten times the first one-digit one.
 pub fn risr_of(s: &str) -> Option<i64> {
     let with_len = |len: usize| {
-        tagged(s, "_R")
-            .map(|(_, d)| d)
-            .find(|d| d.len() == len)?
-            .parse::<i64>()
-            .ok()
+        let digits = tagged(s, "_R").map(|(_, digits)| digits);
+        digits
+            .filter(|d| d.len() == len)
+            .find_map(|d| d.parse::<i64>().ok())
     };
     with_len(2).or_else(|| with_len(1).map(|v| 10 * v))
 }
@@ -83,22 +92,18 @@ fn mperp_of(s: &str) -> f64 {
     if first_tagged(s, "_Mlt").is_some() {
         return 0.0;
     }
-    let mut ending = None;
-    for (at, digits) in tagged(s, "_M") {
-        let value: f64 = digits.parse().unwrap_or(0.0);
-        match &s.as_bytes()[at + 2 + digits.len()..] {
-            [b'_', d, ..] if d.is_ascii_digit() => return value,
-            [] | [b'_', ..] => {
-                ending.get_or_insert(value);
-            }
-            _ => {}
-        }
-    }
-    ending.unwrap_or(MPERP_NONE)
+    let values = || {
+        let runs = tagged(s, "_M");
+        runs.map(|(at, d)| (d.parse().unwrap_or(0.0), &s.as_bytes()[at + 2 + d.len()..]))
+    };
+    let range = values().find(|v| matches!(v.1, [b'_', d, ..] if d.is_ascii_digit()));
+    let ending = || values().find(|v| matches!(v.1, [] | [b'_', ..]));
+    range.or_else(ending).map_or(MPERP_NONE, |v| v.0)
 }
 
-/// What a channel name says about its bin (section 1); absent values hold the stand-ins above.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What a channel name says about its bin (section 1), ordered as the channels are; absent values hold the stand-ins
+/// above.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 struct Attrs {
     /// run, lepton class, quality, jets, PTISR, RISR, M-perp: the order that both sorting and the tier contexts use
     levels: [f64; 7],
@@ -117,10 +122,8 @@ const MPERP: usize = 6;
 impl Attrs {
     fn of(name: &str) -> Attrs {
         let first_of = |words: &[&str]| {
-            words
-                .iter()
-                .position(|w| name.contains(w))
-                .map(|i| i as i64)
+            let at = words.iter().position(|w| name.contains(w));
+            at.map(|i| i as i64)
         };
         let run = first_of(&["Run2", "Run3"]).map(|_| i64::from(name.contains("Run3")));
         let lep = lepton_digit(name, false).map(|d| d - 2);
@@ -176,23 +179,9 @@ fn bin_of(name: &str) -> (&str, u64) {
 /// Channel order (section 2): by the levels, then the flavour, then the name byte by byte. The bins of one channel
 /// follow each other by their number, so bin 10 comes after bin 9 and not after bin 1.
 pub fn sort(bins: &mut [String]) {
-    let order = |a: &(Attrs, &String), b: &(Attrs, &String)| -> Ordering {
-        let levels =
-            a.0.levels
-                .iter()
-                .zip(&b.0.levels)
-                .map(|(x, y)| x.total_cmp(y))
-                .find(|o| o.is_ne());
-        let by_attributes = levels
-            .unwrap_or(Ordering::Equal)
-            .then(a.0.flavour.cmp(&b.0.flavour));
-        by_attributes
-            .then_with(|| bin_of(a.1).cmp(&bin_of(b.1)))
-            .then_with(|| a.1.cmp(b.1))
-    };
-    let mut keyed: Vec<(Attrs, &String)> = bins.iter().map(|b| (Attrs::of(b), b)).collect();
-    keyed.sort_by(order);
-    let sorted: Vec<String> = keyed.into_iter().map(|(_, b)| b.clone()).collect();
+    let mut keyed: Vec<_> = bins.iter().map(|b| (Attrs::of(b), bin_of(b), b)).collect();
+    keyed.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let sorted: Vec<String> = keyed.into_iter().map(|key| key.2.clone()).collect();
     bins.clone_from_slice(&sorted);
 }
 
@@ -219,28 +208,6 @@ pub fn short_label(bin: &str) -> String {
         .find(|(token, _)| bin.contains(token))
         .map_or(bin, |(_, label)| label)
         .to_string()
-}
-
-/// C++ `ostream << double` with the default precision (6 significant digits, no trailing zeros).
-pub fn g6(v: f64) -> String {
-    if v == 0.0 {
-        return "0".into();
-    }
-    let e = v.abs().log10().floor() as i32;
-    if !(-5..6).contains(&e) {
-        let s = format!("{:.5e}", v);
-        let (m, x) = s.split_once('e').unwrap_or((&s, "0"));
-        let m = m.trim_end_matches('0').trim_end_matches('.');
-        let x: i32 = x.parse().unwrap_or(0);
-        return format!("{m}e{}{:02}", if x < 0 { '-' } else { '+' }, x.abs());
-    }
-    let decimals = (5 - e).max(0) as usize;
-    let s = format!("{:.*}", decimals, v);
-    if s.contains('.') {
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    } else {
-        s
-    }
 }
 
 /// One bracket drawn under the ratio pad.
@@ -283,16 +250,10 @@ pub struct RisrNeighbours {
 impl RisrNeighbours {
     /// Every value the patterns of `group` that have an R token share a shape with.
     fn for_group(&self, group: &Pattern) -> BTreeSet<i32> {
-        let shapes = group
-            .include
-            .iter()
-            .map(|p| shape(p))
-            .filter(|pieces| pieces.len() > 1);
-        shapes
-            .filter_map(|s| self.by_shape.get(&s))
-            .flatten()
-            .copied()
-            .collect()
+        let shapes = group.include.iter().map(|p| shape(p));
+        let shapes = shapes.filter(|pieces| pieces.len() > 1);
+        let values = shapes.filter_map(|s| self.by_shape.get(&s));
+        values.flatten().copied().collect()
     }
 }
 
@@ -302,12 +263,8 @@ pub fn risr_neighbours(groups: &[Pattern]) -> RisrNeighbours {
     let mut table = RisrNeighbours::default();
     for pattern in groups.iter().flat_map(|g| &g.include) {
         if let Some(v) = r_values(pattern).next() {
-            let value = if v < 10 { 10 * v } else { v };
-            table
-                .by_shape
-                .entry(shape(pattern))
-                .or_default()
-                .insert(value);
+            let values = table.by_shape.entry(shape(pattern)).or_default();
+            values.insert(percent(v));
         }
     }
     table
@@ -344,69 +301,46 @@ struct Figure<'a> {
 }
 
 impl Figure<'_> {
-    /// The smallest value of `level` above `above` among the bins other than `head` that agree with it on the
-    /// levels before `level`.
-    fn next_value(
-        &self,
-        head: usize,
-        level: usize,
-        above: f64,
-        valid: impl Fn(&Attrs) -> bool,
-    ) -> Option<f64> {
-        let h = &self.bins[head];
-        (0..self.bins.len())
-            .filter(|&i| i != head)
-            .map(|i| &self.bins[i])
-            .filter(|b| b.agree(h, level) && valid(b) && b.levels[level] > above)
-            .map(|b| b.levels[level])
+    /// The smallest value of `level` above `head`'s own among the bins that agree with it on the levels before.
+    fn next_value(&self, head: &Attrs, level: usize) -> Option<f64> {
+        let near = self.bins.iter().filter(|b| b.agree(head, level));
+        let values = near.map(|b| b.levels[level]);
+        values
+            .filter(|&v| v > head.levels[level])
             .min_by(f64::total_cmp)
     }
 
     /// The label of span `j` of the raw spans `raw` of the variable at `index` in [`VARIABLES`], or None when the
     /// span is dropped.
     fn label(&self, index: usize, raw: &[RangeInclusive<usize>], j: usize) -> Option<String> {
-        let head = raw[j].start() - 1;
-        let h = &self.bins[head];
+        let h = &self.bins[raw[j].start() - 1];
         let label = match index {
             0 => {
                 let m = h.levels[MPERP];
-                let upper = self
-                    .next_value(head, MPERP, m, |_| true)
-                    .map(|u| u.trunc() as i64);
-                let upper = upper.filter(|&u| 0 < u && u < 100_000);
-                match upper {
+                let upper = self.next_value(h, MPERP).map(|u| u.trunc() as i64);
+                match upper.filter(|&u| 0 < u && u < 100_000) {
                     _ if m >= 100_000.0 => "b-tag".to_string(),
                     Some(u) => format!("[{},{u}]", m.trunc() as i64),
                     None if m == 0.0 => "M_{#perp}  low".to_string(),
                     None => format!(" > {}", m.trunc() as i64),
                 }
             }
-            1 => {
-                if !h.has_risr() {
-                    return None;
-                }
+            1 if h.has_risr() => {
                 let r = h.levels[RISR];
-                let upper = self
-                    .next_value(head, RISR, r, Attrs::has_risr)
-                    .or_else(|| {
-                        self.risr_table
-                            .iter()
-                            .map(|&v| f64::from(v))
-                            .find(|&v| v > r)
-                    })
-                    .map_or(1.0, |v| v / 100.0);
-                format!("[{},{}]", g6(r / 100.0), g6(upper))
+                let next = self.next_value(h, RISR).filter(|&v| v < NO_RISR as f64);
+                let mut offered = self.risr_table.iter().map(|&v| f64::from(v));
+                let upper = next.or_else(|| offered.find(|&v| v > r));
+                let upper = upper.map_or(1.0, |v| v / 100.0);
+                format!("[{},{}]", format_g(r / 100.0, 6), format_g(upper, 6))
             }
-            2 => {
-                if !h.has_ptisr() {
-                    return None;
-                }
+            2 if h.has_ptisr() => {
                 let next = raw.get(j + 1).map(|span| &self.bins[span.start() - 1]);
                 match next.filter(|b| b.has_ptisr() && b.agree(h, PTISR)) {
                     Some(b) => format!("[{},{}]", h.level(PTISR), b.level(PTISR)),
                     None => format!(" > {}", h.level(PTISR)),
                 }
             }
+            1 | 2 => return None,
             3 => ["0J", "1J", "J-incl"][h.level(JETS) as usize].to_string(),
             4 => ["Bronze", "Silver", "Gold"]
                 .get(h.level(QUALITY) as usize)?
@@ -430,17 +364,14 @@ pub fn tiers(bins: &[String], group: &Pattern, neighbours: &RisrNeighbours) -> V
     let mut kept = Vec::new();
     for (index, &(variable, caption, shared)) in VARIABLES.iter().enumerate() {
         let raw = raw_spans(&attrs, shared);
-        let mut brackets = Vec::new();
-        for (j, span) in raw.iter().enumerate() {
-            if let Some(text) = figure.label(index, &raw, j) {
-                let caption = if j == 0 { caption } else { "" }.to_string();
-                brackets.push(Bracket {
-                    bins: span.clone(),
-                    text,
-                    caption,
-                });
-            }
-        }
+        let bracket = |(j, span): (usize, &RangeInclusive<usize>)| {
+            Some(Bracket {
+                bins: span.clone(),
+                text: figure.label(index, &raw, j)?,
+                caption: if j == 0 { caption } else { "" }.to_string(),
+            })
+        };
+        let brackets: Vec<Bracket> = raw.iter().enumerate().filter_map(bracket).collect();
         let texts: BTreeSet<&str> = brackets.iter().map(|b| b.text.as_str()).collect();
         if texts.len() > 1 {
             kept.push(Tier { variable, brackets });
@@ -451,83 +382,54 @@ pub fn tiers(bins: &[String], group: &Pattern, neighbours: &RisrNeighbours) -> V
 
 /// A group's PTISR boundary: the number after `_P` in the first of its include patterns that has one.
 fn ptisr_boundary(group: &Pattern) -> Option<i64> {
-    group
-        .include
-        .iter()
-        .find_map(|p| first_tagged(p, "_P"))
-        .map(|d| d.parse().unwrap_or(i64::MAX))
+    let mut runs = group.include.iter().filter_map(|p| first_tagged(p, "_P"));
+    runs.next().map(|d| d.parse().unwrap_or(i64::MAX))
 }
 
 /// The figure header (section 6): run, leptons, quality, jets, PTISR, RISR (each unless a tier shows it), b-tag.
 pub fn title(group: &Pattern, all: &[Pattern], tiers: &[Tier], bins: &[String]) -> String {
     let name = group.name.as_str();
+    let first_in = |words: &[(&str, &'static str)], text: &str| {
+        let found = words.iter().find(|(token, _)| text.contains(token));
+        found.map(|(_, label)| *label)
+    };
+    let run = first_in(&[("Run3", "Run-3"), ("Run2", "Run-2")], name);
+    let quality = [("Gold", "Gold"), ("Silver", "Silver"), ("Bronze", "Bronze")];
+    let quality = first_in(&quality, name);
+    let jets = [("0J", "0J"), ("1J", "1J"), ("Jincl", "J-incl")];
+    let jets: BTreeSet<&str> = bins.iter().filter_map(|b| first_in(&jets, b)).collect();
+    let jets = jets.first().filter(|_| jets.len() == 1);
+
+    let boundary = |name: &str| {
+        let group = all.iter().find(|g| g.name == name);
+        group.and_then(ptisr_boundary).filter(|&b| b > 0)
+    };
+    let partner = if name.contains("Low_PTISR") {
+        name.replace("Low_PTISR", "High_PTISR")
+    } else {
+        name.replace("High_PTISR", "Low_PTISR")
+    };
+    let ptisr = boundary(name).map(|low| match boundary(&partner) {
+        Some(high) if low < high => format!("p_{{T}}^{{ISR}}: [{low}, {high}]"),
+        _ => format!("p_{{T}}^{{ISR}} > {low}"),
+    });
+    let risr: BTreeSet<i32> = group.include.iter().flat_map(|p| r_values(p)).collect();
+    let risr = risr.first().filter(|_| risr.len() == 1).map(|&r| {
+        let lower = f64::from(percent(r)) / 100.0;
+        format!("R_{{ISR}} > {}", format_g(lower, 6))
+    });
+    let parts = [
+        ("Run", run.map(String::from)),
+        ("Lep", lepton_digit(name, true).map(|d| format!("{d}L"))),
+        ("Quality", quality.map(String::from)),
+        ("Jets", jets.map(|j| j.to_string())),
+        ("PTISR", ptisr),
+        ("RISR", risr),
+        ("Btag", name.contains("Btag").then(|| "b-tag".into())),
+    ];
     let shown = |variable: &str| tiers.iter().all(|t| t.variable != variable);
-    let mut parts: Vec<String> = Vec::new();
-    if shown("Run") {
-        if name.contains("Run3") {
-            parts.push("Run-3".into());
-        } else if name.contains("Run2") {
-            parts.push("Run-2".into());
-        }
-    }
-    if shown("Lep") {
-        if let Some(d) = lepton_digit(name, true) {
-            parts.push(format!("{d}L"));
-        }
-    }
-    if shown("Quality") {
-        if let Some(q) = ["Gold", "Silver", "Bronze"]
-            .iter()
-            .find(|q| name.contains(*q))
-        {
-            parts.push(q.to_string());
-        }
-    }
-    if shown("Jets") {
-        let jets: BTreeSet<&str> = bins
-            .iter()
-            .filter_map(|b| {
-                [("0J", "0J"), ("1J", "1J"), ("Jincl", "J-incl")]
-                    .iter()
-                    .find(|(t, _)| b.contains(t))
-            })
-            .map(|(_, label)| *label)
-            .collect();
-        if jets.len() == 1 {
-            parts.extend(jets.iter().map(|j| j.to_string()));
-        }
-    }
-    if shown("PTISR") {
-        let boundary = |n: &str| all.iter().find(|g| g.name == n).and_then(ptisr_boundary);
-        let partner = if name.contains("Low_PTISR") {
-            Some(name.replace("Low_PTISR", "High_PTISR"))
-        } else if name.contains("High_PTISR") {
-            Some(name.replace("High_PTISR", "Low_PTISR"))
-        } else {
-            None
-        };
-        let own = boundary(name).filter(|&b| b > 0);
-        let other = partner.and_then(|p| boundary(&p)).filter(|&b| b > 0);
-        match (own, other) {
-            (Some(a), Some(b)) if a < b => parts.push(format!("p_{{T}}^{{ISR}}: [{a}, {b}]")),
-            (Some(a), _) => parts.push(format!("p_{{T}}^{{ISR}} > {a}")),
-            _ => {}
-        }
-    }
-    if shown("RISR") {
-        let values: BTreeSet<i32> = group.include.iter().flat_map(|p| r_values(p)).collect();
-        if let [v] = values.iter().copied().collect::<Vec<_>>()[..] {
-            let x = if v >= 10 {
-                f64::from(v) / 100.0
-            } else {
-                f64::from(v) / 10.0
-            };
-            parts.push(format!("R_{{ISR}} > {}", g6(x)));
-        }
-    }
-    if name.contains("Btag") {
-        parts.push("b-tag".into());
-    }
+    let parts = parts.into_iter().filter(|(variable, _)| shown(variable));
+    let parts: Vec<String> = parts.filter_map(|(_, text)| text).collect();
     parts.join(", ")
 }
 
@@ -560,8 +462,8 @@ mod tests {
         assert_eq!(bins[1], "Bin_Run2_2L_Bronze_0J_P350_R8_Mlt15_SS");
         assert_eq!(bins[3], "Bin_Run2_2L_Bronze_0J_P350_R85_M30_OS_ee");
         assert_eq!(short_label(&bins[1]), "#it{l}^{#pm}#it{l}^{#pm}");
-        assert_eq!(g6(0.85), "0.85");
-        assert_eq!(g6(1.0), "1");
+        assert_eq!(format_g(0.85, 6), "0.85");
+        assert_eq!(format_g(1.0, 6), "1");
     }
 
     /// Section 1: name, then run, lepton class, quality, jets, PTISR, RISR, M-perp, flavour (-1: absent / other).
