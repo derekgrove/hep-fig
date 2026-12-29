@@ -254,6 +254,15 @@ fn is_xml(c: char) -> bool {
     !matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
 }
 
+/// Whether `c` can make a stretch of text run from right to left: the letters of such scripts and the controls.
+fn is_right_to_left(c: char) -> bool {
+    matches!(c,
+        '\u{590}'..='\u{8ff}'
+        | '\u{200f}' | '\u{202b}' | '\u{202e}' | '\u{2067}'
+        | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'
+        | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -965,9 +974,15 @@ impl Canvas {
         } else {
             escape(&text)
         };
+        // rustybuzz leaves a right-to-left run in the wrong order when it must not kern, and usvg then panics
+        let kerning = if text.contains(is_right_to_left) {
+            ""
+        } else {
+            " style=\"font-kerning:none\""
+        };
         let _ = writeln!(
             self.body,
-            "<text x=\"{x:.4}\" y=\"{y:.4}\" {} font-size=\"{size:.4}\" style=\"font-kerning:none\" fill=\"{}\"{rotate}>{body}</text>",
+            "<text x=\"{x:.4}\" y=\"{y:.4}\" {} font-size=\"{size:.4}\"{kerning} fill=\"{}\"{rotate}>{body}</text>",
             face.svg_attributes(),
             color.svg(),
         );

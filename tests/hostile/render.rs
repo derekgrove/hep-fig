@@ -129,6 +129,24 @@ fn characters_xml_does_not_allow_are_left_out() {
 }
 
 #[test]
+fn labels_that_run_from_right_to_left() {
+    for text in [
+        "שלום",
+        "שלום (100, 90)",
+        "a שלום b (1)",
+        "a\u{200f} (1, 2)",
+        "\u{202e} (1, 2)",
+        "a\u{202b} (1) b",
+        "\u{202d}שלום (1)",
+        "\u{2067}a (1), b\u{2069}",
+        "الم (1, 2) < שָׁלוֹם",
+        "#bf{שלום} #font[52]{a (שלום)}^{שלום}",
+    ] {
+        saved(text);
+    }
+}
+
+#[test]
 fn labels_with_odd_sizes() {
     for text in [
         "#scale[1e300]{x_{a}}",
