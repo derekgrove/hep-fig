@@ -110,20 +110,26 @@ fn stack_boxes(
 }
 
 /// The bar's boxes: `ndivz` equal boxes from `bottom` up to `top` between `x1` and `x2`, each in its level's colour.
-pub fn paint_boxes(c: &mut Canvas, x: (f64, f64), y: (f64, f64), colors: &[Color], ndivz: i32) {
-    paint_levels(c, x, y, colors, ndivz, false);
+pub fn paint_boxes(
+    c: &mut Canvas,
+    (x1, x2): (f64, f64),
+    (bottom, top): (f64, f64),
+    colors: &[Color],
+    ndivz: i32,
+) {
+    paint_levels(c, (x1, x2), (bottom, top), colors, ndivz, false);
 }
 
 /// Inverted colour bar boxes: `ndivz` equal boxes from `top` (`z_min`, level `0`) down to `bottom`
 /// (`z_max`, level `ndivz - 1`) between `x1` and `x2`.
 pub fn paint_boxes_reversed(
     c: &mut Canvas,
-    x: (f64, f64),
-    y: (f64, f64),
+    (x1, x2): (f64, f64),
+    (bottom, top): (f64, f64),
     colors: &[Color],
     ndivz: i32,
 ) {
-    paint_levels(c, x, y, colors, ndivz, true);
+    paint_levels(c, (x1, x2), (bottom, top), colors, ndivz, true);
 }
 
 fn paint_levels(
